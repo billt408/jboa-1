@@ -52,7 +52,7 @@ This repository contains **two distinct web interfaces** serving complementary o
 
 | Interface | Runtime Host & Port | Source Location | Tech Stack | Intended Purpose |
 | :--- | :--- | :--- | :--- | :--- |
-| **Live Operational Dashboard** | `AdminCliProvider` (`0.0.0.0:5001` default; Adaptive HTTP/HTTPS) | `multiStreamRSI.py :: LOGIN_HTML_TEMPLATE` (L18380) & `DASHBOARD_HTML_TEMPLATE` (L18549) | Flask WSGI, Tailwind CDN, JetBrains Mono & Plus Jakarta Sans, Vanilla ES6 JS, Inline SVG Charts | **Live trading desk telemetry**: real-time multi-provider kinematics, 4-quadrant phase monitoring, 3-panel synchronized crossover charts, live option P/L drilldown, Buy/Sell decision log auditing, strike analysis, and manual CLI controls. |
+| **Live Operational Dashboard** | `AdminCliProvider` (`0.0.0.0:5001` default; Adaptive HTTP/HTTPS) | `lib/multistream/templates/login.html` (`LOGIN_HTML_TEMPLATE`) & `lib/multistream/templates/dashboard.html` (`DASHBOARD_HTML_TEMPLATE`), loaded via `lib/multistream/templates/__init__.py` | Flask WSGI, Tailwind CDN, JetBrains Mono & Plus Jakarta Sans, Vanilla ES6 JS, Inline SVG Charts | **Live trading desk telemetry**: real-time multi-provider kinematics, 4-quadrant phase monitoring, 3-panel synchronized crossover charts, live option P/L drilldown, Buy/Sell decision log auditing, strike analysis, and manual CLI controls. |
 | **Pine Script Alert Studio (Companion Web App)** | Vite Dev Server (`0.0.0.0:3000`) | `/src/App.tsx`, `/src/components/*`, `/src/data/pineScripts.ts`, `/vite.config.ts` | React 19, TypeScript, Vite 6, Tailwind CSS 4, `lucide-react` | **TradingView alert & Pine Script engineering workstation**: generate 21-symbol merged/batched/watchlist Pine scripts, simulate TradingView webhook rate limits, inspect webhook JSON schemas, and browse `multiStreamRSI.py` kinematics architecture. |
 
 ```mermaid
@@ -111,7 +111,7 @@ Function `_build_instance_owner_template_vars(owner, tx_provider)` (`multiStream
 
 ### 2.3 Cross-Tab Inactivity Timeout and `401` Recovery
 
-Implemented in `DASHBOARD_HTML_TEMPLATE` (L19405–19555):
+Implemented in `lib/multistream/templates/dashboard.html` (`DASHBOARD_HTML_TEMPLATE`):
 - **Activity Events:** `pointerdown`, `keydown`, `wheel`, `touchstart`, and `click` update `localStorage["msi_dashboard_last_activity"]` so interacting with any browser tab keeps sibling tabs alive.
 - **Server Heartbeat:** Sends `POST /auth/heartbeat` at most once every **20 seconds** while user activity occurs, refreshing the server-side sliding idle timestamp.
 - **Client Idle Watchdog:** `_idleWatchTimer = setInterval(_checkInactivityTimeout, 5000)` checks idle elapsed time against `DASHBOARD_INACTIVITY_TIMEOUT_MINUTES` (default `15`; `0` disables). Upon expiry, it calls `signOutDashboard('idle')` which calls `POST /auth/logout` and redirects to `/login?reason=idle`.
@@ -123,7 +123,7 @@ Implemented in `DASHBOARD_HTML_TEMPLATE` (L19405–19555):
 
 ### 3.1 Top Header Bar and Action Controls
 
-Located at the top of `DASHBOARD_HTML_TEMPLATE` (L18575–18635). Always visible as the global command strip.
+Located at the top of `lib/multistream/templates/dashboard.html` (`DASHBOARD_HTML_TEMPLATE`). Always visible as the global command strip.
 
 | Control / Field | Element ID | Type | Detailed Description & Action |
 | :--- | :--- | :--- | :--- |

@@ -42,19 +42,20 @@
 
 | Path | Type | Role |
 | :--- | :--- | :--- |
-| `/multiStreamRSI.py` | Python (27,233 lines) | Primary async multi-provider RSI/kinematics engine, option buyer/seller, position monitor, chart capture manager, TradingView webhook server (`:5000`), and Flask operational dashboard (`:5001`). |
+| `/multiStreamRSI.py` | Python (~28,960 lines) | Primary async multi-provider RSI/kinematics engine, option buyer/seller, position monitor, chart capture manager, TradingView webhook server (`:5000`), and Flask operational dashboard (`:5001`). |
+| `/lib/multistream/` | Python & HTML package | Modularized engine package under `lib/`: `templates/` (`login.html`, `dashboard.html`, `__init__.py`) and pure leaf utilities (`time_utils.py`, `occ_utils.py`, `indicators.py`). |
 | `/findthewinners.py` | Python (4,171 lines) | Offline/post-session option strike profitability & multi-horizon back-evaluator reading `logs/optionchains/*.json`. |
 | `/public/assets/aistudio/getOptionsContracts_87f349cc.py` | Python (216 lines) | Reference copy of Alpaca option-chain pruning helper (3rd Friday expiration, 80-strike window, 2nd OTM selection). |
 | `/src/App.tsx` | TypeScript/React | Root UI of the Pine Script Alert Studio companion app (Vite `:3000`). |
 | `/src/components/*.tsx` | TypeScript/React (10 files) | `MultiStreamRSIViewer`, `Merged21ScriptViewer`, `WatchlistScriptGenerator`, `BatchedScriptGenerator`, `RateLimitSimulator`, `ComparisonTable`, `SetupGuide`, `PythonReceiver`, `PayloadInspector`, `CodeViewer`. |
 | `/src/data/pineScripts.ts` | TypeScript | Pine Script v5 template generators for merged 21-symbol, batched, and watchlist TradingView indicators. |
-| `/vite.config.ts` | TypeScript | Vite config with `serveReleaseFilesPlugin()` serving `release_files.txt`, `multiStreamRSI.py`, `findthewinners.py`, `lib/parms.ini`, `docs/*.md`, `sh/download_release.sh`, and `sh/getLatest.sh` in dev and `dist/` (strictly blocking `.env`, `logs/`, `certs/`, and path traversal). |
+| `/vite.config.ts` | TypeScript | Vite config with `serveReleaseFilesPlugin()` serving `release_files.txt`, `multiStreamRSI.py`, `findthewinners.py`, `lib/**/*.py`, `lib/**/*.html`, `lib/parms.ini`, `docs/*.md`, `sh/download_release.sh`, `sh/run_dual_instances.sh`, `sh/build_and_package.sh`, and `sh/getLatest.sh` in dev and `dist/` (strictly blocking `.env`, `logs/`, `certs/`, and path traversal). |
 | `/release_files.txt` | Text manifest | Persistent per-version list of changed files (newest `[vX.Y.Z]` section first), updated on every `APP_VERSION` bump and read by `sh/download_release.sh`. |
-| `/sh/download_release.sh` | Linux Bash | Fetches `/release_files.txt` directly from AI Studio via `curl`, downloads files from the latest release (or, if a version like `v0.1.35` is passed, a consolidated deduplicated list of all files from that release forward through latest) into `/home/billt/Downloads` (overwriting existing files), stops both instances via `run_dual_instances.sh --stop-all`, backs up existing `.py`/`.md` files by renaming them to `<filename>.<timestamp>`, deploys root `.py` to `<root>/`, `lib/*.py` to `<root>/lib/`, `.md` to `<root>/docs/`, and backs up & merges `lib/parms.ini` for both `/home/billt/jboa-1/src` and `/home/jboa` (supports `--url`, `--dest`, `--cookie`, `--download-only`). |
+| `/sh/download_release.sh` | Linux Bash | Auto-pulls `<host>_cookies.txt` (`ais-dev-p5br74pl7ojegyom2tfaeo-385810160664.us-east1.run.app_cookies.txt`) from Windows (`billt@192.168.0.224:C:/Users/billt/Downloads`) into `/home/billt/jboa-1/src/lib/` (`0600`, with local fallback and `--no-win-cookie` override), fetches `/release_files.txt` directly from AI Studio via `curl`, downloads files from the latest release (or consolidated `vX.Y.Z..latest`) into `/home/billt/Downloads` (preserving nested `lib/...` paths to avoid `__init__.py` collisions), stops both instances via `run_dual_instances.sh --stop-all`, backs up existing targets to `<filename>.<timestamp>`, deploys root `.py` to `<root>/`, `lib/**/*.py` & `lib/**/*.html` to `<root>/lib/<subpath>` (with recursive `jboa:jboa` ownership on Instance 2), `.md` to `<root>/docs/`, `sh/*.sh` to `<root_1>/sh/` (`0755`), and backs up & merges `lib/parms.ini` for both `/home/billt/jboa-1/src` and `/home/jboa` (supports `--url`, `--dest`, `--cookie`, `--no-win-cookie`, `--download-only`). |
 | `/package.json` | JSON | Node/Vite/React scripts (`dev`, `build`, `preview`, `lint`). |
 | `/.env.example` | Config template | Placeholder environment variable template (no real secrets). |
 | `/AGENTS.md` | Markdown | Workspace operational guardrails and host path conventions. |
-| `/README.md` & `/docs/*.md` | Markdown (7 files) | Complete technical documentation suite. |
+| `/README.md` & `/docs/*.md` | Markdown (8 files) | Complete technical documentation suite. |
 
 ### 1.2 Runtime and Log Directory Tree (`multiStreamRSI.py` and `findthewinners.py`)
 
@@ -65,10 +66,19 @@ When deployed on RHEL (conventionally rooted at `/home/billt/jboa-1/src/`), `mul
 ├── multiStreamRSI.py                            # Core engine executable / script
 ├── findthewinners.py                            # Post-session strike winner evaluator
 ├── jboa.log                                     # Master process/service log (referenced in AGENTS.md & L9717)
-├── lib/                                         # External config & helper modules ([Not Found in Codebase])
+├── lib/                                         # Config, helper modules & modularized multistream package
 │   ├── parms.ini                                # Runtime INI configuration & redacted secrets
 │   ├── utils.py                                 # JsonIniParser, load_tradier_token()
-│   └── getOptionsContracts.py                   # Alpaca pruned option chain fetcher
+│   ├── getOptionsContracts.py                   # Alpaca pruned option chain fetcher
+│   └── multistream/                             # Modularized multiStreamRSI package
+│       ├── __init__.py
+│       ├── time_utils.py                        # NYSE calendar, display TZ & ET window helpers
+│       ├── occ_utils.py                         # OCC symbol, dxLink & expiration helpers
+│       ├── indicators.py                        # WMA/EMA/HMA, kinematic forecast & SessionRSI
+│       └── templates/
+│           ├── __init__.py                      # Externalized HTML template loader
+│           ├── login.html                       # Port-5001/6001 dashboard login gate template
+│           └── dashboard.html                   # Port-5001/6001 live operational dashboard UI
 ├── certs/                                       # Auto-generated or operator-supplied TLS keypair
 │   ├── dashboard.crt                            # X.509 PEM certificate (825-day SAN cert if auto-generated)
 │   └── dashboard.key                            # 2048-bit RSA private key (PEM)
@@ -294,11 +304,11 @@ In strict accordance with zero-hallucination documentation rules, the following 
 | `lib/utils.py` | `[Not Found in Codebase]` | Imported by `multiStreamRSI.py` for `JsonIniParser` and `load_tradier_token()`; engine falls back gracefully to `configparser` and environment variables when absent. |
 | `lib/getOptionsContracts.py` | `[Not Found in Codebase]` | Imported by `multiStreamRSI.py` for Alpaca option chain pruning. A 216-line reference copy exists in this workspace at `/public/assets/aistudio/getOptionsContracts_87f349cc.py`. |
 | `jboa-rsi.service` (`systemd` unit) | `[Not Found in Codebase]` | Referenced by name in `AGENTS.md` (`managed by jboa-rsi.service`, root `/home/billt/jboa-1/src`). Exact `ExecStart`, `User`, and `Restart=` directives are not stored in this repository. |
-| `build_and_package.sh` (Nuitka build script) | `[Not Found in Codebase]` | Referenced externally (not present in workspace tree). Exact Nuitka `--onefile` flags, `.build_venv` steps, and archive commands cannot be verified from this repo. |
+| `sh/build_and_package.sh` (Nuitka + Podman build script) | Present | Compiles `multiStreamRSI.py` + `lib.multistream` + `lib/multistream/templates/*.html` into a standalone Nuitka `--onefile` Linux binary (`--include-package=lib --include-package=lib.multistream --include-data-files=...`), builds a RHEL 9.8 (`ubi9/ubi-minimal:9.8`) Podman container running as `jboa`, and optionally exports a Windows Docker/Podman archive + `run_windows.bat`. |
 | `Containerfile` (Red Hat UBI 9.8 / Podman) | `[Not Found in Codebase]` | Not present in workspace tree. Exact `FROM` image digest, `USER jboa` setup, and `ENTRYPOINT` cannot be verified from this repo. |
-| `sh/run_dual_instances.sh` | Present | Dual-instance manager for `billt` (5000/5001, Alpaca) and `jboa` (6000/6001, Tastytrade); `--stop-all` loops until all matching `multiStreamRSI.py` PIDs have exited and all four ports are closed. |
+| `sh/run_dual_instances.sh` | Present | Dual-instance manager for `billt` (5000/5001, Alpaca) and `jboa` (6000/6001, Tastytrade); `setup_instance2` recursively syncs `lib/**/*.py` and `lib/**/*.html` (including `lib/multistream/templates/`) into `/home/jboa/lib/`; `--stop-all` loops until all matching `multiStreamRSI.py` PIDs have exited and all four ports are closed. |
 | `release_files.txt` | Present | Per-version changed-files manifest (`[vX.Y.Z] YYYY-MM-DD` sections, newest first) served at `/release_files.txt` and consumed by `sh/download_release.sh`. |
-| `sh/download_release.sh` | Present | Direct AI Studio release downloader & dual-instance deployer: reads `/release_files.txt` via `curl` (no version = latest release only; pass `v0.1.35` to consolidate & deduplicate all files from `v0.1.35` forward through latest; supports `--url`, `--dest`, `--cookie cookies.txt`, `--download-only`), saves/overwrites every file in `/home/billt/Downloads`, stops both instances via `run_dual_instances.sh --stop-all`, renames existing `.py`/`.md` targets to `<filename>.<timestamp>` before deploying root `.py` to `<root>/`, `lib/*.py` to `<root>/lib/`, and `.md` to `<root>/docs/` for both `/home/billt/jboa-1/src` and `/home/jboa`, and backs up & merges `lib/parms.ini` identically to `sh/getLatest.sh`. |
+| `sh/download_release.sh` | Present | Direct AI Studio release downloader & dual-instance deployer: auto-pulls `ais-dev-p5br74pl7ojegyom2tfaeo-385810160664.us-east1.run.app_cookies.txt` from Windows (`billt@192.168.0.224:C:/Users/billt/Downloads`) into `/home/billt/jboa-1/src/lib/` (`0600`, falling back to an existing local copy if offline unless `--cookie` is explicitly passed), reads `/release_files.txt` via `curl` (no version = latest release only; pass `vX.Y.Z` to consolidate & deduplicate `vX.Y.Z..latest`; supports `--url`, `--dest`, `--cookie`, `--no-win-cookie`, `--download-only`), saves/overwrites files in `/home/billt/Downloads` (preserving relative paths under `lib/...` to prevent `__init__.py` collisions), stops both instances via `run_dual_instances.sh --stop-all`, renames existing targets to `<filename>.<timestamp>` before deploying root `.py` to `<root>/`, `lib/**/*.py` & `lib/**/*.html` to `<root>/lib/<subpath>` (with recursive `jboa:jboa` ownership on Instance 2), `.md` to `<root>/docs/`, `sh/*.sh` to `<root_1>/sh/` (`0755`), and backs up & merges `lib/parms.ini` for both `/home/billt/jboa-1/src` and `/home/jboa`. |
 | `sh/getLatest.sh` | Present | Unchanged legacy deployer that pulls staged `.py`, `.md`, and `parms.ini` files from Windows Downloads via `scp` into `/tmp/jboa_deploy.<timestamp>`, stops both instances via `run_dual_instances.sh --stop-all`, deploys code/docs, backs up each instance's `lib/parms.ini`, merges new master keys/comments with existing local values, and overlays each instance's `parms.ini`. |
 | `run_windows.bat` / `rollit.sh` | `[Not Found in Codebase]` | Not present in workspace tree. |
 | Log rotation / cron archive scripts | `[Not Found in Codebase]` | No `logrotate` config or shell archiving script exists in this workspace. |

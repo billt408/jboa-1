@@ -469,9 +469,12 @@ setup_instance2() {
     for docfile in "${INST1_DIR}"/docs/*.md; do
         [[ -e "${docfile}" ]] && ${SUDO} cp -f "${docfile}" "${INST2_DIR}/docs/"
     done
-    for pyfile in "${INST1_DIR}"/lib/*.py; do
-        [[ -e "${pyfile}" ]] && ${SUDO} cp -f "${pyfile}" "${INST2_DIR}/lib/"
-    done
+    while IFS= read -r -d '' libfile; do
+        local rel_lib="${libfile#${INST1_DIR}/lib/}"
+        local target_lib="${INST2_DIR}/lib/${rel_lib}"
+        ${SUDO} mkdir -p "$(dirname "${target_lib}")"
+        ${SUDO} cp -f "${libfile}" "${target_lib}"
+    done < <(find "${INST1_DIR}/lib" -type d -name '__pycache__' -prune -o -type f \( -name '*.py' -o -name '*.html' \) -print0 2>/dev/null)
 
     if [[ -f "${INST1_DIR}/.env" ]] && ! ${SUDO} test -f "${INST2_DIR}/.env"; then
         ${SUDO} cp "${INST1_DIR}/.env" "${INST2_DIR}/.env"
