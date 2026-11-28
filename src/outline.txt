@@ -1,0 +1,692 @@
+Line 35: import argparse
+Line 36: import asyncio
+Line 37: import base64
+Line 38: import configparser
+Line 39: import hashlib
+Line 40: import inspect
+Line 41: import ipaddress
+Line 42: import json
+Line 43: import logging
+Line 44: import math
+Line 45: import errno
+Line 46: import os
+Line 47: import queue
+Line 48: import re
+Line 49: import secrets
+Line 50: import socket
+Line 51: import ssl
+Line 52: import struct
+Line 53: import subprocess
+Line 54: import sys
+Line 55: import tempfile
+Line 56: import threading
+Line 57: import time
+Line 58: import urllib.error
+Line 59: import urllib.parse
+Line 60: import urllib.request
+Line 61: import zlib
+Line 63: from dataclasses import dataclass
+Line 64: from datetime import datetime, timedelta, time, timezone
+Line 65: from functools import lru_cache
+Line 66: import hmac
+Line 67: import pandas_market_calendars
+Line 68: from pathlib import Path
+Line 69: from types import SimpleNamespace
+Line 70: from typing import Any, Dict, List, Optional, Tuple
+Line 71: from uuid import uuid4
+Line 72: from zoneinfo import ZoneInfo
+Line 74: import aiohttp
+Line 75: import pandas
+Line 76: import yfinance
+Line 77: from alpaca.common.enums import Sort
+Line 78: from alpaca.data.enums import Adjustment, DataFeed
+Line 79: from alpaca.data.historical import StockHistoricalDataClient
+Line 80: from alpaca.data.live import StockDataStream
+Line 81: from alpaca.data.requests import StockBarsRequest
+Line 82: from alpaca.data.timeframe import TimeFrame
+Line 83: from lib.utils import JsonIniParser
+Line 84: from lib.getOptionsContracts import get_pruned_option_chain
+Line 86-86: GLOBAL MARKET_TZ
+Line 87-87: GLOBAL OPEN_TIME
+Line 88-88: GLOBAL CLOSE_TIME
+Line 89-89: GLOBAL EXTENDED_OPEN_TIME
+Line 90-90: GLOBAL EXTENDED_CLOSE_TIME
+Line 91-91: GLOBAL MODE
+Line 92-92: GLOBAL RSI_PERIOD
+Line 97-97: GLOBAL RSI_WARMUP_SESSIONS
+Line 98-100: GLOBAL RSI_SESSION_MODE
+Line 107-111: GLOBAL FEED
+Line 113-113: GLOBAL selected
+Line 114-114: GLOBAL required
+Line 115-122: GLOBAL DEFAULT_PROVIDER_PRIORITY
+Line 123-123: GLOBAL PROVIDER_PRIORITY
+Line 124-124: GLOBAL FINALIZE_GRACE_SECONDS
+Line 125-125: GLOBAL QUEUE_LIMIT
+Line 126-126: GLOBAL LOG_RAW_EVENTS
+Line 129-129: GLOBAL APP_VERSION
+Line 130-130: GLOBAL RUN_ID
+Lines 131-138: def _get_app_base_dir()
+Lines 141-157: def _resolve_log_root()
+Line 160-160: GLOBAL LOG_ROOT
+Line 161-161: GLOBAL MINUTE
+Line 162-162: GLOBAL UTC
+Line 163-163: GLOBAL SUMMARY_DELAY_SECONDS
+Line 164-166: GLOBAL EARLY_FINALIZE_ON_COMPLETE
+Line 167-169: GLOBAL EARLY_FINALIZE_MIN_DELAY_SECONDS
+Line 170-174: GLOBAL SUMMARY_TO_CONSOLE
+Line 175-175: GLOBAL YAHOO_POLL_SECONDS
+Line 178-180: GLOBAL TASTYTRADE_PROD_BASE_URL
+Line 181-183: GLOBAL TASTYTRADE_SANDBOX_BASE_URL
+Line 184-184: GLOBAL TASTYTRADE_USER_AGENT
+Line 186-186: GLOBAL DISPLAY_TIMEZONE_SETTING
+Line 187-187: GLOBAL INSTANCE_OWNER
+Line 188-216: GLOBAL _TIMEZONE_ALIASES
+Lines 219-230: def _resolve_display_timezone(spec)
+Line 233-233: GLOBAL (DISPLAY_TZ, DISPLAY_TZ_IANA)
+Lines 236-248: def as_display_tz(value)
+Lines 251-254: def display_tz_abbr(dt)
+Lines 257-258: def format_display_ts(value, fmt)
+Lines 261-262: def format_display_iso(value)
+Lines 265-272: class TzFormatter:
+    Lines 268-272: def formatTime(self, record, datefmt)
+Lines 275-287: def _reconfigure_logging_timezone()
+Lines 297-311: def make_logger(provider, symbol)
+Lines 314-319: def normalized_time(value)
+Lines 322-328: def positive_price(value)
+Lines 331-334: def regular_session(timestamp)
+Lines 337-343: def extended_bounds(day)
+Lines 346-350: def extended_session(timestamp)
+Lines 353-357: def session_allowed(timestamp)
+Lines 360-364: def parse_local(value)
+Lines 368-370: class Bar:
+Line 373-373: GLOBAL KINEMATICS_SMOOTH_METHOD
+Line 376-378: GLOBAL KINEMATICS_SMOOTH_PERIOD
+Line 379-379: GLOBAL KINEMATICS_RSI_OVERBOUGHT
+Line 380-380: GLOBAL KINEMATICS_RSI_OVERSOLD
+Line 381-389: GLOBAL HISTORY_MAX_BARS
+Line 390-390: GLOBAL KINEMATICS_HISTORY_MAX_BARS
+Line 391-394: GLOBAL OPTION_HISTORY_MAX_BARS
+Line 395-397: GLOBAL OPTION_HISTORY_PRE_ENTRY_MINUTES
+Line 398-400: GLOBAL OPTION_POSITION_POLL_SECONDS
+Lines 403-415: def compute_wma(values, period)
+Lines 418-427: def compute_ema(values, period)
+Lines 430-440: def compute_hma(values, period)
+Lines 443-454: def compute_smoothed_series(values, period, method)
+Lines 457-473: def classify_rsi_zone(rsi_val, overbought, oversold)
+Lines 476-575: def compute_kinematic_forecast(close, velocity, acceleration, rsi, prev_velocity, prev_acceleration, overbought, oversold)
+Lines 578-608: def classify_kinematic_regime(rsi_velocity, rsi_acceleration, price_velocity, price_acceleration)
+Lines 611-850: class SessionRSI:
+    Lines 612-643: def __init__(self, symbol, provider, mode, period, cross_session)
+    Lines 645-660: def reset_session(self, day)
+    Lines 662-685: def begin_session(self, day)
+    Lines 687-850: def process_bar(self, bar, source, warmup, rsi_30d)
+Lines 853-854: class FatalProviderError:
+Lines 857-886: async def request_json(session, method, url)
+Lines 889-925: def sanitize_provider_event(value, secrets)
+Lines 929-935: class MinuteCandidate:
+Lines 938-939: def as_utc(value)
+Lines 942-943: def minute_utc(value)
+Line 946-946: GLOBAL MARKET_CALENDAR
+Lines 950-958: def session_bounds(day)
+Lines 961-972: def next_session_minute(value)
+Lines 975-990: def make_summary_logger()
+Line 993-995: GLOBAL OPTION_CONTRACT_SYMBOL_RE
+Lines 998-1005: def _opt_safe_float(val, default)
+Lines 1008-1019: def _opt_parse_utc(raw)
+Lines 1022-1031: def _parse_occ_contract(symbol)
+Lines 1034-1039: def _is_option_contract_symbol(symbol, asset_class)
+Lines 1042-1052: def _to_tastytrade_occ(symbol)
+Lines 1055-1061: def _from_tastytrade_occ(symbol)
+Lines 1064-1072: def _to_dxlink_option_symbol(compact_occ)
+Lines 1075-1088: def _three_fridays_away(start_date)
+Lines 1091-2631: class TastytradeClient:
+    Lines 1101-1108: def _clean_credential(value)
+    Lines 1111-1123: def _decode_jwt_claims_unverified(token)
+    Lines 1125-1172: def _diagnose_token_exchange_error(self, env, err_txt)
+    Lines 1174-1226: def __init__(self)
+    Lines 1229-1231: def env(self)
+    Lines 1233-1235: def has_env_credentials(self, env)
+    Lines 1237-1238: def _base_url(self, env)
+    Lines 1240-1300: def _get_access_token(self, env, force_refresh)
+    Lines 1302-1388: def _request_json(self, method, path, payload, env, query, retry_on_401, max_429_retries)
+    Lines 1391-1404: def _extract_items(resp)
+    Lines 1407-1465: def _parse_quote_item(item)
+    Lines 1467-1503: def get_quotes_batch(self, symbols, is_option)
+    Lines 1505-1509: def get_quote(self, symbol, is_option)
+    Lines 1511-1516: def get_stock_snapshot(self, req_or_symbol)
+    Lines 1518-1553: def get_option_chain_nested(self, underlying, force_refresh, cache_ttl_seconds)
+    Lines 1555-1582: def _get_quote_token(self, force_refresh)
+    Lines 1585-1656: def _parse_dxlink_greeks_payload(data, field_order)
+    Lines 1658-1796: def get_option_greeks_batch(self, streamer_by_compact, timeout_seconds)
+    Lines 1799-1870: def _parse_dxlink_candle_payload(data, field_order)
+    Lines 1872-2154: def get_historical_bars_batch(self, symbol_ranges, is_option, idle_timeout, overall_timeout, chunk_size)
+    Lines 2156-2193: def get_account_number(self)
+    Lines 2195-2253: def get_account(self)
+    Lines 2255-2383: def get_all_positions(self)
+    Lines 2385-2478: def _build_order_payload(self, order_data)
+    Lines 2480-2546: def _normalize_order(self, raw_order)
+    Lines 2548-2559: def dry_run_order(self, order_data)
+    Lines 2561-2572: def submit_order(self, order_data)
+    Lines 2574-2584: def get_order_by_id(self, order_id)
+    Lines 2586-2631: def get_orders(self, status, symbols, limit, filter)
+Lines 2634-2912: def get_pruned_option_chain_tastytrade(underlying_ticker, tt_client, right, expiration_date, spot_hint, include_greeks, prefer_spot_hint)
+Line 2915-2915: GLOBAL _PARMS_SNAPSHOT_LOCK
+Line 2916-2916: GLOBAL _ACTIVE_PARMS_SNAPSHOT_ID
+Line 2917-2917: GLOBAL _ACTIVE_PARMS_SNAPSHOT_MEMO
+Line 2918-2918: GLOBAL _PARMS_SNAPSHOT_ID_RE
+Line 2920-2940: GLOBAL _SECRET_INI_KEY_SUBSTRINGS
+Line 2942-2951: GLOBAL _CREDENTIAL_INI_SECTIONS
+Line 2953-2963: GLOBAL _CREDENTIAL_SECTION_SECRET_KEYS
+Lines 2966-2967: def _get_parms_snapshots_dir()
+Lines 2970-2980: def _is_secret_ini_key(section, key)
+Lines 2983-3086: def _build_redacted_ini_snapshot_payload(cfg, ini_path)
+Lines 3089-3126: def _persist_full_parms_snapshot(cfg, ini_path)
+Lines 3129-3157: def _load_parms_snapshot_by_id(snapshot_id)
+Lines 3160-3193: def _list_parms_snapshots(limit)
+Lines 3196-3234: def _capture_active_trade_parms_snapshot()
+Lines 3237-6423: class OptionContractHistoryTracker:
+    Lines 3248-3267: def __init__(self)
+    Lines 3269-3302: def _active_scope(self)
+    Lines 3304-3308: def _scope_slug(self)
+    Lines 3310-3317: def _log_matches_provider(self, filename)
+    Lines 3319-3322: def mark_client_disabled(self, reason)
+    Lines 3325-3330: def _history_cap(cls)
+    Lines 3333-3338: def _pre_entry_cap(cls)
+    Lines 3341-3349: def _is_option_market_minute(dt)
+    Lines 3351-3353: def attach_coordinator(self, coordinator)
+    Lines 3355-3382: def attach_clients(self, credentials, trading_client, option_data_client, stock_data_client)
+    Lines 3384-3431: def _lookup_live_stock_price(self, underlying, at_dt)
+    Lines 3434-3484: def _build_point(ts_dt, price, entry_price, qty, multiplier, source, minute_key_override, stock_price, pre_entry)
+    Lines 3502-3539: def _upsert_point(cls, history, point)
+    Lines 3541-3597: def enrich_minute_quotes(self, quotes_by_contract, timestamp)
+    Lines 3600-3799: def _fill_minute_gaps(cls, existing_history, start_dt, end_dt, entry_price, end_price, qty, multiplier, bar_prices_by_min, stock_prices_by_min, is_closed, live_marks_by_min)
+    Lines 3801-3925: def record_buy(self, contract, underlying, qty, entry_price, executed_at, order_id, reason, dry_run, is_option)
+    Lines 3927-3987: def update_buy_fill(self, contract, order_id, filled_price, filled_at, filled_qty)
+    Lines 3989-4207: def record_positions_snapshot(self, positions, timestamp)
+    Lines 4209-4210: def _cache_path(self)
+    Lines 4212-4213: def _state_path(self)
+    Lines 4216-4217: def _legacy_cache_path()
+    Lines 4220-4221: def _legacy_state_path()
+    Lines 4223-4359: def _load_persisted_state(self)
+    Lines 4361-4471: def _persist_option_prices_cache(self, force)
+    Lines 4473-4509: def _load_persisted_option_prices_map(self, symbol_ranges)
+    Lines 4511-4579: def _load_logged_position_prices_map(self, symbol_ranges)
+    Lines 4581-4655: def _load_seller_analysis_prices_map(self, symbol_ranges, entry_prices_by_sym)
+    Lines 4657-4678: def _load_live_marks_map(self, symbol_ranges, entry_prices_by_sym)
+    Lines 4680-4705: def refresh_stock_prices_for_minute(self, minute_dt)
+    Lines 4707-4781: def _reconcile_missing_open_contract(self, sym)
+    Lines 4783-4966: def record_sell(self, contract, underlying, is_option, qty, exit_price, sold_at, order_id, reason, entry_price, cost_basis, purchased_at, buy_order_id, dry_run)
+    Lines 4968-5031: def update_sell_fill(self, order_id, filled_price, filled_at)
+    Lines 5033-5077: def schedule_order_fill_refresh(self, trading_client, order_id, contract, side)
+    Lines 5079-5234: def _fetch_option_bars_map(self, symbol_ranges)
+    Lines 5236-5381: def _fetch_stock_bars_map(self, symbol_ranges)
+    Lines 5384-5441: def _build_pre_entry_history(cls, purchased_dt, entry_price, qty, multiplier, opt_bars_by_min, stk_bars_by_min)
+    Lines 5443-6189: def startup_backfill(self, trading_client, option_data_client, stock_data_client)
+    Lines 6191-6194: def _run_start_dt(self)
+    Lines 6196-6283: def _compute_overall_order_counts(self)
+    Lines 6285-6332: def get_buyer_summary(self)
+    Lines 6334-6386: def get_seller_summary(self)
+    Lines 6388-6423: def get_snapshot(self)
+Lines 6426-6745: class DailyRsi30Tracker:
+    Lines 6438-6444: def __init__(self, credentials)
+    Lines 6446-6449: def set_credentials(self, credentials)
+    Lines 6451-6475: def _get_alpaca_stock_client(self)
+    Lines 6478-6508: def compute_wilder_baseline(cls, prior_closes, period)
+    Lines 6511-6534: def compute_from_state(cls, state, current_close, period)
+    Lines 6536-6621: def _fetch_daily_bars_sync(self, symbol, today_ny)
+    Lines 6623-6664: def seed_symbol_sync(self, symbol, ref_dt)
+    Lines 6666-6698: async def seed_all(self, symbols)
+    Lines 6700-6716: def _maybe_schedule_reseed(self, sym, ref_dt)
+    Lines 6718-6732: def compute_live_rsi30(self, symbol, current_close, ref_dt)
+    Lines 6734-6745: def get_status(self)
+Lines 6748-7523: class NasdaqMarketTracker:
+    Lines 6757-6785: def __init__(self, symbol, credentials, coordinator)
+    Lines 6787-6791: def set_credentials(self, credentials)
+    Lines 6794-6798: def _get_session_bounds(day)
+    Lines 6801-6802: def _alpaca_feed_candidates()
+    Lines 6804-6829: def _get_alpaca_stock_client(self)
+    Lines 6831-6842: def _get_tastytrade_client(self)
+    Lines 6844-6858: def _reset_day_locked(self, day)
+    Lines 6861-6872: def _get_prev_trading_day(day)
+    Lines 6875-6888: def _daily_bar_date(ts)
+    Lines 6890-6928: def _lookup_coordinator_price(self, day, target_min_utc, want_open)
+    Lines 6930-6971: def _fetch_prev_close_yfinance(self, day, prev_day)
+    Lines 6973-7066: def _fetch_prev_close_alpaca(self, day, prev_day)
+    Lines 7068-7102: def _fetch_prev_close_sync(self, day)
+    Lines 7104-7107: def _fetch_rth_open_sync(self, day)
+    Lines 7109-7251: def _fetch_minute_price_sync(self, day, target_min_utc)
+    Lines 7253-7362: def refresh_sync(self, target_minute, force)
+    Lines 7364-7384: async def refresh_for_minute(self, target_minute, force)
+    Lines 7386-7420: def _build_status_locked(self)
+    Lines 7422-7424: def get_status(self)
+    Lines 7426-7452: def evaluate_buy_gate(self)
+    Lines 7454-7523: async def run(self)
+Lines 7526-8607: class MinuteCoordinator:
+    Lines 7534-7606: def __init__(self, providers, symbols, start, delay, emit, early_finalize_on_complete, early_finalize_min_delay)
+    Lines 7608-7623: def has_recent_live_data(self, symbol, now, max_age_seconds)
+    Lines 7625-7628: def attach_event_loop(self, loop)
+    Lines 7630-7634: def subscribe_minute_finalized(self)
+    Lines 7636-7653: def notify_minute_finalized(self)
+    Lines 7655-7674: def record_option_contract(self, symbol, contract, signal, event_time, clean_payload, source)
+    Lines 7676-7751: def record_option_buy_event(self, symbol, executed_at, contract, qty, order_id, trigger_minute, reason, rsi, dry_run)
+    Lines 7753-7833: def record_option_sell_event(self, symbol, executed_at, contract, qty, order_id, trigger_minute, reason, rsi, dry_run)
+    Lines 7835-7849: def latest_option_contract(self, symbol, max_age_seconds)
+    Lines 7851-7860: def set_connected(self, provider, connected, at)
+    Lines 7862-7933: def submit(self, provider, symbol, timestamp, close)
+    Lines 7935-8072: def seed_history(self, provider, symbol, bars)
+    Lines 8074-8078: def _apply_warmup_candidate(self, provider, symbol, minute, candidate)
+    Lines 8080-8088: def _apply(self, provider, symbol, minute, candidate, rsi_30d)
+    Lines 8090-8099: def _compute_rsi_30d(self, symbol, close, ref_dt)
+    Lines 8101-8419: def _symbol_record(self, provider, symbol, minute)
+    Lines 8421-8454: def _can_finalize_early(self, minute, now)
+    Lines 8456-8592: def finalize_due(self, now)
+    Lines 8594-8607: async def run(self)
+Lines 8610-10145: class ProviderRouter:
+    Lines 8611-8634: def __init__(self, provider, symbols, credentials, coordinator)
+    Lines 8636-8664: def enqueue(self, symbol, kind, value)
+    Lines 8666-8688: async def run(self)
+    Lines 8690-8724: async def _run(self)
+    Lines 8726-8738: def alpaca_history(self, symbol, start, end)
+    Lines 8740-8832: def _yf_history(self, symbol, start, end)
+    Lines 8834-8971: async def fetch_history(self, symbol, start, end)
+    Lines 8973-8992: def prior_sessions(self)
+    Lines 8994-9162: async def warmup(self)
+    Lines 9164-9209: async def recover(self, symbol, through)
+    Lines 9211-9229: async def consume(self)
+    Lines 9231-9234: async def accept_bar(self, symbol, bar, source)
+    Lines 9236-9294: async def run_alpaca(self)
+    Lines 9296-9323: async def run_yfinance(self)
+    Lines 9325-9329: def tradier_headers(self)
+    Lines 9331-9334: async def td_heartbeat(self, websocket)
+    Lines 9336-9443: async def run_websocket(self)
+    Lines 9445-9488: def handle_event(self, event)
+    Lines 9490-9518: def _tastytrade_env_config(self, env)
+    Lines 9520-9603: async def _tastytrade_get_access_token(self, env, force_refresh)
+    Lines 9605-9650: async def _tastytrade_get_quote_token(self, force_refresh)
+    Lines 9653-9725: def _dxlink_parse_candle_data(data, field_order)
+    Lines 9728-9749: def _dxlink_normalize_candle(raw_sym, raw_time, raw_close, raw_flags)
+    Lines 9751-9754: async def _dxlink_keepalive(self, ws)
+    Lines 9756-9912: async def _dxlink_fetch_candles_batch(self, symbols, start, end, idle_timeout, overall_timeout)
+    Lines 9914-10145: async def run_tastytrade(self)
+Lines 10148-10185: def load_tradier_token(config, credentials)
+Line 10188-10188: GLOBAL _INI_SECTION_RE
+Line 10189-10203: GLOBAL _INI_FEATURE_SECTIONS
+Lines 10206-10227: def _strip_inline_ini_comment(value)
+Lines 10230-10244: def _strip_trailing_json_comment(raw_val)
+Lines 10247-10292: def _sanitize_parms_for_json_ini(raw_text)
+Line 10295-10295: GLOBAL _CLI_INI_PATH
+Lines 10298-10300: def _is_compiled_binary()
+Lines 10303-10315: def _extract_cli_ini_arg(argv)
+Lines 10318-10361: def resolve_parms_ini_path(ini_path)
+Lines 10364-10365: def get_default_parms_ini_path()
+Lines 10368-10384: def _parse_ini_text_tolerant(raw_text, source_label)
+Lines 10387-10407: def _read_chart_capture_ini_enabled(ini_path)
+Lines 10410-10513: def update_chart_capture_ini(enabled, ini_path)
+Lines 10516-10534: def parse_provider_enabled(value, provider)
+Lines 10537-10543: def _strip_ini_value(value)
+Lines 10546-10551: def _ini_str(cfg, section, option, env_name, default)
+Lines 10554-10569: def _ini_bool(cfg, section, option, env_name, default)
+Lines 10572-10578: def _ini_int(cfg, section, option, env_name, default, minimum)
+Lines 10581-10587: def _ini_float(cfg, section, option, env_name, default, minimum)
+Line 10590-10590: GLOBAL _KNOWN_PROVIDERS
+Lines 10593-10615: def _parse_provider_priority(raw_value)
+Lines 10618-10623: def _provider_priority_order()
+Lines 10626-10633: def _provider_priority_score(provider)
+Lines 10636-12008: def _apply_ini_feature_settings(cfg)
+Lines 12011-12284: def load_settings(ini_path)
+Line 12287-12287: GLOBAL WEBHOOK_HOST
+Line 12288-12288: GLOBAL WEBHOOK_PORT
+Line 12289-12289: GLOBAL WEBHOOK_QUEUE_LIMIT
+Line 12290-12290: GLOBAL WEBHOOK_MAX_BYTES
+Line 12291-12291: GLOBAL WEBHOOK_TOKEN
+Line 12296-12296: GLOBAL OPTION_CHAIN_RSI_LOW
+Line 12297-12297: GLOBAL OPTION_CHAIN_RSI_HIGH
+Line 12298-12302: GLOBAL ALPACA_PAPER
+Line 12303-12307: GLOBAL OPTION_BUY_ENABLED
+Line 12308-12312: GLOBAL OPTION_BUY_DRY_RUN
+Line 12313-12313: GLOBAL OPTION_BUY_QTY
+Line 12314-12314: GLOBAL OPTION_BUY_ORDER_TYPE
+Line 12315-12317: GLOBAL OPTION_BUY_COOLDOWN_MINUTES
+Line 12318-12320: GLOBAL OPTION_BUY_MAX_OPEN_CONTRACTS
+Line 12321-12323: GLOBAL OPTION_BUY_MAX_AGE_SECONDS
+Line 12324-12326: GLOBAL OPTION_CHAIN_RSI_COOLDOWN_SECONDS
+Line 12327-12329: GLOBAL OPTION_CHAIN_PACING_SECONDS
+Line 12330-12332: GLOBAL OPTION_CHAIN_429_BACKOFF_SECONDS
+Line 12333-12335: GLOBAL OPTION_CHAIN_INCLUDE_GREEKS
+Line 12336-12338: GLOBAL OPTION_BUY_FETCH_IF_MISSING
+Line 12339-12341: GLOBAL OPTION_BUY_ALLOW_DUPLICATE_UNDERLYING
+Line 12342-12344: GLOBAL OPTION_BUY_REQUIRE_PROJECTION_ALIGNMENT
+Line 12345-12347: GLOBAL OPTION_BUY_REQUIRE_RIGHT_MATCH
+Line 12348-12350: GLOBAL OPTION_BUY_REQUIRE_POSITIVE_VELOCITY
+Line 12351-12353: GLOBAL OPTION_BUY_OVERSOLD_LOOKBACK_MINUTES
+Line 12354-12357: GLOBAL OPTION_BUY_BOUNCE_RSI_MAX
+Line 12358-12360: GLOBAL OPTION_BUY_MAX_SPREAD_PCT
+Line 12361-12363: GLOBAL OPTION_BUY_LIMIT_AGGRESSION
+Line 12364-12366: GLOBAL OPTION_BUY_MAX_BUYS_PER_MINUTE
+Line 12367-12369: GLOBAL OPTION_BUY_MAX_SINGLE_TRADE_DOLLARS
+Line 12370-12372: GLOBAL OPTION_BUY_INVEST_BUFFER_WITHHOLD_PCT
+Line 12373-12380: GLOBAL OPTION_BUY_ALLOWED_FORECASTS
+Line 12381-12393: GLOBAL VALID_OPTION_BUY_CONTRACT_SELECTION_MODES
+Line 12394-12399: GLOBAL VALID_OPTION_BUY_ENTRY_MODES
+Line 12400-12400: GLOBAL _env_sel_mode
+Line 12401-12405: GLOBAL OPTION_BUY_CONTRACT_SELECTION_MODE
+Line 12406-12408: GLOBAL OPTION_BUY_CONTRACT_TARGET_DELTA
+Line 12409-12411: GLOBAL OPTION_BUY_CONTRACT_DELTA_MIN
+Line 12412-12418: GLOBAL OPTION_BUY_CONTRACT_DELTA_MAX
+Line 12419-12421: GLOBAL OPTION_BUY_CONTRACT_MIN_OPEN_INTEREST
+Line 12422-12424: GLOBAL OPTION_BUY_CONTRACT_MIN_VOLUME
+Line 12425-12427: GLOBAL OPTION_BUY_CONTRACT_BUDGET_STEPDOWN
+Line 12428-12428: GLOBAL _env_entry_mode
+Line 12429-12433: GLOBAL OPTION_BUY_ENTRY_MODE
+Line 12434-12436: GLOBAL OPTION_BUY_ENTRY_WINDOW_START_ET
+Line 12437-12439: GLOBAL OPTION_BUY_ENTRY_WINDOW_END_ET
+Line 12440-12442: GLOBAL OPTION_SELL_PAPER
+Line 12443-12447: GLOBAL OPTION_SELL_ENABLED
+Line 12448-12452: GLOBAL OPTION_SELL_DRY_RUN
+Line 12453-12453: GLOBAL OPTION_SELL_QTY
+Line 12454-12456: GLOBAL OPTION_SELL_CLOSE_FULL_POSITION
+Line 12457-12457: GLOBAL OPTION_SELL_ORDER_TYPE
+Line 12458-12460: GLOBAL OPTION_SELL_COOLDOWN_MINUTES
+Line 12461-12463: GLOBAL OPTION_SELL_MIN_HOLD_MINUTES
+Line 12464-12466: GLOBAL OPTION_SELL_OPTIONS_ONLY
+Line 12467-12469: GLOBAL OPTION_SELL_REQUIRE_PROJECTION_ALIGNMENT
+Line 12470-12477: GLOBAL OPTION_SELL_ALLOWED_FORECASTS
+Line 12478-12480: GLOBAL OPTION_SELL_LIMIT_DISCOUNT_PCT
+Line 12481-12483: GLOBAL OPTION_SELL_STOP_LOSS_LIMIT_DISCOUNT_PCT
+Line 12484-12486: GLOBAL OPTION_SELL_STOP_LOSS_FORCE_MARKET
+Line 12487-12489: GLOBAL OPTION_SELL_PROFIT_TARGET_ENABLED
+Line 12490-12492: GLOBAL OPTION_SELL_PROFIT_TARGET_PCT
+Line 12493-12495: GLOBAL OPTION_SELL_TAKE_PROFIT_REQUIRE_PROFIT
+Line 12496-12498: GLOBAL OPTION_SELL_TAKE_PROFIT_MIN_PNL_PCT
+Line 12499-12501: GLOBAL OPTION_SELL_TRAILING_STOP_ENABLED
+Line 12502-12504: GLOBAL OPTION_SELL_TRAILING_ACTIVATION_PCT
+Line 12505-12507: GLOBAL OPTION_SELL_TRAILING_DRAWDOWN_PCT
+Line 12508-12510: GLOBAL OPTION_SELL_TRAILING_REQUIRE_NEGATIVE_VELOCITY
+Line 12511-12513: GLOBAL OPTION_SELL_STOP_LOSS_ENABLED
+Line 12514-12516: GLOBAL OPTION_SELL_STOP_LOSS_PCT
+Line 12517-12519: GLOBAL OPTION_SELL_STOP_LOSS_CONSECUTIVE_MINUTES
+Line 12520-12522: GLOBAL OPTION_SELL_STOP_LOSS_REQUIRE_KINEMATICS
+Line 12523-12525: GLOBAL OPTION_SELL_STOP_LOSS_HARD_PCT
+Line 12526-12528: GLOBAL VALID_OPTION_SELL_OPEN_POSITION_CAPTURE_MODES
+Lines 12531-12539: def _normalize_open_position_capture_mode(raw_val)
+Line 12542-12547: GLOBAL OPTION_SELL_OPEN_POSITION_CAPTURE_MODE
+Line 12548-12550: GLOBAL VALID_OPTION_SELL_DYNAMIC_RULES_MODES
+Lines 12553-12571: def _normalize_dynamic_rules_mode(raw_val)
+Lines 12574-12597: def _parse_dynamic_ratchet_tiers(raw_str)
+Line 12600-12605: GLOBAL OPTION_SELL_DYNAMIC_RULES_MODE
+Line 12606-12608: GLOBAL OPTION_SELL_DYNAMIC_RATCHET_TIERS_RAW
+Line 12609-12611: GLOBAL OPTION_SELL_DYNAMIC_RATCHET_TIERS
+Line 12612-12614: GLOBAL OPTION_SELL_DYNAMIC_BREAKEVEN_ACTIVATION_PCT
+Line 12615-12617: GLOBAL OPTION_SELL_DYNAMIC_VOL_ADAPT_ENABLED
+Line 12618-12620: GLOBAL OPTION_SELL_DYNAMIC_MIN_SAMPLES
+Lines 12623-12849: def _evaluate_dynamic_contract_rules()
+Lines 12852-13056: def _replay_dynamic_exit_rules_timeline(ordered_points, entry_price, exit_price, qty, actual_pnl_pct, actual_pnl_dollars, is_open, static_params, mode)
+Line 13057-13061: GLOBAL CHART_CAPTURE_ENABLED
+Line 13062-13062: GLOBAL CHART_CAPTURE_DIR
+Line 13063-13065: GLOBAL CHART_CAPTURE_HISTORY_BARS
+Line 13066-13066: GLOBAL CHART_CAPTURE_WIDTH
+Line 13067-13069: GLOBAL CHART_CAPTURE_HEIGHT
+Line 13070-13072: GLOBAL CHART_CAPTURE_ONLY_UPDATED
+Line 13073-13075: GLOBAL CHART_CAPTURE_WRITE_LATEST
+Line 13076-13078: GLOBAL CHART_CAPTURE_STALE_AFTER_SECONDS
+Line 13080-13082: GLOBAL OPTION_CHAIN_PROVIDER
+Line 13083-13085: GLOBAL OPTION_TRANSACTION_PROVIDER
+Line 13086-13088: GLOBAL _raw_tt_tx_env
+Line 13089-13089: GLOBAL TASTYTRADE_TRANSACTION_ENV
+Line 13090-13090: GLOBAL TASTYTRADE_ACCOUNT_NUMBER
+Line 13091-13091: GLOBAL TASTYTRADE_PROD_ACCOUNT_NUMBER
+Line 13092-13094: GLOBAL TASTYTRADE_SANDBOX_ACCOUNT_NUMBER
+Line 13096-13100: GLOBAL DASHBOARD_SSL_ENABLED
+Line 13101-13101: GLOBAL DASHBOARD_SSL_MODE
+Line 13102-13102: GLOBAL DASHBOARD_SSL_CERT
+Line 13103-13103: GLOBAL DASHBOARD_SSL_KEY
+Line 13104-13106: GLOBAL DASHBOARD_SSL_AUTO_SELF_SIGNED
+Line 13107-13113: GLOBAL DASHBOARD_AUTH_ENABLED
+Line 13114-13114: GLOBAL DASHBOARD_PASSWORD
+Line 13127-13129: GLOBAL STRIKE_ANALYZER_ENABLED
+Line 13130-13132: GLOBAL FINDBEST_ENABLED
+Line 13133-13135: GLOBAL ANALYZE_DAY_ENABLED
+Line 13136-13138: GLOBAL NASDAQ_MUST_BE_POSITIVE
+Line 13139-13139: GLOBAL NASDAQ_SYMBOL
+Line 13140-13142: GLOBAL RSI_30D_ENABLED
+Line 13147-13149: GLOBAL OPTIONS_ONLY
+Lines 13152-13165: def rsi_signal(rsi)
+Lines 13168-13174: def _normalize_tv_timeframe(raw_tf)
+Lines 13177-13200: def _parse_tv_bar_start(raw_time, now)
+Lines 13203-13304: def _validate_tradingview_item(item, allowed_symbols, now)
+Lines 13307-13434: def validate_tradingview_payload(payload, allowed_symbols)
+Lines 13437-13457: def _build_tastytrade_quote_client(keys)
+Lines 13460-13491: def diagnose_trading_client_config(keys, paper)
+Lines 13494-13577: def build_trading_client(keys, paper)
+Lines 13580-13604: def build_option_chain_client(keys)
+Line 13607-13607: GLOBAL _OCC_CONTRACT_RE
+Lines 13610-13614: def _is_valid_occ_symbol(value)
+Lines 13617-13658: def _extract_option_chain_error_message(contract, clean_payload)
+Lines 13661-13676: def _looks_like_single_option_contract(obj)
+Lines 13679-13687: def _maybe_parse_json_str(payload)
+Lines 13690-13797: def _unpack_pruned_option_chain_result(res)
+Lines 13800-13826: def _has_complete_kinematics(entry)
+Lines 13829-13841: def _has_finite_field(entry)
+Lines 13844-13883: def _kinematics_entry_rank(provider, entry)
+Lines 13886-13930: def _select_best_kinematics_entry(coordinator, symbol)
+Lines 13933-13956: def _format_rsi_unavailable_reason(entry)
+Lines 13959-14519: class TradingviewProvider:
+    Lines 13960-14001: def __init__(self, symbols, coordinator, host, port, credentials, option_client)
+    Lines 14003-14014: def get_stats(self)
+    Lines 14016-14019: def _record_stat_error(self, message)
+    Lines 14021-14230: def create_app(self)
+    Lines 14232-14239: def serve(self)
+    Lines 14241-14256: def record(self, event)
+    Lines 14258-14327: def schedule_option_chain(self, event)
+    Lines 14329-14419: async def collect_option_chain(self, event, signal)
+    Lines 14421-14442: def write_option_chain_payload(self, symbol, rsi, signal, event, clean_payload)
+    Lines 14444-14519: async def run(self)
+Lines 14522-14882: class RsiOptionChainCollector:
+    Lines 14539-14563: def __init__(self, credentials, coordinator, option_client)
+    Lines 14565-14568: def effective_cooldown_seconds(self)
+    Lines 14570-14583: def _credentials_ready(self, chain_prov)
+    Lines 14585-14592: def _has_fresh_same_signal_cache(self, symbol, signal, max_age_seconds)
+    Lines 14594-14618: def write_option_chain_payload(self, provider, symbol, rsi, signal, event_time, clean_payload)
+    Lines 14620-14857: async def collect_for_finalized_minute(self, finalized_minute)
+    Lines 14859-14882: async def run(self)
+Lines 14885-14902: def _extract_account_field_num(obj)
+Lines 14905-14947: def _fetch_alpaca_portfolio_history(credentials, paper, timeout)
+Lines 14950-15244: def extract_account_snapshot(account, positions, provider, env_label, coordinator, day_baseline_map, now_utc, portfolio_history, market_clock)
+Lines 15247-15351: def _calculate_budget_scaled_qty(desired_qty, unit_price)
+Lines 15354-15369: def _parse_et_clock_minutes(hhmm_str)
+Lines 15372-15402: def _is_within_entry_window_et(ts_value, start_et, end_et)
+Lines 15405-15438: def _compute_max_single_contract_budget()
+Lines 15441-15536: def _assign_chain_otm_ranks(chain_snapshot, spot_price, desired_right)
+Lines 15539-15837: def _select_ex_ante_option_contract(clean_payload)
+Lines 15840-16145: class PositionMonitor:
+    Lines 15843-15875: def __init__(self, keys, coordinator)
+    Lines 15878-15887: def _num(obj, attr, default)
+    Lines 15890-15908: def _is_option(position)
+    Lines 15910-15948: def _format_option(self, position)
+    Lines 15950-16094: def poll(self)
+    Lines 16097-16107: def _next_poll_target_utc(now_utc, interval_seconds)
+    Lines 16109-16145: async def run(self)
+Lines 16148-16155: def _fmt_log_price(val)
+Lines 16158-16174: def _compute_order_total(unit_price, qty, is_option)
+Lines 16177-16184: def _fmt_log_total(val)
+Lines 16187-16195: def _is_no_quote_market_rejection(exc)
+Lines 16198-16227: def _extract_analysis_metrics(entry)
+Lines 16230-16241: def _extract_rsi_30d_metric(entry)
+Lines 16244-18142: class OptionBuyer:
+    Lines 16248-16296: def __init__(self, keys, coordinator, client, option_chain_client, option_data_client)
+    Lines 16299-16307: def _infer_occ_right(contract_symbol)
+    Lines 16310-16316: def _infer_occ_underlying(contract_symbol)
+    Lines 16319-16418: def _extract_contract_details(cls, contract, clean_payload, desired_right)
+    Lines 16421-16434: def _first_pos_float(obj, keys)
+    Lines 16437-16510: def _extract_contract_quote(cls, contract, clean_payload, contract_symbol, desired_right)
+    Lines 16512-16574: def _fetch_option_quote(self, contract_symbol)
+    Lines 16577-16611: def _find_recent_oversold_entry(entry, recent_history, lookback_minutes, rsi_low)
+    Lines 16614-16826: def _evaluate_kinematics(entry, recent_history)
+    Lines 16828-16830: def _select_kinematics_entry(self, symbol)
+    Lines 16832-16858: def _log_buy_analysis(self, minute_key, symbol, provider, entry, decision, reason, contract_symbol)
+    Lines 16860-16901: def _submit_option_order(self, contract_symbol, qty, limit_price, force_limit)
+    Lines 16903-16919: def _write_fallback_option_chain(self, symbol, rsi, signal, clean_payload)
+    Lines 16921-18072: async def evaluate_and_buy(self, target_minute)
+    Lines 18074-18142: async def run(self)
+Lines 18145-20373: class OptionSeller:
+    Lines 18150-18209: def __init__(self, keys, coordinator, client, option_data_client, stock_data_client)
+    Lines 18211-18229: def _resolve_exit_chain_client(self, chain_prov)
+    Lines 18231-18311: def _capture_exit_option_chain_sync(self, underlying, contract_sym, trigger_kind, rsi, sell_dt)
+    Lines 18313-18333: async def _capture_exit_option_chain_async(self, underlying, contract_sym, trigger_kind, rsi, sell_dt)
+    Lines 18335-18355: def _schedule_exit_option_chain_capture(self, underlying, contract_sym, trigger_kind, rsi, sell_dt, is_dry_run)
+    Lines 18357-18526: def _fetch_open_contract_quotes_sync(self, contract_symbols)
+    Lines 18528-18601: def _capture_hold_option_chain_sync(self, underlying, right, expiry, contracts, rsi, capture_dt)
+    Lines 18603-18671: async def _capture_open_positions_async(self, mode, open_opt_entries, capture_dt)
+    Lines 18673-18689: def _schedule_open_position_capture(self, open_opt_entries, target_min_dt, capture_dt)
+    Lines 18692-18704: def _extract_underlying(pos, pos_sym, is_option)
+    Lines 18707-18823: def _evaluate_sell_kinematics(entry)
+    Lines 18826-18844: def _position_pnl_pct(pos)
+    Lines 18847-18914: def _evaluate_stop_loss_kinematics(entry)
+    Lines 18916-18957: def _update_stop_loss_streak(self, pos_sym, pnl_pct, minute_key, minute_dt, threshold_override)
+    Lines 18960-18963: def _is_call_contract(pos_sym, is_option)
+    Lines 18965-18996: def _update_peak_profit_state(self, pos_sym, pnl_pct, now_iso)
+    Lines 18999-19018: def _evaluate_trailing_stop_velocity(entry)
+    Lines 19020-19022: def _select_kinematics_entry(self, symbol)
+    Lines 19024-19060: def _log_sell_analysis(self, minute_key, contract_symbol, underlying, provider, entry, pnl_pct, decision, reason)
+    Lines 19062-19171: def _fetch_live_quote(self, pos_sym, is_option)
+    Lines 19173-19176: def _fetch_live_bid(self, pos_sym, is_option)
+    Lines 19179-19209: def _extract_position_fallback_price(pos, raw_qty, is_option, live_bid, cur_price)
+    Lines 19212-19223: def _compute_discounted_limit_price(ref_price, trigger_kind)
+    Lines 19225-19264: async def _resolve_sell_order_params(self, pos_sym, cur_price, is_option, trigger_kind)
+    Lines 19266-19309: def _submit_sell_order(self, contract_or_symbol, qty, limit_price, order_type)
+    Lines 19311-20292: async def evaluate_and_sell(self, target_minute)
+    Lines 20294-20373: async def run(self)
+Line 20377-20377: GLOBAL AlpacaPositionMonitor
+Line 20378-20378: GLOBAL AlpacaOptionBuyer
+Line 20379-20379: GLOBAL AlpacaOptionSeller
+Lines 20382-20387: def _median_or_none(vals)
+Lines 20390-20425: def _build_provider_entry_from_state(provider, symbol, cur, feed_status)
+Lines 20428-20574: def _preview_pending_candidate_point(provider, hist, p_minute, cand, coordinator, symbol)
+Lines 20577-20591: def _hist_minute_utc(hist_entry)
+Line 20594-20594: GLOBAL _TRADE_LOG_EVENTS_LOCK
+Line 20595-20595: GLOBAL _TRADE_LOG_EVENTS_CACHE
+Lines 20598-20738: def _read_logged_submitted_trade_events()
+Lines 20741-20884: def _gather_symbol_trade_events(coordinator, symbol)
+Lines 20887-21252: def build_kinematics_snapshot_data(coordinator, history_limit)
+Lines 21255-21360: def build_symbol_kinematics_history(coordinator, symbol, history_limit)
+Line 21368-21464: GLOBAL _FONT_5X7
+Lines 21467-21491: def _sanitize_ascii_text(text)
+Lines 21494-21780: class _PngCanvas:
+    Lines 21497-21501: def __init__(self, width, height, bg_rgb)
+    Lines 21503-21526: def blend_pixel(self, x, y, color, alpha)
+    Lines 21528-21564: def fill_rect(self, x0, y0, x1, y1, color, alpha)
+    Lines 21566-21571: def draw_rect_border(self, x0, y0, x1, y1, color, thickness, alpha)
+    Lines 21573-21575: def draw_card(self, x0, y0, x1, y1, fill_rgb, border_rgb)
+    Lines 21577-21606: def draw_line(self, x0, y0, x1, y1, color, width, alpha)
+    Lines 21608-21630: def draw_dashed_line(self, x0, y0, x1, y1, color, width, dash, gap, alpha)
+    Lines 21632-21645: def draw_polyline(self, pts, color, width, dashed, dash, gap, alpha)
+    Lines 21647-21666: def draw_circle(self, cx, cy, radius, fill_color, border_color, border_width, alpha)
+    Lines 21668-21701: def draw_star(self, cx, cy, outer_r, inner_r, fill_color, border_color)
+    Lines 21703-21707: def measure_text(self, text, scale, spacing)
+    Lines 21709-21747: def draw_text(self, x, y, text, color, scale, spacing, align, bold, alpha)
+    Lines 21749-21780: def to_png_bytes(self)
+Lines 21783-21790: def _fmt_price_val(val)
+Lines 21793-21797: def _fmt_signed(val, dec, suffix)
+Lines 21800-21813: def _wrap_text_lines(text, max_chars)
+Lines 21816-21823: def _safe_num(val)
+Lines 21826-21835: def _parse_bar_label_utc(raw_ts, idx)
+Lines 21838-22939: def render_kinematics_chart_png(symbol_data, smooth_config, finalized_minute, width, height)
+Lines 22942-22947: def _safe_symbol_folder(symbol)
+Lines 22950-22961: def _write_png_file_atomic(target_path, png_bytes)
+Lines 22964-23327: class ChartCaptureManager:
+    Lines 22967-22994: def __init__(self, coordinator, output_dir, enabled)
+    Lines 22996-23003: def _wake_async_loop(self)
+    Lines 23005-23028: def _capture_symbol_sync(self, sym_data, smooth_cfg, minute_dt)
+    Lines 23030-23089: def _process_snapshot_sync(self, minute_dt, snapshot)
+    Lines 23091-23120: def _thread_worker(self)
+    Lines 23122-23128: def _drain_task_queue_unlocked(self)
+    Lines 23130-23152: def start_capture(self, persist_ini, ini_path)
+    Lines 23154-23180: def stop_capture(self, persist_ini, ini_path, join_timeout)
+    Lines 23182-23200: def get_status(self)
+    Lines 23202-23222: def enqueue_snapshot(self, minute_dt, snapshot)
+    Lines 23224-23237: async def capture_minute(self, minute_dt)
+    Lines 23239-23327: async def run(self)
+Line 23331-23331: GLOBAL PROVIDER_REGISTRY
+Line 23334-23371: GLOBAL _INSTANCE_OWNER_THEMES
+Lines 23374-23422: def _build_instance_owner_template_vars(owner, transaction_provider)
+Line 23425-23587: GLOBAL LOGIN_HTML_TEMPLATE
+Line 23590-32525: GLOBAL DASHBOARD_HTML_TEMPLATE
+Line 32528-32528: GLOBAL DASHBOARD_HOST
+Line 32529-32529: GLOBAL DASHBOARD_PORT
+Lines 32532-32544: def get_lan_ip()
+Lines 32547-32569: def _resolve_latest_option_log_file(subdir, preferred_name)
+Lines 32572-32594: def _list_provider_option_log_files(subdir, prefix)
+Line 32597-32600: GLOBAL _OPTION_LOG_HEADER_RE
+Line 32601-32606: GLOBAL _OPTION_BUY_ANALYSIS_RE
+Line 32607-32612: GLOBAL _OPTION_SELL_ANALYSIS_RE
+Line 32613-32613: GLOBAL _OPTION_KV_KEY_RE
+Lines 32616-32635: def _parse_option_log_timestamp(ts_full)
+Lines 32638-32694: def _normalize_option_log_record_tz(rec, force_utc_source)
+Lines 32697-32883: def _parse_option_log_line(raw_line, stream, seq)
+Lines 32886-32891: def _option_log_is_qualified(rec)
+Lines 32894-32906: def _option_log_is_rejected(rec)
+Lines 32909-32930: def _parse_option_log_bound_epoch(raw_ms, raw_iso, is_stop)
+Lines 32933-33088: def read_option_analysis_logs(limit_per_file, max_total_entries, stream_filter, decision_filter, search_query, start_epoch, stop_epoch)
+Lines 33091-33286: def read_option_trade_log_details(symbol, contract, buy_epoch, sell_epoch, context, limit_per_file)
+Line 33289-33289: GLOBAL _STRIKE_BAR_CACHE_LOCK
+Line 33290-33290: GLOBAL _STRIKE_BAR_CACHE
+Line 33291-33291: GLOBAL _MINUTE_KINEMATICS_CACHE_LOCK
+Line 33292-33292: GLOBAL _MINUTE_KINEMATICS_CACHE
+Line 33294-33305: GLOBAL _CHAIN_TZ_ABBR_MAP
+Line 33307-33309: GLOBAL _OPTIONCHAIN_BUY_RE
+Line 33310-33312: GLOBAL _OPTIONCHAIN_SELL_RE
+Line 33313-33315: GLOBAL _OPTIONCHAIN_HOLD_RE
+Line 33317-33325: GLOBAL _STRIKE_RANK_LABELS
+Lines 33328-33338: def _parse_chain_tz_stamp(stamp_str, tz_abbr)
+Lines 33341-33425: def _parse_optionchain_file_meta(path, payload)
+Lines 33428-33585: def _load_minute_summary_kinematics_index()
+Lines 33588-33633: def _infer_spot_from_chain_snapshot(payload, dt_utc, symbol, kin_index)
+Lines 33636-33691: def _resolve_alpaca_option_data_client_for_analysis(coordinator)
+Lines 33694-33759: def _resolve_tastytrade_option_data_client_for_analysis(coordinator)
+Lines 33762-33940: def _fetch_strike_option_bars_cached(symbol_ranges, coordinator, force_refresh)
+Lines 33943-34414: def analyze_option_chain_strikes(coordinator, symbol_filter, limit, force_refresh)
+Lines 34417-34786: def _compute_findbest_view_metrics(points, entry_price, exit_price, qty, buy_dt, sell_dt, live_params)
+Lines 34789-35296: def analyze_findbest_contract(coordinator, trade_id, contract, underlying, buy_utc, sell_utc, entry_price, exit_price, qty, is_open, kin_index)
+Line 35299-35321: GLOBAL _ANALYZE_DAY_PARM_META
+Line 35323-35323: GLOBAL _ANALYZE_DAY_SMOOTH_METHODS
+Line 35324-35324: GLOBAL _ANALYZE_DAY_SMOOTH_PERIODS
+Lines 35327-35400: def _precompute_trade_smoothed_velocities(trade_ctx, kin_index, smooth_periods, baseline_smooth_cfg)
+Lines 35403-35559: def _simulate_trade_with_parms(trade_ctx, params)
+Lines 35562-35574: def _eval_day_parms_portfolio(trade_contexts, params, original_params)
+Lines 35577-35957: def _synthesize_optimal_day_parms(trade_contexts, original_params, actual_total_pnl)
+Lines 35960-36508: def analyze_day_trades(coordinator, date_str, from_date_str, to_date_str, list_dates_only)
+Line 36511-36520: GLOBAL _DOCS_PREFERRED_ORDER
+Line 36521-36521: GLOBAL _DOCS_MAX_FILE_BYTES
+Lines 36524-36650: def _resolve_docs_catalog()
+Lines 36653-38281: class AdminCliProvider:
+    Lines 36658-36674: def __init__(self, coordinator, host, port)
+    Lines 36677-36678: def _is_auth_active()
+    Lines 36681-36686: def _inactivity_timeout_seconds()
+    Lines 36689-36690: def _password_fingerprint()
+    Lines 36693-36704: def _safe_next_url(raw_next)
+    Lines 36706-36711: def _verify_password(self, candidate)
+    Lines 36713-36723: def _prune_sessions_locked(self, now)
+    Lines 36725-36744: def _issue_auth_token(self)
+    Lines 36746-36760: def _revoke_auth_token(self, token)
+    Lines 36762-36802: def _validate_auth_token(self, token, touch_activity)
+    Lines 36804-36806: def _verify_auth_token(self, token, touch_activity)
+    Lines 36808-36814: def _client_rate_key(self, req)
+    Lines 36816-36827: def _check_auth_rate_limit(self, key)
+    Lines 36829-36835: def _record_auth_failure(self, key)
+    Lines 36837-36839: def _clear_auth_failures(self, key)
+    Lines 36842-36857: def _request_counts_as_user_activity(req)
+    Lines 36859-36867: def _authenticate_request_detail(self, req, touch_activity)
+    Lines 36869-36871: def _is_request_authenticated(self, req, touch_activity)
+    Lines 36873-37940: def create_app(self)
+    Lines 37942-38033: def _generate_self_signed_cert(self, cert_path, key_path, lan_ip)
+    Lines 38035-38076: def _ensure_dashboard_ssl_context(self, lan_ip)
+    Lines 38079-38109: def _is_benign_disconnect_error(exc)
+    Lines 38112-38172: def build_adaptive_server_class(base_server_cls)
+    Lines 38174-38177: def serve(self)
+    Lines 38179-38281: async def run(self)
+Lines 38284-38309: async def run_provider_isolated(router, coordinator)
+Lines 38312-38599: async def main()
+Lines 38602-38618: def _read_dashboard_password_from_ini(ini_path)
+Lines 38621-38635: def _read_dashboard_port_from_ini(ini_path)
+Lines 38638-38675: def _call_running_chart_capture_cli(action, port, timeout, ini_path)
+Lines 38678-38768: def handle_cli_command(argv)
