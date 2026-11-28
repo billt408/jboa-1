@@ -17,6 +17,23 @@
 
 ---
 
+## `v0.1.47` — 2026-11-28
+- **Refactor Step 8 — Execution Layer (`multiStreamRSI.py`, `lib/multistream/execution/`):** Extracted order evaluation, ex-ante contract selection, position monitoring, and trade execution classes into a new `lib/multistream/execution/` subpackage (reducing `multiStreamRSI.py` from 14,585 to 8,202 lines):
+  - `execution/position_monitor.py`: `PositionMonitor` (plus `AlpacaPositionMonitor` alias), dynamic exit/stop-loss evaluators (`_evaluate_dynamic_contract_rules`, `_replay_dynamic_exit_rules_timeline`), kinematics entry selectors (`_select_best_kinematics_entry`, `_format_rsi_unavailable_reason`), account snapshot & budget sizing (`extract_account_snapshot`, `_calculate_budget_scaled_qty`, `_compute_max_single_contract_budget`), and ex-ante option contract selection (`_assign_chain_otm_ranks`, `_select_ex_ante_option_contract`).
+  - `execution/buyer.py`: `OptionBuyer` (plus `AlpacaOptionBuyer` alias), `RsiOptionChainCollector`, and order/metrics formatting helpers (`_fmt_log_price`, `_compute_order_total`, `_fmt_log_total`, `_is_no_quote_market_rejection`, `_extract_analysis_metrics`, `_extract_rsi_30d_metric`), wired to `make_logger` and `PROVIDER_REGISTRY` via `set_execution_runtime()`.
+  - `execution/seller.py`: `OptionSeller` (plus `AlpacaOptionSeller` alias) implementing the unchanged 4-tier exit waterfall (Profit Target, Overbought RSI + Kinematics, Trailing Stop, and Hard/Consecutive Stop Loss), reading all mutable settings dynamically from `lib.multistream.config`.
+- **Build & Docs Sync (`sh/build_and_package.sh`, `README.md`, `docs/DEPLOYMENT_AND_OPERATIONS.md`, `release_files.txt`):** Added `lib.multistream.execution` (`position_monitor`, `buyer`, `seller`) import and class checks to `sh/build_and_package.sh` and updated inventory/runtime directory trees with zero trading-logic or `lib/parms.ini` changes.
+
+---
+
+## `v0.1.46` — 2026-11-28
+- **Refactor Step 7 — Streaming Engine (`multiStreamRSI.py`, `lib/multistream/engine/`):** Extracted the asynchronous market-data ingestion and minute-coordination layer into a new `lib/multistream/engine/` subpackage (reducing `multiStreamRSI.py` from 18,085 to 14,585 lines):
+  - `engine/coordinator.py`: `MinuteCoordinator` (single event-loop bar aggregation, Wilder RSI/kinematics calculation, early-finalize & summary emission), reading live settings dynamically from `lib.multistream.config`, `time_utils`, and `indicators`.
+  - `engine/providers.py`: `ProviderRouter` (Alpaca, Tastytrade DXLink #1/#2, Tradier, TwelveData, Yahoo Finance warmup/stream/recovery), `TradingviewProvider` (port-5000 Flask webhook receiver & option-chain collector trigger), `FatalProviderError`, `request_json()`, `sanitize_provider_event()`, and TradingView payload validators (`_normalize_tv_timeframe`, `_parse_tv_bar_start`, `_validate_tradingview_item`, `validate_tradingview_payload`), wired via `set_engine_runtime()`.
+- **Build & Docs Sync (`sh/build_and_package.sh`, `README.md`, `docs/DEPLOYMENT_AND_OPERATIONS.md`, `release_files.txt`):** Added `lib.multistream.engine` (`coordinator` & `providers`) import and class checks to `sh/build_and_package.sh` and updated inventory/runtime directory trees with zero trading-logic or `lib/parms.ini` changes.
+
+---
+
 ## `v0.1.45` — 2026-11-28
 - **Refactor Step 6 — State Trackers (`multiStreamRSI.py`, `lib/multistream/trackers/`):** Extracted the state-tracking classes into a new `lib/multistream/trackers/` subpackage (reducing `multiStreamRSI.py` from 22,378 to 18,085 lines):
   - `trackers/history_tracker.py`: `OptionContractHistoryTracker` (open/closed option ledger, disk cache persistence, and startup Alpaca/Tastytrade backfill engine) and `_hist_minute_utc()`, reading live runtime settings dynamically from `lib.multistream.config` and `lib.multistream.time_utils`.

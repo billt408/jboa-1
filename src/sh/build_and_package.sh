@@ -115,6 +115,20 @@ import lib.multistream.trackers.market_trackers
 assert hasattr(lib.multistream.trackers, 'OptionContractHistoryTracker'), 'OptionContractHistoryTracker missing'
 assert hasattr(lib.multistream.trackers, 'DailyRsi30Tracker'), 'DailyRsi30Tracker missing'
 assert hasattr(lib.multistream.trackers, 'NasdaqMarketTracker'), 'NasdaqMarketTracker missing'
+import lib.multistream.engine
+import lib.multistream.engine.coordinator
+import lib.multistream.engine.providers
+assert hasattr(lib.multistream.engine, 'MinuteCoordinator'), 'MinuteCoordinator missing'
+assert hasattr(lib.multistream.engine, 'ProviderRouter'), 'ProviderRouter missing'
+assert hasattr(lib.multistream.engine, 'TradingviewProvider'), 'TradingviewProvider missing'
+import lib.multistream.execution
+import lib.multistream.execution.position_monitor
+import lib.multistream.execution.buyer
+import lib.multistream.execution.seller
+assert hasattr(lib.multistream.execution, 'PositionMonitor'), 'PositionMonitor missing'
+assert hasattr(lib.multistream.execution, 'OptionBuyer'), 'OptionBuyer missing'
+assert hasattr(lib.multistream.execution, 'OptionSeller'), 'OptionSeller missing'
+assert hasattr(lib.multistream.execution, 'RsiOptionChainCollector'), 'RsiOptionChainCollector missing'
 from lib.multistream.templates import load_template
 assert len(load_template('login.html')) > 0, 'login.html template is empty'
 assert len(load_template('dashboard.html')) > 0, 'dashboard.html template is empty'

@@ -1,0 +1,2314 @@
+"""Option seller and exit execution monitor.
+
+Extracted from multiStreamRSI.py (Step 8 — Execution Layer).
+All mutable INI/env settings are read dynamically through ``lib.multistream.config``
+so live configuration updates propagate automatically.
+"""
+
+import asyncio
+import inspect
+import json
+import logging
+import math
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta
+from uuid import uuid4
+
+from lib.getOptionsContracts import get_pruned_option_chain
+from lib.multistream import config as _cfg
+from lib.multistream.brokers import (
+    TastytradeClient,
+    _build_tastytrade_quote_client,
+    _unpack_pruned_option_chain_result,
+    build_option_chain_client,
+    build_trading_client,
+    get_pruned_option_chain_tastytrade,
+)
+from lib.multistream.execution.buyer import (
+    OptionBuyer,
+    _compute_order_total,
+    _extract_analysis_metrics,
+    _extract_rsi_30d_metric,
+    _fmt_log_price,
+    _fmt_log_total,
+    _is_no_quote_market_rejection,
+)
+from lib.multistream.execution.position_monitor import (
+    PositionMonitor,
+    _evaluate_dynamic_contract_rules,
+    _format_rsi_unavailable_reason,
+    _select_best_kinematics_entry,
+)
+from lib.multistream.occ_utils import (
+    _is_option_contract_symbol,
+    _opt_safe_float,
+    _parse_occ_contract,
+    _to_dxlink_option_symbol,
+)
+from lib.multistream.time_utils import (
+    MINUTE,
+    UTC,
+    as_display_tz,
+    as_utc,
+    display_tz_abbr,
+    format_display_iso,
+    minute_utc,
+)
+
+__all__ = [
+    "AlpacaOptionSeller",
+    "OptionSeller",
+    "set_seller_runtime",
+]
+
+_LOGGER_FACTORY = None
+
+
+def set_seller_runtime(*, logger_factory=None) -> None:
+    """Register runtime logger factory injected from multiStreamRSI.py."""
+    global _LOGGER_FACTORY
+    if logger_factory is not None:
+        _LOGGER_FACTORY = logger_factory
+
+
+def _create_logger(name: str, suffix: str = ""):
+    if callable(_LOGGER_FACTORY):
+        return _LOGGER_FACTORY(name, suffix)
+    return logging.getLogger(f"rsi.{name}{suffix}")
+
+
+class OptionSeller:
+    """Async task synced to 1-minute finalization that inspects all held positions
+    in the configured broker account (Alpaca or Tastytrade) and submits SELL orders
+    when underlying RSI >= OPTION_CHAIN_RSI_HIGH and kinematic metrics are favorable."""
+
+    def __init__(
+        self,
+        keys,
+        coordinator,
+        client=None,
+        option_data_client=None,
+        stock_data_client=None,
+    ):
+        self.provider = "OPTION_SELLER"
+        self.credentials = dict(keys or {})
+        self.coordinator = coordinator
+        self.transaction_provider = (
+            str(_cfg.OPTION_TRANSACTION_PROVIDER or "alpaca").strip().lower()
+        )
+        self.logger = _create_logger("OPTION_SELLER", self.transaction_provider.upper())
+        self.client = (
+            client
+            if client is not None
+            else build_trading_client(self.credentials, paper=_cfg.OPTION_SELL_PAPER)
+        )
+        self.option_data_client = option_data_client
+        self.stock_data_client = stock_data_client
+        self.last_status = "uninitialized"
+        if _cfg.OPTION_SELL_DRY_RUN:
+            self.mode = "dry_run"
+        elif self.transaction_provider == "tastytrade":
+            self.mode = (
+                self.client.transaction_env
+                if isinstance(self.client, TastytradeClient)
+                else _cfg.TASTYTRADE_TRANSACTION_ENV
+            )
+        else:
+            self.mode = "paper" if _cfg.OPTION_SELL_PAPER else "live"
+        self.last_eval_minute_utc = None
+        self.last_order_utc = None
+        self.last_order_contract = None
+        self.last_order_symbol = None
+        self.last_order_reason = None
+        self.last_error_detail = None
+        self.last_positions_checked = 0
+        self.orders_submitted = 0
+        self.dry_run_orders = 0
+        self.profit_target_orders = 0
+        self.trailing_stop_orders = 0
+        self.stop_loss_orders = 0
+        self.last_sell_by_symbol = {}
+        self.first_seen_at_by_symbol = {}
+        self.peak_profit_state_by_symbol = {}
+        self.stop_loss_state_by_symbol = {}
+        self.dynamic_rules_state_by_symbol = {}
+        self.dynamic_shadow_alerts = 0
+        self.dynamic_action_orders = 0
+        self.attempted_minutes = set()
+        self._exit_chain_client = None
+        self._exit_chain_dry_captured = set()
+        self._open_capture_lock = asyncio.Lock()
+        self._open_capture_minutes = set()
+        self.open_capture_count = 0
+        self.open_capture_errors = 0
+        self.last_open_capture_utc = None
+
+    def _resolve_exit_chain_client(self, chain_prov):
+        if self._exit_chain_client is not None:
+            return self._exit_chain_client
+        if chain_prov == "tastytrade":
+            if isinstance(self.client, TastytradeClient) and self.client.has_env_credentials("prod"):
+                self._exit_chain_client = self.client
+                return self._exit_chain_client
+            if isinstance(self.option_data_client, TastytradeClient):
+                self._exit_chain_client = self.option_data_client
+                return self._exit_chain_client
+            self._exit_chain_client = _build_tastytrade_quote_client(self.credentials)
+            return self._exit_chain_client
+        if self.stock_data_client is not None and not isinstance(
+            self.stock_data_client, TastytradeClient
+        ):
+            self._exit_chain_client = self.stock_data_client
+            return self._exit_chain_client
+        self._exit_chain_client = build_option_chain_client(self.credentials)
+        return self._exit_chain_client
+
+    def _capture_exit_option_chain_sync(
+        self, underlying, contract_sym, trigger_kind, rsi, sell_dt
+    ):
+        is_opt, parsed_und, parsed_right, _, parsed_expiry = _parse_occ_contract(
+            contract_sym
+        )
+        if not is_opt or not parsed_expiry:
+            return None
+        und = str(underlying or parsed_und or "").strip().upper()
+        if not und:
+            return None
+        chain_prov = str(_cfg.OPTION_CHAIN_PROVIDER or "alpaca").strip().lower()
+        chain_client = self._resolve_exit_chain_client(chain_prov)
+        if chain_client is None:
+            return None
+
+        eff_right = "PUT" if parsed_right == "PUT" else "CALL"
+        if chain_prov == "tastytrade":
+            raw_res = get_pruned_option_chain_tastytrade(
+                und,
+                chain_client,
+                right=eff_right,
+                expiration_date=parsed_expiry,
+                include_greeks=_cfg.OPTION_CHAIN_INCLUDE_GREEKS,
+            )
+        else:
+            api_key = self.credentials.get("alpaca_key")
+            api_secret = self.credentials.get("alpaca_secret")
+            if not api_key or not api_secret:
+                return None
+            try:
+                sig_params = inspect.signature(get_pruned_option_chain).parameters
+            except (TypeError, ValueError):
+                sig_params = {}
+            kwargs = {}
+            if "expiration_date" in sig_params:
+                kwargs["expiration_date"] = parsed_expiry
+            if "option_type" in sig_params:
+                kwargs["option_type"] = eff_right.lower()
+            raw_res = get_pruned_option_chain(
+                und, api_key, api_secret, chain_client, **kwargs
+            )
+
+        _, clean_payload = _unpack_pruned_option_chain_result(raw_res)
+        if not isinstance(clean_payload, dict) or clean_payload.get("error"):
+            return None
+
+        enriched_payload = dict(clean_payload)
+        enriched_payload["exit_contract"] = str(contract_sym or "").strip().upper()
+        enriched_payload["exit_trigger"] = str(trigger_kind or "sell").strip()
+        enriched_payload["sell_utc_timestamp"] = as_utc(sell_dt).isoformat()
+
+        directory = _cfg.LOG_ROOT / "optionchains"
+        directory.mkdir(parents=True, exist_ok=True)
+        safe_und = "".join(c if c.isalnum() or c in "-_." else "_" for c in und)
+        safe_trig = "".join(
+            c if c.isalnum() or c in "-_" else "_"
+            for c in str(trigger_kind or "sell")
+        ).upper()
+        dt_disp = as_display_tz(sell_dt)
+        tz_lbl = "".join(c for c in display_tz_abbr(dt_disp) if c.isalnum()) or "TZ"
+        stamp = f"{dt_disp.strftime('%Y%m%dT%H%M%S')}_{tz_lbl}"
+        rsi_val = _opt_safe_float(rsi, None)
+        rsi_tag = f"{rsi_val:.2f}" if rsi_val is not None else "na"
+        path = (
+            directory
+            / f"optionchain-OPTION_SELLER-{chain_prov.upper()}-{safe_und}-SELL-{safe_trig}-rsi{rsi_tag}-{stamp}-{uuid4().hex[:6]}.json"
+        )
+        path.write_text(
+            json.dumps(enriched_payload, indent=2, default=str), encoding="utf-8"
+        )
+        self.logger.info(
+            "OPTION_SELL_CHAIN_CAPTURED provider=%s underlying=%s contract=%s trigger=%s expiry=%s file=%s",
+            chain_prov,
+            und,
+            contract_sym,
+            trigger_kind,
+            parsed_expiry,
+            path.name,
+        )
+        return path
+
+    async def _capture_exit_option_chain_async(
+        self, underlying, contract_sym, trigger_kind, rsi, sell_dt
+    ):
+        try:
+            await asyncio.to_thread(
+                self._capture_exit_option_chain_sync,
+                underlying,
+                contract_sym,
+                trigger_kind,
+                rsi,
+                sell_dt,
+            )
+        except Exception as exc:
+            self.logger.warning(
+                "OPTION_SELL_CHAIN_CAPTURE_FAILED underlying=%s contract=%s trigger=%s error_type=%s detail=%s",
+                underlying,
+                contract_sym,
+                trigger_kind,
+                type(exc).__name__,
+                exc,
+            )
+
+    def _schedule_exit_option_chain_capture(
+        self, underlying, contract_sym, trigger_kind, rsi, sell_dt, is_dry_run=False
+    ):
+        sym = str(contract_sym or "").strip().upper()
+        if not sym or not _is_option_contract_symbol(sym):
+            return
+        if is_dry_run:
+            if sym in self._exit_chain_dry_captured:
+                return
+            if len(self._exit_chain_dry_captured) > 500:
+                self._exit_chain_dry_captured.clear()
+            self._exit_chain_dry_captured.add(sym)
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(
+                self._capture_exit_option_chain_async(
+                    underlying, sym, trigger_kind, rsi, sell_dt
+                )
+            )
+        except RuntimeError:
+            pass
+
+    def _fetch_open_contract_quotes_sync(self, contract_symbols):
+        """Approach 1 (contract_quote): Batched live bid/ask/spread/Greeks snapshot for open OCC contracts."""
+        syms = sorted(
+            {
+                str(s or "").strip().upper()
+                for s in (contract_symbols or [])
+                if _is_option_contract_symbol(str(s or "").strip().upper())
+            }
+        )
+        if not syms:
+            return {}
+
+        chain_prov = str(_cfg.OPTION_CHAIN_PROVIDER or "alpaca").strip().lower()
+        results = {}
+
+        if chain_prov == "tastytrade":
+            tt_client = self._resolve_exit_chain_client("tastytrade")
+            if not isinstance(tt_client, TastytradeClient):
+                return {}
+            opt_quotes = tt_client.get_quotes_batch(syms, is_option=True) or {}
+            need_greeks_map = {}
+
+            def _raw_num(raw_dict, *keys):
+                if not isinstance(raw_dict, dict):
+                    return None
+                for k in keys:
+                    if raw_dict.get(k) is not None:
+                        v = _opt_safe_float(raw_dict.get(k), None)
+                        if v is not None:
+                            return v
+                return None
+
+            for sym in syms:
+                q = opt_quotes.get(sym)
+                if q is None:
+                    continue
+                raw_q = getattr(q, "raw", None)
+                bid_v = _opt_safe_float(getattr(q, "bid_price", None), None)
+                ask_v = _opt_safe_float(getattr(q, "ask_price", None), None)
+                bid_v = round(bid_v, 4) if (bid_v is not None and bid_v > 0) else None
+                ask_v = round(ask_v, 4) if (ask_v is not None and ask_v > 0) else None
+                mid_v = (
+                    round((bid_v + ask_v) / 2.0, 4)
+                    if (bid_v is not None and ask_v is not None and ask_v >= bid_v)
+                    else _opt_safe_float(getattr(q, "mid_price", None), None)
+                )
+                if mid_v is not None and mid_v <= 0:
+                    mid_v = None
+                spr_v = (
+                    round(((ask_v - bid_v) / mid_v) * 100.0, 2)
+                    if (bid_v is not None and ask_v is not None and mid_v and mid_v > 0 and ask_v >= bid_v)
+                    else None
+                )
+                delta_v = _raw_num(raw_q, "delta")
+                gamma_v = _raw_num(raw_q, "gamma")
+                theta_v = _raw_num(raw_q, "theta")
+                vega_v = _raw_num(raw_q, "vega")
+                iv_v = _raw_num(raw_q, "volatility", "implied-volatility", "implied_volatility", "iv")
+                vol_v = _raw_num(raw_q, "volume")
+                oi_v = _raw_num(raw_q, "open-interest", "open_interest", "openInterest")
+                if delta_v is None:
+                    need_greeks_map[sym] = _to_dxlink_option_symbol(sym)
+                results[sym] = {
+                    "bid": bid_v,
+                    "ask": ask_v,
+                    "mid": round(mid_v, 4) if mid_v is not None else None,
+                    "spread_pct": spr_v,
+                    "delta": round(delta_v, 4) if delta_v is not None else None,
+                    "gamma": round(gamma_v, 4) if gamma_v is not None else None,
+                    "theta": round(theta_v, 4) if theta_v is not None else None,
+                    "vega": round(vega_v, 4) if vega_v is not None else None,
+                    "iv": round(iv_v, 4) if iv_v is not None else None,
+                    "volume": int(vol_v) if vol_v is not None else None,
+                    "open_interest": int(oi_v) if oi_v is not None else None,
+                }
+            if (
+                _cfg.OPTION_CHAIN_INCLUDE_GREEKS
+                and need_greeks_map
+                and hasattr(tt_client, "get_option_greeks_batch")
+            ):
+                try:
+                    gmap = tt_client.get_option_greeks_batch(need_greeks_map) or {}
+                    for sym, g in gmap.items():
+                        if sym in results and isinstance(g, dict):
+                            for gk in ("delta", "gamma", "theta", "vega", "iv"):
+                                if results[sym].get(gk) is None and g.get(gk) is not None:
+                                    results[sym][gk] = round(float(g[gk]), 4)
+                except Exception as exc:
+                    self.logger.debug(
+                        "OPEN_CAPTURE_GREEKS_FAILED provider=tastytrade detail=%s", exc
+                    )
+            return results
+
+        # Alpaca single batched REST snapshot call for all open OCC contracts
+        api_key = self.credentials.get("alpaca_key")
+        api_secret = self.credentials.get("alpaca_secret")
+        if not api_key or not api_secret:
+            return {}
+
+        snapshots = {}
+        for feed_opt in ("indicative", None):
+            params = {"symbols": ",".join(syms)}
+            if feed_opt:
+                params["feed"] = feed_opt
+            url = (
+                "https://data.alpaca.markets/v1beta1/options/snapshots?"
+                + urllib.parse.urlencode(params)
+            )
+            req = urllib.request.Request(url)
+            req.add_header("APCA-API-KEY-ID", api_key)
+            req.add_header("APCA-API-SECRET-KEY", api_secret)
+            req.add_header("accept", "application/json")
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                snaps = payload.get("snapshots") if isinstance(payload, dict) else None
+                if isinstance(snaps, dict) and snaps:
+                    snapshots = snaps
+                    break
+            except Exception as exc:
+                if feed_opt is None:
+                    self.logger.warning(
+                        "OPEN_CAPTURE_QUOTE_FAILED provider=alpaca symbols=%s error_type=%s detail=%s",
+                        ",".join(syms),
+                        type(exc).__name__,
+                        exc,
+                    )
+
+        for sym in syms:
+            details = snapshots.get(sym)
+            if not isinstance(details, dict):
+                continue
+            lq = details.get("latestQuote") or {}
+            gr = details.get("greeks") or {}
+            db = details.get("dailyBar") or {}
+            bid_v = _opt_safe_float(lq.get("bp"), None)
+            ask_v = _opt_safe_float(lq.get("ap"), None)
+            bid_v = round(bid_v, 4) if (bid_v is not None and bid_v > 0) else None
+            ask_v = round(ask_v, 4) if (ask_v is not None and ask_v > 0) else None
+            mid_v = (
+                round((bid_v + ask_v) / 2.0, 4)
+                if (bid_v is not None and ask_v is not None and ask_v >= bid_v)
+                else None
+            )
+            spr_v = (
+                round(((ask_v - bid_v) / mid_v) * 100.0, 2)
+                if (bid_v is not None and ask_v is not None and mid_v and mid_v > 0 and ask_v >= bid_v)
+                else None
+            )
+            delta_v = _opt_safe_float(gr.get("delta"), None)
+            gamma_v = _opt_safe_float(gr.get("gamma"), None)
+            theta_v = _opt_safe_float(gr.get("theta"), None)
+            vega_v = _opt_safe_float(gr.get("vega"), None)
+            iv_v = _opt_safe_float(details.get("impliedVolatility"), None)
+            vol_v = _opt_safe_float(db.get("v"), None)
+            oi_v = _opt_safe_float(details.get("openInterest"), None)
+            results[sym] = {
+                "bid": bid_v,
+                "ask": ask_v,
+                "mid": mid_v,
+                "spread_pct": spr_v,
+                "delta": round(delta_v, 4) if delta_v is not None else None,
+                "gamma": round(gamma_v, 4) if gamma_v is not None else None,
+                "theta": round(theta_v, 4) if theta_v is not None else None,
+                "vega": round(vega_v, 4) if vega_v is not None else None,
+                "iv": round(iv_v, 4) if iv_v is not None else None,
+                "volume": int(vol_v) if vol_v is not None else None,
+                "open_interest": int(oi_v) if oi_v is not None else None,
+            }
+        return results
+
+    def _capture_hold_option_chain_sync(
+        self, underlying, right, expiry, contracts, rsi, capture_dt
+    ):
+        """Approach 2 (full_chain): Capture & persist a full pruned option chain snapshot for an open position."""
+        und = str(underlying or "").strip().upper()
+        if not und or not expiry:
+            return None
+        chain_prov = str(_cfg.OPTION_CHAIN_PROVIDER or "alpaca").strip().lower()
+        chain_client = self._resolve_exit_chain_client(chain_prov)
+        if chain_client is None:
+            return None
+
+        eff_right = "PUT" if str(right or "").upper() == "PUT" else "CALL"
+        if chain_prov == "tastytrade":
+            raw_res = get_pruned_option_chain_tastytrade(
+                und,
+                chain_client,
+                right=eff_right,
+                expiration_date=expiry,
+                include_greeks=_cfg.OPTION_CHAIN_INCLUDE_GREEKS,
+            )
+        else:
+            api_key = self.credentials.get("alpaca_key")
+            api_secret = self.credentials.get("alpaca_secret")
+            if not api_key or not api_secret:
+                return None
+            try:
+                sig_params = inspect.signature(get_pruned_option_chain).parameters
+            except (TypeError, ValueError):
+                sig_params = {}
+            kwargs = {}
+            if "expiration_date" in sig_params:
+                kwargs["expiration_date"] = expiry
+            if "option_type" in sig_params:
+                kwargs["option_type"] = eff_right.lower()
+            raw_res = get_pruned_option_chain(
+                und, api_key, api_secret, chain_client, **kwargs
+            )
+
+        _, clean_payload = _unpack_pruned_option_chain_result(raw_res)
+        if not isinstance(clean_payload, dict) or clean_payload.get("error"):
+            return None
+
+        enriched_payload = dict(clean_payload)
+        enriched_payload["hold_contracts"] = sorted(
+            {str(c).strip().upper() for c in (contracts or []) if c}
+        )
+        enriched_payload["hold_trigger"] = "hold_1m"
+        enriched_payload["utc_timestamp"] = as_utc(capture_dt).isoformat()
+
+        directory = _cfg.LOG_ROOT / "optionchains"
+        directory.mkdir(parents=True, exist_ok=True)
+        safe_und = "".join(c if c.isalnum() or c in "-_." else "_" for c in und)
+        dt_disp = as_display_tz(capture_dt)
+        tz_lbl = "".join(c for c in display_tz_abbr(dt_disp) if c.isalnum()) or "TZ"
+        stamp = f"{dt_disp.strftime('%Y%m%dT%H%M%S')}_{tz_lbl}"
+        rsi_val = _opt_safe_float(rsi, None)
+        rsi_tag = f"{rsi_val:.2f}" if rsi_val is not None else "na"
+        path = (
+            directory
+            / f"optionchain-OPTION_SELLER-{chain_prov.upper()}-{safe_und}-HOLD_1M-rsi{rsi_tag}-{stamp}-{uuid4().hex[:6]}.json"
+        )
+        path.write_text(
+            json.dumps(enriched_payload, indent=2, default=str), encoding="utf-8"
+        )
+        self.logger.info(
+            "OPTION_HOLD_CHAIN_CAPTURED provider=%s underlying=%s contracts=%s expiry=%s file=%s",
+            chain_prov,
+            und,
+            ",".join(enriched_payload["hold_contracts"]),
+            expiry,
+            path.name,
+        )
+        return path
+
+    async def _capture_open_positions_async(
+        self, mode, open_opt_entries, capture_dt
+    ):
+        """Background serialized capture for open option positions (contract_quote or full_chain)."""
+        async with self._open_capture_lock:
+            try:
+                if mode == "contract_quote":
+                    syms = [e["contract"] for e in open_opt_entries if e.get("contract")]
+                    quotes = await asyncio.to_thread(
+                        self._fetch_open_contract_quotes_sync, syms
+                    )
+                    if quotes and hasattr(self.coordinator, "option_history"):
+                        n_upd = self.coordinator.option_history.enrich_minute_quotes(
+                            quotes, timestamp=capture_dt
+                        )
+                        if n_upd > 0:
+                            self.open_capture_count += n_upd
+                            self.last_open_capture_utc = as_utc(capture_dt).isoformat()
+                            self.logger.info(
+                                "OPEN_POSITION_QUOTES_CAPTURED mode=contract_quote contracts=%d/%d",
+                                n_upd,
+                                len(syms),
+                            )
+                elif mode == "full_chain":
+                    # Deduplicate by (underlying, right, expiry) so multiple strikes share 1 chain fetch
+                    grouped = {}
+                    for e in open_opt_entries:
+                        gkey = (e["underlying"], e["right"], e["expiry"])
+                        grp = grouped.setdefault(
+                            gkey, {"contracts": [], "rsi": e.get("rsi")}
+                        )
+                        grp["contracts"].append(e["contract"])
+                        if grp["rsi"] is None and e.get("rsi") is not None:
+                            grp["rsi"] = e.get("rsi")
+
+                    pace = max(0.0, float(_cfg.OPTION_CHAIN_PACING_SECONDS or 0.0))
+                    for idx, ((und, right, exp), info) in enumerate(grouped.items()):
+                        if idx > 0 and pace > 0:
+                            await asyncio.sleep(pace)
+                        try:
+                            out_path = await asyncio.to_thread(
+                                self._capture_hold_option_chain_sync,
+                                und,
+                                right,
+                                exp,
+                                info["contracts"],
+                                info["rsi"],
+                                capture_dt,
+                            )
+                            if out_path is not None:
+                                self.open_capture_count += 1
+                                self.last_open_capture_utc = as_utc(capture_dt).isoformat()
+                        except Exception as exc:
+                            self.open_capture_errors += 1
+                            self.logger.warning(
+                                "OPEN_HOLD_CHAIN_CAPTURE_FAILED underlying=%s expiry=%s error_type=%s detail=%s",
+                                und,
+                                exp,
+                                type(exc).__name__,
+                                exc,
+                            )
+            except Exception as exc:
+                self.open_capture_errors += 1
+                self.logger.warning(
+                    "OPEN_POSITION_CAPTURE_FAILED mode=%s error_type=%s detail=%s",
+                    mode,
+                    type(exc).__name__,
+                    exc,
+                )
+
+    def _schedule_open_position_capture(self, open_opt_entries, target_min_dt, capture_dt):
+        mode = str(_cfg.OPTION_SELL_OPEN_POSITION_CAPTURE_MODE or "none").strip().lower()
+        if mode not in {"contract_quote", "full_chain"} or not open_opt_entries:
+            return
+        dedup_key = (mode, minute_utc(target_min_dt).isoformat())
+        if dedup_key in self._open_capture_minutes:
+            return
+        if len(self._open_capture_minutes) > 500:
+            self._open_capture_minutes.clear()
+        self._open_capture_minutes.add(dedup_key)
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(
+                self._capture_open_positions_async(mode, list(open_opt_entries), capture_dt)
+            )
+        except RuntimeError:
+            pass
+
+    @staticmethod
+    def _extract_underlying(pos, pos_sym, is_option):
+        raw_und = (
+            pos.get("underlying_symbol")
+            if isinstance(pos, dict)
+            else getattr(pos, "underlying_symbol", None)
+        )
+        if isinstance(raw_und, str) and raw_und.strip():
+            return raw_und.strip().upper()
+        if is_option:
+            inferred = OptionBuyer._infer_occ_underlying(pos_sym)
+            if inferred:
+                return inferred
+        return pos_sym
+
+    @staticmethod
+    def _evaluate_sell_kinematics(entry):
+        """Determine whether a finalized 1m snapshot triggers a SELL decision.
+
+        Mandatory rule:
+        1. RSI must be present and strictly >= OPTION_CHAIN_RSI_HIGH.
+        2. Kinematic metrics must be favorable for selling (downward acceleration
+           a < 0 with either an overbought decelerating top v > 0 or bearish thrust
+           v < 0, or a bearish zero-line crossover), and projected P_hat_{t+1} must
+           align < 0 when enabled.
+
+        Returns (qualifies: bool, reason: str).
+        """
+        if not entry:
+            return False, "no_entry"
+
+        raw_rsi = entry.get("rsi")
+        if raw_rsi is None or isinstance(raw_rsi, bool):
+            return False, _format_rsi_unavailable_reason(entry)
+        try:
+            rsi = float(raw_rsi)
+        except (TypeError, ValueError):
+            return False, "rsi_invalid"
+        if not math.isfinite(rsi):
+            return False, "rsi_nonfinite"
+
+        if rsi < _cfg.OPTION_CHAIN_RSI_HIGH:
+            return (
+                False,
+                f"rsi_below_sell_threshold(rsi={rsi:.2f}<{_cfg.OPTION_CHAIN_RSI_HIGH:.2f})",
+            )
+
+        raw_vel = (
+            entry.get("smoothed_velocity")
+            if entry.get("smoothed_velocity") is not None
+            else entry.get("price_velocity")
+        )
+        raw_acc = (
+            entry.get("smoothed_acceleration")
+            if entry.get("smoothed_acceleration") is not None
+            else entry.get("price_acceleration")
+        )
+        if raw_vel is None and raw_acc is None:
+            return False, "kinematics_unavailable(no_v_or_a)"
+        if raw_vel is not None and raw_acc is None:
+            try:
+                vf = float(raw_vel)
+                if math.isfinite(vf):
+                    return False, f"kinematics_warming(v={vf:+.4f},a=n/a)"
+            except (TypeError, ValueError):
+                pass
+            return False, "kinematics_unavailable(a=n/a)"
+        if raw_vel is None or raw_acc is None:
+            return False, "kinematics_unavailable(v=n/a)"
+        try:
+            vel = float(raw_vel)
+            acc = float(raw_acc)
+        except (TypeError, ValueError):
+            return False, "kinematics_invalid"
+        if not (math.isfinite(vel) and math.isfinite(acc)):
+            return False, "kinematics_nonfinite"
+
+        forecast = str(entry.get("forecast_direction") or "").lower()
+        crossover = str(entry.get("crossover_signal") or "none").lower()
+        proj_delta = entry.get("projected_delta")
+
+        reason = None
+        if vel < 0 and acc < 0:
+            reason = f"rsi={rsi:.2f}>=high&bearish_thrust(v={vel:+.4f},a={acc:+.4f})"
+        elif vel > 0 and acc < 0:
+            tag = (
+                forecast
+                if forecast in _cfg.OPTION_SELL_ALLOWED_FORECASTS
+                else "overbought_decel_top"
+            )
+            reason = f"rsi={rsi:.2f}>=high&{tag}(v={vel:+.4f},a={acc:+.4f})"
+        elif crossover in {"leading_bearish", "confirmed_bearish"} and acc <= 0:
+            reason = f"rsi={rsi:.2f}>=high&crossover={crossover}"
+        elif forecast in _cfg.OPTION_SELL_ALLOWED_FORECASTS and acc < 0:
+            reason = f"rsi={rsi:.2f}>=high&forecast={forecast}"
+
+        if reason is None:
+            details = []
+            if vel > 0 and acc >= 0:
+                details.append(f"still_accelerating_up(v={vel:+.4f}>0,a={acc:+.4f}>=0)")
+            elif vel < 0 and acc > 0:
+                details.append(f"downside_decelerating(v={vel:+.4f}<0,a={acc:+.4f}>0)")
+            elif vel == 0 and acc >= 0:
+                details.append(f"flat_or_rising_accel(v=0,a={acc:+.4f}>=0)")
+            else:
+                if vel >= 0:
+                    details.append(f"v={vel:+.4f}>=0")
+                if acc >= 0:
+                    details.append(f"a={acc:+.4f}>=0")
+
+            if crossover not in {"leading_bearish", "confirmed_bearish"}:
+                details.append(f"cross={crossover}")
+            if forecast not in _cfg.OPTION_SELL_ALLOWED_FORECASTS:
+                details.append(f"forecast={forecast or 'none'}")
+
+            why = ",".join(details) if details else "no_sell_trigger"
+            return (
+                False,
+                f"kinematics_unfavorable[{why}](rsi={rsi:.2f},v={vel:+.4f},a={acc:+.4f})",
+            )
+
+        if _cfg.OPTION_SELL_REQUIRE_PROJECTION_ALIGNMENT and proj_delta is not None:
+            try:
+                pdelta = float(proj_delta)
+                if pdelta >= 0:
+                    return (
+                        False,
+                        f"projection_misaligned(SELL,delta={pdelta:+.4f})",
+                    )
+            except (TypeError, ValueError):
+                pass
+
+        return True, reason
+
+    @staticmethod
+    def _position_pnl_pct(pos):
+        """Return position unrealized return as a percentage (e.g., -4.5 for -4.5%)."""
+        plpc = PositionMonitor._num(pos, "unrealized_plpc", None)
+        if plpc is not None:
+            return plpc * 100.0
+        avg_entry = PositionMonitor._num(pos, "avg_entry_price", None)
+        cur_price = PositionMonitor._num(pos, "current_price", None)
+        if (
+            avg_entry is not None
+            and cur_price is not None
+            and avg_entry > 0
+            and cur_price > 0
+        ):
+            return ((cur_price - avg_entry) / avg_entry) * 100.0
+        upl = PositionMonitor._num(pos, "unrealized_pl", None)
+        cost_basis = PositionMonitor._num(pos, "cost_basis", None)
+        if upl is not None and cost_basis is not None and cost_basis > 0:
+            return (upl / cost_basis) * 100.0
+        return None
+
+    @staticmethod
+    def _evaluate_stop_loss_kinematics(entry):
+        """Check whether underlying kinematics show downward price pressure.
+
+        Unlike profit-taking sells, stop-loss exits do NOT require RSI >=
+        OPTION_CHAIN_RSI_HIGH, but still confirm downward price pressure
+        (negative velocity with flat/negative acceleration or negative next-step
+        projection, avoiding panic-selling into an active upward rebound).
+        """
+        if not entry:
+            return False, "kinematics_unavailable"
+
+        raw_vel = (
+            entry.get("smoothed_velocity")
+            if entry.get("smoothed_velocity") is not None
+            else entry.get("price_velocity")
+        )
+        raw_acc = (
+            entry.get("smoothed_acceleration")
+            if entry.get("smoothed_acceleration") is not None
+            else entry.get("price_acceleration")
+        )
+        if raw_vel is None or raw_acc is None:
+            return False, "kinematics_unavailable"
+        try:
+            vel = float(raw_vel)
+            acc = float(raw_acc)
+        except (TypeError, ValueError):
+            return False, "kinematics_invalid"
+        if not (math.isfinite(vel) and math.isfinite(acc)):
+            return False, "kinematics_nonfinite"
+
+        forecast = str(entry.get("forecast_direction") or "").lower()
+        crossover = str(entry.get("crossover_signal") or "none").lower()
+        raw_proj = entry.get("projected_delta")
+        proj_delta = None
+        if raw_proj is not None and not isinstance(raw_proj, bool):
+            try:
+                cand = float(raw_proj)
+                if math.isfinite(cand):
+                    proj_delta = cand
+            except (TypeError, ValueError):
+                pass
+        eff_proj = proj_delta if proj_delta is not None else (vel + 0.5 * acc)
+
+        if vel < 0 and acc <= 0:
+            return True, f"downward_pressure(v={vel:+.4f},a={acc:+.4f})"
+        if vel < 0 and eff_proj < 0:
+            return (
+                True,
+                f"downward_bleed(v={vel:+.4f},a={acc:+.4f},p_delta={eff_proj:+.4f})",
+            )
+        if (
+            vel <= 0
+            and acc < 0
+            and (
+                crossover in {"leading_bearish", "confirmed_bearish"}
+                or forecast in _cfg.OPTION_SELL_ALLOWED_FORECASTS
+            )
+        ):
+            return (
+                True,
+                f"bearish_rollover(v={vel:+.4f},a={acc:+.4f},cross={crossover})",
+            )
+
+        return (
+            False,
+            f"kinematics_recovering_or_flat(v={vel:+.4f},a={acc:+.4f},p_delta={eff_proj:+.4f})",
+        )
+
+    def _update_stop_loss_streak(
+        self, pos_sym, pnl_pct, minute_key, minute_dt, threshold_override=None
+    ):
+        """Track consecutive 1-minute evaluations where position loss > threshold%."""
+        st = self.stop_loss_state_by_symbol.setdefault(
+            pos_sym,
+            {
+                "streak": 0,
+                "last_minute_key": None,
+                "last_minute_dt": None,
+                "last_pnl_pct": None,
+            },
+        )
+        if st["last_minute_key"] == minute_key:
+            return st["streak"]
+
+        threshold = (
+            float(threshold_override)
+            if (threshold_override is not None and threshold_override > 0)
+            else _cfg.OPTION_SELL_STOP_LOSS_PCT
+        )
+        is_breached = (
+            threshold > 0
+            and pnl_pct is not None
+            and math.isfinite(pnl_pct)
+            and pnl_pct < -threshold
+        )
+        if is_breached:
+            prev_dt = st.get("last_minute_dt")
+            if prev_dt is not None and minute_dt is not None:
+                gap_sec = (minute_dt - prev_dt).total_seconds()
+                streak = st["streak"] + 1 if 0 < gap_sec <= 95 else 1
+            else:
+                streak = st["streak"] + 1
+        else:
+            streak = 0
+
+        st["streak"] = streak
+        st["last_minute_key"] = minute_key
+        st["last_minute_dt"] = minute_dt
+        st["last_pnl_pct"] = pnl_pct
+        return streak
+
+    @staticmethod
+    def _is_call_contract(pos_sym, is_option):
+        if not is_option:
+            return False
+        return OptionBuyer._infer_occ_right(pos_sym) == "CALL"
+
+    def _update_peak_profit_state(self, pos_sym, pnl_pct, now_iso):
+        """Update session high-water mark return and compute drawdown from peak (%)."""
+        if pnl_pct is None or not math.isfinite(pnl_pct):
+            st = self.peak_profit_state_by_symbol.get(pos_sym)
+            if not st:
+                return None, 0.0
+            return st.get("peak_pnl_pct"), 0.0
+
+        st = self.peak_profit_state_by_symbol.get(pos_sym)
+        if st is None:
+            st = {
+                "peak_pnl_pct": pnl_pct,
+                "peak_at_utc": now_iso,
+                "last_pnl_pct": pnl_pct,
+            }
+            self.peak_profit_state_by_symbol[pos_sym] = st
+            return pnl_pct, 0.0
+
+        if pnl_pct > st["peak_pnl_pct"]:
+            st["peak_pnl_pct"] = pnl_pct
+            st["peak_at_utc"] = now_iso
+        st["last_pnl_pct"] = pnl_pct
+
+        peak_pnl = st["peak_pnl_pct"]
+        peak_factor = 1.0 + (peak_pnl / 100.0)
+        cur_factor = 1.0 + (pnl_pct / 100.0)
+        if peak_factor > 0 and cur_factor < peak_factor:
+            drawdown_pct = ((peak_factor - cur_factor) / peak_factor) * 100.0
+        else:
+            drawdown_pct = 0.0
+        st["drawdown_pct"] = drawdown_pct
+        return peak_pnl, drawdown_pct
+
+    @staticmethod
+    def _evaluate_trailing_stop_velocity(entry):
+        """Confirm downward underlying velocity (v < 0) for trailing-stop exit."""
+        if not entry:
+            return False, None, "velocity_unavailable"
+        raw_vel = (
+            entry.get("smoothed_velocity")
+            if entry.get("smoothed_velocity") is not None
+            else entry.get("price_velocity")
+        )
+        if raw_vel is None or isinstance(raw_vel, bool):
+            return False, None, "velocity_unavailable"
+        try:
+            vel = float(raw_vel)
+        except (TypeError, ValueError):
+            return False, None, "velocity_invalid"
+        if not math.isfinite(vel):
+            return False, None, "velocity_nonfinite"
+        if vel < 0:
+            return True, vel, f"v={vel:+.4f}<0"
+        return False, vel, f"v={vel:+.4f}>=0"
+
+    def _select_kinematics_entry(self, symbol):
+        """Return (provider, latest_entry) for symbol, prioritizing complete kinematics and finite RSI."""
+        return _select_best_kinematics_entry(self.coordinator, symbol)
+
+    def _log_sell_analysis(
+        self,
+        minute_key,
+        contract_symbol,
+        underlying,
+        provider,
+        entry,
+        pnl_pct,
+        decision,
+        reason,
+    ):
+        rsi_s, v_s, a_s, pdelta_s = _extract_analysis_metrics(entry)
+        rsi_30d_s = _extract_rsi_30d_metric(entry)
+        if pnl_pct is not None and not isinstance(pnl_pct, bool):
+            try:
+                pf = float(pnl_pct)
+                pnl_s = f"{pf:+.2f}%" if math.isfinite(pf) else "n/a"
+            except (TypeError, ValueError):
+                pnl_s = "n/a"
+        else:
+            pnl_s = "n/a"
+        self.logger.info(
+            "OPTION_SELL_ANALYSIS minute=%s contract=%s underlying=%s provider=%s "
+            "rsi=%s rsi_30d=%s v=%s a=%s projected_delta=%s pnl%%=%s decision=%s reason=%s",
+            minute_key,
+            contract_symbol or "none",
+            underlying or "n/a",
+            provider or "none",
+            rsi_s,
+            rsi_30d_s,
+            v_s,
+            a_s,
+            pdelta_s,
+            pnl_s,
+            decision,
+            reason,
+        )
+
+    def _fetch_live_quote(self, pos_sym, is_option):
+        """Fetch latest live (bid, ask) prices for an option contract or equity symbol via configured transaction provider (Prod quotes for Tastytrade)."""
+        if self.transaction_provider == "tastytrade" or isinstance(
+            self.client, TastytradeClient
+        ):
+            try:
+                tt_client = (
+                    self.client
+                    if isinstance(self.client, TastytradeClient)
+                    else (
+                        self.option_data_client
+                        if is_option
+                        and isinstance(self.option_data_client, TastytradeClient)
+                        else (
+                            self.stock_data_client
+                            if (not is_option)
+                            and isinstance(self.stock_data_client, TastytradeClient)
+                            else _build_tastytrade_quote_client(self.credentials)
+                        )
+                    )
+                )
+                if tt_client is None:
+                    return None, None
+                q = tt_client.get_quote(pos_sym, is_option=is_option)
+                bid = PositionMonitor._num(q, "bid_price", None)
+                if bid is None:
+                    bid = PositionMonitor._num(q, "bid", None)
+                ask = PositionMonitor._num(q, "ask_price", None)
+                if ask is None:
+                    ask = PositionMonitor._num(q, "ask", None)
+                valid_bid = (
+                    bid
+                    if (bid is not None and math.isfinite(bid) and bid > 0)
+                    else None
+                )
+                valid_ask = (
+                    ask
+                    if (ask is not None and math.isfinite(ask) and ask > 0)
+                    else None
+                )
+                return valid_bid, valid_ask
+            except Exception as exc:
+                self.logger.warning(
+                    "OPTION_SELL_QUOTE_FAILED provider=tastytrade symbol=%s is_option=%s error_type=%s detail=%s",
+                    pos_sym,
+                    is_option,
+                    type(exc).__name__,
+                    exc,
+                )
+                return None, None
+
+        key = self.credentials.get("alpaca_key")
+        secret = self.credentials.get("alpaca_secret")
+        try:
+            if is_option:
+                if self.option_data_client is None:
+                    if not key or not secret:
+                        return None, None
+                    try:
+                        from alpaca.data.historical.option import (
+                            OptionHistoricalDataClient,
+                        )
+                    except ImportError:
+                        from alpaca.data.historical import OptionHistoricalDataClient
+                    self.option_data_client = OptionHistoricalDataClient(key, secret)
+                from alpaca.data.requests import OptionLatestQuoteRequest
+
+                quotes = self.option_data_client.get_option_latest_quote(
+                    OptionLatestQuoteRequest(symbol_or_symbols=pos_sym)
+                )
+            else:
+                if self.stock_data_client is None:
+                    if not key or not secret:
+                        return None, None
+                    from alpaca.data.historical import StockHistoricalDataClient
+
+                    self.stock_data_client = StockHistoricalDataClient(key, secret)
+                from alpaca.data.requests import StockLatestQuoteRequest
+
+                quotes = self.stock_data_client.get_stock_latest_quote(
+                    StockLatestQuoteRequest(symbol_or_symbols=pos_sym)
+                )
+        except Exception as exc:
+            self.logger.warning(
+                "OPTION_SELL_QUOTE_FAILED provider=alpaca symbol=%s is_option=%s error_type=%s detail=%s",
+                pos_sym,
+                is_option,
+                type(exc).__name__,
+                exc,
+            )
+            return None, None
+
+        quote = quotes.get(pos_sym) if isinstance(quotes, dict) else None
+        if quote is None and isinstance(quotes, dict) and quotes:
+            quote = next(iter(quotes.values()), None)
+        if quote is None:
+            return None, None
+        bid = PositionMonitor._num(quote, "bid_price", None)
+        if bid is None:
+            bid = PositionMonitor._num(quote, "bid", None)
+        ask = PositionMonitor._num(quote, "ask_price", None)
+        if ask is None:
+            ask = PositionMonitor._num(quote, "ask", None)
+        valid_bid = (
+            bid if (bid is not None and math.isfinite(bid) and bid > 0) else None
+        )
+        valid_ask = (
+            ask if (ask is not None and math.isfinite(ask) and ask > 0) else None
+        )
+        return valid_bid, valid_ask
+
+    def _fetch_live_bid(self, pos_sym, is_option):
+        """Fetch the latest live bid price for an option contract or equity symbol."""
+        bid, _ = self._fetch_live_quote(pos_sym, is_option)
+        return bid
+
+    @staticmethod
+    def _extract_position_fallback_price(pos, raw_qty, is_option, live_bid, cur_price):
+        """Return best available positive per-unit price from quote or Alpaca position fields."""
+        candidates = [
+            live_bid,
+            cur_price,
+            PositionMonitor._num(pos, "lastday_price", None),
+            PositionMonitor._num(pos, "avg_entry_price", None),
+        ]
+        try:
+            q = float(raw_qty or 0.0)
+        except (TypeError, ValueError):
+            q = 0.0
+        if q > 0:
+            mult = 100.0 if is_option else 1.0
+            mkt_val = PositionMonitor._num(pos, "market_value", None)
+            cost_basis = PositionMonitor._num(pos, "cost_basis", None)
+            if mkt_val is not None and mkt_val > 0:
+                candidates.append(mkt_val / (q * mult))
+            if cost_basis is not None and cost_basis > 0:
+                candidates.append(cost_basis / (q * mult))
+
+        for cand in candidates:
+            if cand is None or isinstance(cand, bool):
+                continue
+            try:
+                val = float(cand)
+                if math.isfinite(val) and val > 0:
+                    return val
+            except (TypeError, ValueError):
+                continue
+        return None
+
+    @staticmethod
+    def _compute_discounted_limit_price(ref_price, trigger_kind):
+        """Compute a marketable SELL limit price slightly below ref_price."""
+        discount_pct = (
+            _cfg.OPTION_SELL_STOP_LOSS_LIMIT_DISCOUNT_PCT
+            if trigger_kind == "stop_loss"
+            else _cfg.OPTION_SELL_LIMIT_DISCOUNT_PCT
+        )
+        discounted = ref_price * (1.0 - (discount_pct / 100.0))
+        limit_price = round(max(0.01, discounted), 2)
+        if discount_pct > 0 and limit_price >= round(ref_price, 2) and ref_price > 0.01:
+            limit_price = round(max(0.01, ref_price - 0.01), 2)
+        return limit_price
+
+    async def _resolve_sell_order_params(
+        self, pos_sym, cur_price, is_option, trigger_kind
+    ):
+        """Compute (order_type, live_bid, live_ask, limit_price) for SELL orders.
+
+        Profit/kinematic exits price from Mid (floored at Bid) so they don't
+        needlessly undercut the Bid, while stop-loss exits discount below Bid
+        or optionally submit Market orders when configured.
+        """
+        live_bid, live_ask = await asyncio.to_thread(
+            self._fetch_live_quote, pos_sym, is_option
+        )
+        if _cfg.OPTION_SELL_ORDER_TYPE != "limit":
+            return "market", live_bid, live_ask, None
+        if trigger_kind == "stop_loss" and _cfg.OPTION_SELL_STOP_LOSS_FORCE_MARKET:
+            return "market", live_bid, live_ask, None
+
+        cur_val = (
+            cur_price
+            if (cur_price is not None and math.isfinite(cur_price) and cur_price > 0)
+            else None
+        )
+        if (
+            trigger_kind != "stop_loss"
+            and live_bid is not None
+            and live_ask is not None
+            and live_ask >= live_bid
+        ):
+            mid = (live_bid + live_ask) / 2.0
+            raw_limit = mid * (1.0 - (_cfg.OPTION_SELL_LIMIT_DISCOUNT_PCT / 100.0))
+            limit_price = round(max(0.01, max(live_bid, min(live_ask, raw_limit))), 2)
+            return "limit", live_bid, live_ask, limit_price
+
+        candidates = [p for p in (live_bid, cur_val) if p is not None]
+        if not candidates:
+            return "market", live_bid, live_ask, None
+
+        ref_price = min(candidates)
+        limit_price = self._compute_discounted_limit_price(ref_price, trigger_kind)
+        return "limit", live_bid, live_ask, limit_price
+
+    def _submit_sell_order(
+        self, contract_or_symbol, qty, limit_price=None, order_type=None
+    ):
+        """Place a SELL order on configured TradingClient / TastytradeClient (blocking)."""
+        eff_type = (order_type or _cfg.OPTION_SELL_ORDER_TYPE).strip().lower()
+        use_limit = eff_type == "limit" and limit_price is not None and limit_price > 0
+        if self.transaction_provider == "tastytrade" or isinstance(
+            self.client, TastytradeClient
+        ):
+            is_opt = PositionMonitor._is_option({"symbol": contract_or_symbol})
+            return self.client.submit_order(
+                symbol=contract_or_symbol,
+                qty=qty,
+                side="sell",
+                order_type="limit" if use_limit else "market",
+                limit_price=limit_price if use_limit else None,
+                time_in_force="Day",
+                is_option=is_opt,
+                underlying_symbol=(
+                    OptionBuyer._infer_occ_underlying(contract_or_symbol)
+                    if is_opt
+                    else contract_or_symbol
+                ),
+            )
+
+        from alpaca.trading.enums import OrderSide, TimeInForce
+        from alpaca.trading.requests import LimitOrderRequest, MarketOrderRequest
+
+        if use_limit:
+            req = LimitOrderRequest(
+                symbol=contract_or_symbol,
+                qty=qty,
+                side=OrderSide.SELL,
+                time_in_force=TimeInForce.DAY,
+                limit_price=limit_price,
+            )
+        else:
+            req = MarketOrderRequest(
+                symbol=contract_or_symbol,
+                qty=qty,
+                side=OrderSide.SELL,
+                time_in_force=TimeInForce.DAY,
+            )
+        return self.client.submit_order(order_data=req)
+
+    async def evaluate_and_sell(self, target_minute=None):
+        """Inspect all positions in the account and submit SELL orders when
+        underlying RSI >= OPTION_CHAIN_RSI_HIGH + bearish kinematics OR when the
+        stop-loss trigger fires (down > stop_loss_pct for consecutive minutes +
+        downward kinematic price pressure)."""
+        now = datetime.now(UTC)
+        if isinstance(target_minute, datetime):
+            target_min_dt = as_utc(target_minute).replace(second=0, microsecond=0)
+        elif isinstance(target_minute, str) and target_minute.strip():
+            try:
+                parsed_tm = datetime.fromisoformat(
+                    target_minute.strip().replace("Z", "+00:00")
+                )
+                target_min_dt = (
+                    as_utc(parsed_tm).replace(second=0, microsecond=0)
+                    if parsed_tm.tzinfo is not None
+                    else now.replace(second=0, microsecond=0)
+                )
+            except ValueError:
+                target_min_dt = now.replace(second=0, microsecond=0)
+        else:
+            target_min_dt = now.replace(second=0, microsecond=0)
+
+        minute_key = format_display_iso(target_min_dt)
+        self.last_eval_minute_utc = now.isoformat()
+        self.last_status = "evaluating"
+
+        if len(self.attempted_minutes) > 1000:
+            self.attempted_minutes.clear()
+
+        try:
+            positions = list(
+                await asyncio.to_thread(self.client.get_all_positions) or []
+            )
+        except Exception as exc:
+            self.last_status = f"positions_error: {type(exc).__name__}"
+            self.logger.warning(
+                "OPTION_SELL_POSITIONS_FAILED error_type=%s detail=%s",
+                type(exc).__name__,
+                exc,
+            )
+            return
+
+        if hasattr(self.coordinator, "option_history"):
+            try:
+                await asyncio.wait_for(
+                    asyncio.to_thread(
+                        self.coordinator.option_history.record_positions_snapshot,
+                        positions,
+                        now,
+                    ),
+                    timeout=20.0,
+                )
+            except Exception as exc:
+                self.logger.warning(
+                    "OPTION_SELL_HISTORY_SNAPSHOT_ERROR error_type=%s detail=%s",
+                    type(exc).__name__,
+                    exc,
+                )
+
+        self.last_positions_checked = len(positions)
+        if not positions:
+            self.stop_loss_state_by_symbol.clear()
+            self.peak_profit_state_by_symbol.clear()
+            self._log_sell_analysis(
+                minute_key,
+                "none",
+                "none",
+                "none",
+                None,
+                None,
+                "SKIPPED",
+                "no_open_positions",
+            )
+            self.last_status = (
+                "watching_dry_run" if _cfg.OPTION_SELL_DRY_RUN else "watching_live"
+            )
+            return
+
+        seen_long_symbols = set()
+        open_opt_capture_entries = []
+        for pos in positions:
+            pos_sym = (
+                str(
+                    (
+                        pos.get("symbol")
+                        if isinstance(pos, dict)
+                        else getattr(pos, "symbol", "")
+                    )
+                    or ""
+                )
+                .strip()
+                .upper()
+            )
+            if not pos_sym:
+                continue
+
+            raw_qty = PositionMonitor._num(pos, "qty", 0.0)
+            raw_side = (
+                pos.get("side") if isinstance(pos, dict) else getattr(pos, "side", None)
+            )
+            side = str(getattr(raw_side, "value", raw_side) or "long").lower()
+            if raw_qty <= 0 or side == "short":
+                self._log_sell_analysis(
+                    minute_key,
+                    pos_sym,
+                    pos_sym,
+                    "none",
+                    None,
+                    self._position_pnl_pct(pos),
+                    "SKIPPED",
+                    f"non_long_position(side={side},qty={raw_qty})",
+                )
+                continue
+
+            is_option = PositionMonitor._is_option(pos)
+            underlying = self._extract_underlying(pos, pos_sym, is_option)
+            if _cfg.OPTIONS_ONLY and not is_option:
+                self._log_sell_analysis(
+                    minute_key,
+                    pos_sym,
+                    underlying,
+                    "none",
+                    None,
+                    self._position_pnl_pct(pos),
+                    "SKIPPED",
+                    "options_only_equity_ignored",
+                )
+                continue
+
+            is_call = self._is_call_contract(pos_sym, is_option)
+            seen_long_symbols.add(pos_sym)
+            if is_option and _cfg.OPTION_SELL_OPEN_POSITION_CAPTURE_MODE in {"contract_quote", "full_chain"}:
+                _, _p_und, _p_right, _, _p_exp = _parse_occ_contract(pos_sym)
+                _, _cap_kin = _select_best_kinematics_entry(self.coordinator, underlying)
+                open_opt_capture_entries.append(
+                    {
+                        "contract": pos_sym,
+                        "underlying": underlying or _p_und,
+                        "right": _p_right or ("CALL" if is_call else "PUT"),
+                        "expiry": _p_exp,
+                        "rsi": _cap_kin.get("rsi") if isinstance(_cap_kin, dict) else None,
+                    }
+                )
+            if pos_sym not in self.first_seen_at_by_symbol:
+                inferred_entry_dt = now
+                for buy_evt in reversed(
+                    self.coordinator.option_buy_events.get(underlying, []) or []
+                ):
+                    buy_ts = buy_evt.get("executed_at_utc") or buy_evt.get(
+                        "executed_at"
+                    )
+                    if (
+                        str(buy_evt.get("contract") or "").strip().upper() == pos_sym
+                        and buy_ts
+                    ):
+                        try:
+                            parsed_buy = datetime.fromisoformat(
+                                str(buy_ts).replace("Z", "+00:00")
+                            )
+                            if parsed_buy.tzinfo is not None:
+                                inferred_entry_dt = as_utc(parsed_buy)
+                                break
+                        except Exception:
+                            pass
+                self.first_seen_at_by_symbol[pos_sym] = inferred_entry_dt
+            hold_minutes = max(
+                0.0,
+                (now - self.first_seen_at_by_symbol[pos_sym]).total_seconds() / 60.0,
+            )
+            pnl_pct = self._position_pnl_pct(pos)
+            peak_pnl, drawdown_pct = self._update_peak_profit_state(
+                pos_sym, pnl_pct, now.isoformat()
+            )
+            provider, entry = self._select_kinematics_entry(underlying)
+
+            # Dynamic Exit Rules (Peak-Ratcheting Trailing Stop + Vol/Spread-Adaptive Thresholds)
+            dyn_eval = None
+            dyn_mode = _cfg.OPTION_SELL_DYNAMIC_RULES_MODE
+            if dyn_mode in {"view_only", "view_and_act"}:
+                try:
+                    hist_pnls = []
+                    latest_spread = None
+                    oh_ref = getattr(self.coordinator, "option_history", None)
+                    if oh_ref is not None:
+                        with oh_ref._lock:
+                            oc_rec = oh_ref.open_contracts.get(pos_sym)
+                            if isinstance(oc_rec, dict):
+                                for hpt in (oc_rec.get("history") or [])[-30:]:
+                                    if isinstance(hpt, dict) and not hpt.get("pre_entry"):
+                                        hp = _opt_safe_float(hpt.get("pnl_pct"), None)
+                                        if hp is not None:
+                                            hist_pnls.append(hp)
+                                        hs = _opt_safe_float(hpt.get("spread_pct"), None)
+                                        if hs is not None and hs >= 0:
+                                            latest_spread = hs
+                    if pnl_pct is not None and math.isfinite(pnl_pct):
+                        if not hist_pnls or abs(hist_pnls[-1] - pnl_pct) > 1e-6:
+                            hist_pnls.append(pnl_pct)
+                    raw_v_dyn = (
+                        entry.get("smoothed_velocity")
+                        if (isinstance(entry, dict) and entry.get("smoothed_velocity") is not None)
+                        else (entry.get("price_velocity") if isinstance(entry, dict) else None)
+                    )
+                    prev_sl_streak = int(
+                        (self.stop_loss_state_by_symbol.get(pos_sym) or {}).get("streak", 0)
+                    )
+                    dyn_eval = _evaluate_dynamic_contract_rules(
+                        pnl_pct=pnl_pct,
+                        peak_pnl_pct=peak_pnl,
+                        drawdown_pct=drawdown_pct,
+                        pnl_series=hist_pnls,
+                        spread_pct=latest_spread,
+                        hold_minutes=hold_minutes,
+                        underlying_v=raw_v_dyn,
+                        loss_streak=prev_sl_streak,
+                        mode=dyn_mode,
+                    )
+                    dyn_eval["underlying"] = underlying
+                    dyn_eval["updated_utc"] = now.isoformat()
+                    self.dynamic_rules_state_by_symbol[pos_sym] = dyn_eval
+                    if dyn_mode == "view_only" and (
+                        dyn_eval.get("would_trigger") or dyn_eval.get("ratchet_armed") or dyn_eval.get("breakeven_armed")
+                    ):
+                        if dyn_eval.get("would_trigger"):
+                            self.dynamic_shadow_alerts += 1
+                        self.logger.info(
+                            "OPTION_SELL_DYNAMIC_SHADOW symbol=%s underlying=%s status=%s pnl=%.2f%% peak=%.2f%% dd=%.2f%% "
+                            "dyn_ts=%.1f%%/%.2f%%(static=%.1f%%/%.1f%%) dyn_sl=%.2f%%(static=%.1f%%) mult=%.2fx sigma=%s spr=%s would_trigger=%s reason=%s",
+                            pos_sym,
+                            underlying,
+                            dyn_eval.get("status"),
+                            pnl_pct if pnl_pct is not None else 0.0,
+                            peak_pnl if peak_pnl is not None else 0.0,
+                            drawdown_pct,
+                            dyn_eval.get("eff_ts_activation_pct", 0.0),
+                            dyn_eval.get("eff_ts_drawdown_pct", 0.0),
+                            dyn_eval.get("static_ts_activation_pct", 0.0),
+                            dyn_eval.get("static_ts_drawdown_pct", 0.0),
+                            dyn_eval.get("eff_sl_pct", 0.0),
+                            dyn_eval.get("static_sl_pct", 0.0),
+                            dyn_eval.get("adapt_mult", 1.0),
+                            dyn_eval.get("vol_sigma_pct"),
+                            dyn_eval.get("spread_pct"),
+                            dyn_eval.get("would_trigger"),
+                            dyn_eval.get("trigger_reason") or "n/a",
+                        )
+                except Exception as dyn_exc:
+                    self.logger.warning(
+                        "OPTION_SELL_DYNAMIC_EVAL_FAILED symbol=%s error_type=%s detail=%s",
+                        pos_sym,
+                        type(dyn_exc).__name__,
+                        dyn_exc,
+                    )
+
+            eff_sl_threshold = (
+                dyn_eval["eff_sl_pct"]
+                if (
+                    dyn_mode == "view_and_act"
+                    and isinstance(dyn_eval, dict)
+                    and dyn_eval.get("eff_sl_pct", 0) > 0
+                )
+                else _cfg.OPTION_SELL_STOP_LOSS_PCT
+            )
+            loss_streak = 0
+            if _cfg.OPTION_SELL_STOP_LOSS_ENABLED:
+                loss_streak = self._update_stop_loss_streak(
+                    pos_sym,
+                    pnl_pct,
+                    minute_key,
+                    target_min_dt,
+                    threshold_override=eff_sl_threshold,
+                )
+
+            dedup_key = (pos_sym, minute_key)
+            if dedup_key in self.attempted_minutes:
+                self._log_sell_analysis(
+                    minute_key,
+                    pos_sym,
+                    underlying,
+                    provider,
+                    entry,
+                    pnl_pct,
+                    "SKIPPED",
+                    "already_attempted_minute",
+                )
+                continue
+
+            qty_avail = PositionMonitor._num(pos, "qty_available", None)
+            if qty_avail is not None and qty_avail <= 0:
+                self._log_sell_analysis(
+                    minute_key,
+                    pos_sym,
+                    underlying,
+                    provider,
+                    entry,
+                    pnl_pct,
+                    "REJECTED",
+                    f"no_qty_available(qty_avail={qty_avail})",
+                )
+                continue
+
+            qualifies = False
+            reason = None
+            trigger_kind = "take_profit"
+            peak_eligible = (not _cfg.OPTIONS_ONLY) or is_option
+            rejection_notes = []
+
+            # 1. Fixed Profit Target (lock in spikes before RSI >= OPTION_CHAIN_RSI_HIGH)
+            if (
+                peak_eligible
+                and _cfg.OPTION_SELL_PROFIT_TARGET_ENABLED
+                and _cfg.OPTION_SELL_PROFIT_TARGET_PCT > 0
+            ):
+                if (
+                    pnl_pct is not None
+                    and math.isfinite(pnl_pct)
+                    and pnl_pct >= _cfg.OPTION_SELL_PROFIT_TARGET_PCT
+                ):
+                    qualifies = True
+                    trigger_kind = "profit_target"
+                    reason = (
+                        f"profit_target(pnl={pnl_pct:+.2f}%>="
+                        f"{_cfg.OPTION_SELL_PROFIT_TARGET_PCT:.2f}%)"
+                    )
+                else:
+                    pt_cur = (
+                        f"{pnl_pct:+.2f}%"
+                        if (pnl_pct is not None and math.isfinite(pnl_pct))
+                        else "n/a"
+                    )
+                    rejection_notes.append(
+                        f"pt={pt_cur}<{_cfg.OPTION_SELL_PROFIT_TARGET_PCT:.2f}%"
+                    )
+
+            # 2. Overbought RSI + Bearish Kinematics
+            if not qualifies:
+                rsi_ok, rsi_reason = self._evaluate_sell_kinematics(entry)
+                if rsi_ok:
+                    if _cfg.OPTION_SELL_TAKE_PROFIT_REQUIRE_PROFIT:
+                        min_tp_pnl = max(
+                            0.0, float(_cfg.OPTION_SELL_TAKE_PROFIT_MIN_PNL_PCT or 0.0)
+                        )
+                        if pnl_pct is None or not math.isfinite(pnl_pct):
+                            rejection_notes.append(
+                                f"take_profit_pnl_unavailable({rsi_reason})"
+                            )
+                        elif (min_tp_pnl <= 0.0 and pnl_pct <= 0.0) or (
+                            min_tp_pnl > 0.0 and pnl_pct < min_tp_pnl
+                        ):
+                            cmp_op = "<=" if min_tp_pnl <= 0.0 else "<"
+                            rejection_notes.append(
+                                f"take_profit_no_profit(pnl={pnl_pct:+.2f}%{cmp_op}{min_tp_pnl:.2f}%)"
+                            )
+                        else:
+                            qualifies = True
+                            trigger_kind = "take_profit"
+                            reason = f"{rsi_reason}&pnl={pnl_pct:+.2f}%"
+                    else:
+                        qualifies = True
+                        trigger_kind = "take_profit"
+                        reason = rsi_reason
+                else:
+                    rejection_notes.append(rsi_reason)
+
+            # 3. Session High-Water Mark Trailing Stop (exit when drawdown > X% with v < 0)
+            #    When dynamic_rules_mode = view_and_act, uses contract-adaptive Peak-Ratcheting & Vol/Spread thresholds
+            eff_ts_act_cfg = _cfg.OPTION_SELL_TRAILING_ACTIVATION_PCT
+            eff_ts_dd_cfg = _cfg.OPTION_SELL_TRAILING_DRAWDOWN_PCT
+            use_dynamic_t3 = (
+                dyn_mode == "view_and_act"
+                and isinstance(dyn_eval, dict)
+                and dyn_eval.get("eff_ts_drawdown_pct", 0) > 0
+            )
+            if use_dynamic_t3:
+                eff_ts_act_cfg = float(dyn_eval["eff_ts_activation_pct"])
+                eff_ts_dd_cfg = float(dyn_eval["eff_ts_drawdown_pct"])
+
+            if (
+                not qualifies
+                and peak_eligible
+                and _cfg.OPTION_SELL_TRAILING_STOP_ENABLED
+                and eff_ts_dd_cfg > 0
+                and peak_pnl is not None
+            ):
+                if (
+                    peak_pnl >= eff_ts_act_cfg
+                    and drawdown_pct > eff_ts_dd_cfg
+                ):
+                    if _cfg.OPTION_SELL_TRAILING_REQUIRE_NEGATIVE_VELOCITY:
+                        ts_vel_ok, _, ts_vel_reason = (
+                            self._evaluate_trailing_stop_velocity(entry)
+                        )
+                    else:
+                        ts_vel_ok, _, ts_vel_reason = True, None, "velocity_bypassed"
+
+                    if ts_vel_ok:
+                        qualifies = True
+                        trigger_kind = "trailing_stop"
+                        dyn_tag = (
+                            f"[dynamic:x{dyn_eval['adapt_mult']:.2f}]"
+                            if use_dynamic_t3
+                            else ""
+                        )
+                        reason = (
+                            f"trailing_stop{dyn_tag}(peak={peak_pnl:+.2f}%,pnl={pnl_pct:+.2f}%,"
+                            f"dd={drawdown_pct:.2f}%>{eff_ts_dd_cfg:.2f}%)&"
+                            f"{ts_vel_reason}"
+                        )
+                        if use_dynamic_t3:
+                            self.dynamic_action_orders += 1
+                    else:
+                        rejection_notes.append(
+                            f"ts_hold(dd={drawdown_pct:.2f}%,{ts_vel_reason})"
+                        )
+                        self.logger.info(
+                            "OPTION_SELL_TRAILING_HOLD symbol=%s underlying=%s "
+                            "peak=%.2f%% pnl=%.2f%% dd=%.2f%% reason=%s",
+                            pos_sym,
+                            underlying,
+                            peak_pnl,
+                            pnl_pct if pnl_pct is not None else 0.0,
+                            drawdown_pct,
+                            ts_vel_reason,
+                        )
+                elif (
+                    use_dynamic_t3
+                    and dyn_eval.get("breakeven_armed")
+                    and pnl_pct is not None
+                    and pnl_pct <= float(dyn_eval.get("breakeven_floor_pct", 0.5))
+                ):
+                    if _cfg.OPTION_SELL_TRAILING_REQUIRE_NEGATIVE_VELOCITY:
+                        be_vel_ok, _, be_vel_reason = (
+                            self._evaluate_trailing_stop_velocity(entry)
+                        )
+                    else:
+                        be_vel_ok, _, be_vel_reason = True, None, "velocity_bypassed"
+                    if be_vel_ok:
+                        qualifies = True
+                        trigger_kind = "trailing_stop"
+                        reason = (
+                            f"dynamic_breakeven(peak={peak_pnl:+.2f}%>={dyn_eval['breakeven_activation_pct']:.1f}%,"
+                            f"pnl={pnl_pct:+.2f}%<=+{dyn_eval['breakeven_floor_pct']:.1f}%)&{be_vel_reason}"
+                        )
+                        self.dynamic_action_orders += 1
+                    else:
+                        rejection_notes.append(f"dyn_be_hold({be_vel_reason})")
+                elif peak_pnl >= eff_ts_act_cfg:
+                    rejection_notes.append(
+                        f"ts_dd={drawdown_pct:.2f}%<={eff_ts_dd_cfg:.2f}%"
+                    )
+                else:
+                    rejection_notes.append(
+                        f"ts_peak={peak_pnl:+.2f}%<{eff_ts_act_cfg:.2f}%"
+                    )
+
+            # 4. Stop-Loss Protection (respects min_hold_minutes grace period to avoid Ask/Bid spread liquidation)
+            if not qualifies and _cfg.OPTION_SELL_STOP_LOSS_ENABLED:
+                in_hold_grace = (
+                    _cfg.OPTION_SELL_MIN_HOLD_MINUTES > 0
+                    and hold_minutes < _cfg.OPTION_SELL_MIN_HOLD_MINUTES
+                )
+                hard_pct = _cfg.OPTION_SELL_STOP_LOSS_HARD_PCT
+                if (
+                    hard_pct > 0
+                    and pnl_pct is not None
+                    and math.isfinite(pnl_pct)
+                    and pnl_pct < -hard_pct
+                ):
+                    if in_hold_grace:
+                        rejection_notes.append(
+                            f"hard_sl_hold_grace({hold_minutes:.2f}m<{_cfg.OPTION_SELL_MIN_HOLD_MINUTES}m)"
+                        )
+                        self.logger.info(
+                            "OPTION_SELL_HOLD_GRACE_ACTIVE symbol=%s underlying=%s "
+                            "pnl_pct=%.2f%% hold_min=%.2f<%d (suppressing hard_stop_loss)",
+                            pos_sym,
+                            underlying,
+                            pnl_pct,
+                            hold_minutes,
+                            _cfg.OPTION_SELL_MIN_HOLD_MINUTES,
+                        )
+                    else:
+                        qualifies = True
+                        trigger_kind = "stop_loss"
+                        reason = (
+                            f"hard_stop_loss(pnl={pnl_pct:.2f}%<-{hard_pct:.2f}%,"
+                            f"streak={loss_streak})"
+                        )
+                elif (
+                    eff_sl_threshold > 0
+                    and loss_streak >= _cfg.OPTION_SELL_STOP_LOSS_CONSECUTIVE_MINUTES
+                ):
+                    if in_hold_grace:
+                        rejection_notes.append(
+                            f"sl_hold_grace({hold_minutes:.2f}m<{_cfg.OPTION_SELL_MIN_HOLD_MINUTES}m,streak={loss_streak})"
+                        )
+                        self.logger.info(
+                            "OPTION_SELL_HOLD_GRACE_ACTIVE symbol=%s underlying=%s "
+                            "pnl_pct=%.2f%% hold_min=%.2f<%d streak=%d (suppressing stop_loss)",
+                            pos_sym,
+                            underlying,
+                            pnl_pct if pnl_pct is not None else 0.0,
+                            hold_minutes,
+                            _cfg.OPTION_SELL_MIN_HOLD_MINUTES,
+                            loss_streak,
+                        )
+                    else:
+                        if _cfg.OPTION_SELL_STOP_LOSS_REQUIRE_KINEMATICS:
+                            sl_kin_ok, sl_kin_reason = (
+                                self._evaluate_stop_loss_kinematics(entry)
+                            )
+                        else:
+                            sl_kin_ok, sl_kin_reason = True, "kinematics_bypassed"
+
+                        if sl_kin_ok:
+                            qualifies = True
+                            trigger_kind = "stop_loss"
+                            dyn_sl_tag = (
+                                f"[dynamic:x{dyn_eval['adapt_mult']:.2f}]"
+                                if (dyn_mode == "view_and_act" and isinstance(dyn_eval, dict))
+                                else ""
+                            )
+                            reason = (
+                                f"stop_loss{dyn_sl_tag}(pnl={pnl_pct:.2f}%<-{eff_sl_threshold:.2f}%,"
+                                f"streak={loss_streak}/{_cfg.OPTION_SELL_STOP_LOSS_CONSECUTIVE_MINUTES})&"
+                                f"{sl_kin_reason}"
+                            )
+                            if dyn_sl_tag:
+                                self.dynamic_action_orders += 1
+                        else:
+                            rejection_notes.append(
+                                f"sl_hold(streak={loss_streak}/{_cfg.OPTION_SELL_STOP_LOSS_CONSECUTIVE_MINUTES},{sl_kin_reason})"
+                            )
+                            self.logger.info(
+                                "OPTION_SELL_STOP_LOSS_HOLD symbol=%s underlying=%s "
+                                "pnl_pct=%.2f%% streak=%d/%d reason=%s",
+                                pos_sym,
+                                underlying,
+                                pnl_pct if pnl_pct is not None else 0.0,
+                                loss_streak,
+                                _cfg.OPTION_SELL_STOP_LOSS_CONSECUTIVE_MINUTES,
+                                sl_kin_reason,
+                            )
+                elif loss_streak > 0:
+                    rejection_notes.append(
+                        f"sl_watch(streak={loss_streak}/{_cfg.OPTION_SELL_STOP_LOSS_CONSECUTIVE_MINUTES})"
+                    )
+                    self.logger.info(
+                        "OPTION_SELL_STOP_LOSS_WATCH symbol=%s underlying=%s "
+                        "pnl_pct=%.2f%% threshold=-%.2f%% streak=%d/%d hold_min=%.2f",
+                        pos_sym,
+                        underlying,
+                        pnl_pct if pnl_pct is not None else 0.0,
+                        eff_sl_threshold,
+                        loss_streak,
+                        _cfg.OPTION_SELL_STOP_LOSS_CONSECUTIVE_MINUTES,
+                        hold_minutes,
+                    )
+
+            if not qualifies:
+                self._log_sell_analysis(
+                    minute_key,
+                    pos_sym,
+                    underlying,
+                    provider,
+                    entry,
+                    pnl_pct,
+                    "REJECTED",
+                    (
+                        "; ".join(rejection_notes)
+                        if rejection_notes
+                        else "no_sell_trigger"
+                    ),
+                )
+                continue
+
+            self.attempted_minutes.add(dedup_key)
+
+            last_sell = self.last_sell_by_symbol.get(pos_sym)
+            if (
+                last_sell is not None
+                and _cfg.OPTION_SELL_COOLDOWN_MINUTES > 0
+                and (now - last_sell).total_seconds()
+                < _cfg.OPTION_SELL_COOLDOWN_MINUTES * 60
+            ):
+                self._log_sell_analysis(
+                    minute_key,
+                    pos_sym,
+                    underlying,
+                    provider,
+                    entry,
+                    pnl_pct,
+                    "REJECTED",
+                    f"cooldown_active(trigger={reason})",
+                )
+                self.logger.info(
+                    "OPTION_SELL_SKIPPED symbol=%s underlying=%s reason=cooldown_active minute=%s",
+                    pos_sym,
+                    underlying,
+                    minute_key,
+                )
+                continue
+
+            target_qty = (
+                raw_qty
+                if _cfg.OPTION_SELL_CLOSE_FULL_POSITION
+                else min(float(_cfg.OPTION_SELL_QTY), raw_qty)
+            )
+            if target_qty <= 0:
+                self._log_sell_analysis(
+                    minute_key,
+                    pos_sym,
+                    underlying,
+                    provider,
+                    entry,
+                    pnl_pct,
+                    "REJECTED",
+                    f"zero_target_qty(trigger={reason})",
+                )
+                continue
+            if is_option or abs(target_qty - round(target_qty)) < 1e-9:
+                order_qty = max(1, int(round(target_qty)))
+            else:
+                order_qty = round(target_qty, 6)
+
+            cur_price = PositionMonitor._num(pos, "current_price", 0.0)
+            eff_order_type, live_bid, live_ask, limit_price = (
+                await self._resolve_sell_order_params(
+                    pos_sym, cur_price, is_option, trigger_kind
+                )
+            )
+            est_sell_unit = (
+                limit_price
+                if (
+                    eff_order_type == "limit"
+                    and limit_price is not None
+                    and limit_price > 0
+                )
+                else (
+                    live_bid
+                    if live_bid is not None
+                    else (
+                        cur_price
+                        if (
+                            cur_price is not None
+                            and math.isfinite(cur_price)
+                            and cur_price > 0
+                        )
+                        else live_ask
+                    )
+                )
+            )
+            est_total_sale = _compute_order_total(
+                est_sell_unit, order_qty, is_option=is_option
+            )
+
+            if _cfg.OPTION_SELL_DRY_RUN:
+                tt_dry_info = "local"
+                if isinstance(self.client, TastytradeClient):
+                    try:
+                        tt_dry_res = await asyncio.to_thread(
+                            self.client.dry_run_order,
+                            pos_sym,
+                            order_qty,
+                            "sell",
+                            eff_order_type,
+                            limit_price if eff_order_type == "limit" else None,
+                            "Day",
+                            is_option,
+                            underlying,
+                        )
+                        tt_dry_info = f"server_{getattr(tt_dry_res, 'status', 'ok')}"
+                    except Exception as dry_exc:
+                        tt_dry_info = f"server_err:{type(dry_exc).__name__}"
+                        self.logger.warning(
+                            "OPTION_SELL_SERVER_DRY_RUN_FAILED provider=tastytrade underlying=%s symbol=%s detail=%s",
+                            underlying,
+                            pos_sym,
+                            dry_exc,
+                        )
+                self.dry_run_orders += 1
+                if trigger_kind == "profit_target":
+                    self.profit_target_orders += 1
+                elif trigger_kind == "trailing_stop":
+                    self.trailing_stop_orders += 1
+                elif trigger_kind == "stop_loss":
+                    self.stop_loss_orders += 1
+                self.stop_loss_state_by_symbol.pop(pos_sym, None)
+                self.peak_profit_state_by_symbol.pop(pos_sym, None)
+                self.last_sell_by_symbol[pos_sym] = now
+                self.last_order_utc = now.isoformat()
+                self.last_order_contract = pos_sym
+                self.last_order_symbol = underlying
+                self.last_order_reason = reason
+                self._log_sell_analysis(
+                    minute_key,
+                    pos_sym,
+                    underlying,
+                    provider,
+                    entry,
+                    pnl_pct,
+                    f"QUALIFIED_DRY_RUN({trigger_kind})",
+                    reason,
+                )
+                self._schedule_exit_option_chain_capture(
+                    underlying,
+                    pos_sym,
+                    trigger_kind,
+                    entry.get("rsi") if entry else None,
+                    now,
+                    is_dry_run=True,
+                )
+                self.logger.info(
+                    "OPTION_SELL_DRY_RUN tx_provider=%s dry_mode=%s kind=%s order_type=%s bid=%s ask=%s "
+                    "limit_price=%s total_sale=%s provider=%s underlying=%s symbol=%s "
+                    "is_option=%s qty=%s trigger=%s p_hat=%s rsi=%s",
+                    self.transaction_provider,
+                    tt_dry_info,
+                    trigger_kind,
+                    eff_order_type,
+                    _fmt_log_price(live_bid),
+                    _fmt_log_price(live_ask),
+                    _fmt_log_price(limit_price),
+                    _fmt_log_total(est_total_sale),
+                    provider,
+                    underlying,
+                    pos_sym,
+                    is_option,
+                    order_qty,
+                    reason,
+                    entry.get("projected_price_next") if entry else None,
+                    entry.get("rsi") if entry else None,
+                )
+                logging.info(
+                    "OPTION_SELL_DRY_RUN tx_provider=%s dry_mode=%s kind=%s order_type=%s bid=%s ask=%s "
+                    "limit_price=%s total_sale=%s underlying=%s symbol=%s qty=%s trigger=%s",
+                    self.transaction_provider,
+                    tt_dry_info,
+                    trigger_kind,
+                    eff_order_type,
+                    _fmt_log_price(live_bid),
+                    _fmt_log_price(live_ask),
+                    _fmt_log_price(limit_price),
+                    _fmt_log_total(est_total_sale),
+                    underlying,
+                    pos_sym,
+                    order_qty,
+                    reason,
+                )
+                continue
+
+            try:
+                try:
+                    order = await asyncio.to_thread(
+                        self._submit_sell_order,
+                        pos_sym,
+                        order_qty,
+                        limit_price,
+                        eff_order_type,
+                    )
+                except Exception as submit_exc:
+                    if eff_order_type != "limit" and _is_no_quote_market_rejection(
+                        submit_exc
+                    ):
+                        fallback_ref = self._extract_position_fallback_price(
+                            pos, raw_qty, is_option, live_bid, cur_price
+                        )
+                        if fallback_ref is None:
+                            raise
+                        fallback_limit = self._compute_discounted_limit_price(
+                            fallback_ref, trigger_kind
+                        )
+                        eff_order_type = "limit"
+                        limit_price = fallback_limit
+                        est_sell_unit = fallback_limit
+                        est_total_sale = _compute_order_total(
+                            est_sell_unit, order_qty, is_option=is_option
+                        )
+                        self.logger.warning(
+                            "OPTION_SELL_MARKET_FALLBACK_TO_LIMIT underlying=%s symbol=%s "
+                            "ref_price=%.4f limit_price=%.2f reason=no_available_quote",
+                            underlying,
+                            pos_sym,
+                            fallback_ref,
+                            fallback_limit,
+                        )
+                        order = await asyncio.to_thread(
+                            self._submit_sell_order,
+                            pos_sym,
+                            order_qty,
+                            fallback_limit,
+                            "limit",
+                        )
+                    else:
+                        raise
+
+                order_id = getattr(order, "id", None)
+                order_status = getattr(order, "status", "submitted")
+                filled_avg = PositionMonitor._num(order, "filled_avg_price", None)
+                actual_sell_unit = (
+                    filled_avg
+                    if (
+                        filled_avg is not None
+                        and math.isfinite(filled_avg)
+                        and filled_avg > 0
+                    )
+                    else est_sell_unit
+                )
+                actual_total_sale = _compute_order_total(
+                    actual_sell_unit, order_qty, is_option=is_option
+                )
+                exec_at = datetime.now(UTC)
+                raw_submitted = getattr(order, "submitted_at", None) or getattr(
+                    order, "created_at", None
+                )
+                if (
+                    isinstance(raw_submitted, datetime)
+                    and raw_submitted.tzinfo is not None
+                ):
+                    exec_at = as_utc(raw_submitted)
+                elif isinstance(raw_submitted, str) and raw_submitted.strip():
+                    try:
+                        parsed_sub = datetime.fromisoformat(
+                            raw_submitted.strip().replace("Z", "+00:00")
+                        )
+                        if parsed_sub.tzinfo is not None:
+                            exec_at = as_utc(parsed_sub)
+                    except ValueError:
+                        pass
+
+                self.orders_submitted += 1
+                self.last_error_detail = None
+                if trigger_kind == "profit_target":
+                    self.profit_target_orders += 1
+                elif trigger_kind == "trailing_stop":
+                    self.trailing_stop_orders += 1
+                elif trigger_kind == "stop_loss":
+                    self.stop_loss_orders += 1
+                self.stop_loss_state_by_symbol.pop(pos_sym, None)
+                self.peak_profit_state_by_symbol.pop(pos_sym, None)
+                self.last_sell_by_symbol[pos_sym] = exec_at
+                self.last_order_utc = exec_at.isoformat()
+                self.last_order_contract = pos_sym
+                self.last_order_symbol = underlying
+                self.last_order_reason = reason
+                self.coordinator.record_option_sell_event(
+                    symbol=underlying,
+                    executed_at=exec_at,
+                    contract=pos_sym,
+                    qty=order_qty,
+                    order_id=order_id,
+                    trigger_minute=minute_key,
+                    reason=reason,
+                    rsi=entry.get("rsi") if entry else None,
+                    dry_run=False,
+                )
+                if hasattr(self.coordinator, "option_history"):
+                    self.coordinator.option_history.attach_clients(
+                        credentials=self.credentials,
+                        trading_client=self.client,
+                        option_data_client=self.option_data_client,
+                        stock_data_client=self.stock_data_client,
+                    )
+                    self.coordinator.option_history.record_sell(
+                        contract=pos_sym,
+                        underlying=underlying,
+                        is_option=is_option,
+                        qty=order_qty,
+                        exit_price=actual_sell_unit,
+                        sold_at=exec_at,
+                        order_id=order_id,
+                        reason=reason,
+                        entry_price=PositionMonitor._num(
+                            pos, "avg_entry_price", None
+                        ),
+                        cost_basis=PositionMonitor._num(pos, "cost_basis", None),
+                        purchased_at=self.first_seen_at_by_symbol.get(pos_sym),
+                        dry_run=False,
+                    )
+                    if filled_avg is None and order_id is not None:
+                        self.coordinator.option_history.schedule_order_fill_refresh(
+                            self.client, order_id, pos_sym, side="sell"
+                        )
+                self._log_sell_analysis(
+                    minute_key,
+                    pos_sym,
+                    underlying,
+                    provider,
+                    entry,
+                    pnl_pct,
+                    f"QUALIFIED_SUBMITTED({trigger_kind})",
+                    reason,
+                )
+                self._schedule_exit_option_chain_capture(
+                    underlying,
+                    pos_sym,
+                    trigger_kind,
+                    entry.get("rsi") if entry else None,
+                    exec_at,
+                    is_dry_run=False,
+                )
+                self.logger.info(
+                    "OPTION_SELL_SUBMITTED kind=%s order_type=%s bid=%s ask=%s "
+                    "limit_price=%s total_sale=%s order_id=%s status=%s provider=%s "
+                    "underlying=%s symbol=%s is_option=%s qty=%s trigger=%s p_hat=%s rsi=%s",
+                    trigger_kind,
+                    eff_order_type,
+                    _fmt_log_price(live_bid),
+                    _fmt_log_price(live_ask),
+                    _fmt_log_price(limit_price),
+                    _fmt_log_total(actual_total_sale),
+                    order_id,
+                    order_status,
+                    provider,
+                    underlying,
+                    pos_sym,
+                    is_option,
+                    order_qty,
+                    reason,
+                    entry.get("projected_price_next") if entry else None,
+                    entry.get("rsi") if entry else None,
+                )
+                logging.info(
+                    "OPTION_SELL_SUBMITTED kind=%s order_type=%s bid=%s ask=%s "
+                    "limit_price=%s total_sale=%s order_id=%s underlying=%s symbol=%s "
+                    "qty=%s trigger=%s",
+                    trigger_kind,
+                    eff_order_type,
+                    _fmt_log_price(live_bid),
+                    _fmt_log_price(live_ask),
+                    _fmt_log_price(limit_price),
+                    _fmt_log_total(actual_total_sale),
+                    order_id,
+                    underlying,
+                    pos_sym,
+                    order_qty,
+                    reason,
+                )
+            except Exception as exc:
+                self.last_status = f"order_error: {type(exc).__name__}"
+                self.last_error_detail = f"{underlying} ({pos_sym}): {str(exc)[:140]}"
+                self._log_sell_analysis(
+                    minute_key,
+                    pos_sym,
+                    underlying,
+                    provider,
+                    entry,
+                    pnl_pct,
+                    f"QUALIFIED_ORDER_FAILED({trigger_kind})",
+                    f"{type(exc).__name__}:{str(exc)[:120]}",
+                )
+                self.logger.error(
+                    "OPTION_SELL_FAILED underlying=%s symbol=%s error_type=%s detail=%s",
+                    underlying,
+                    pos_sym,
+                    type(exc).__name__,
+                    exc,
+                )
+
+        for stale_sym in list(self.stop_loss_state_by_symbol.keys()):
+            if stale_sym not in seen_long_symbols:
+                self.stop_loss_state_by_symbol.pop(stale_sym, None)
+        for stale_sym in list(self.peak_profit_state_by_symbol.keys()):
+            if stale_sym not in seen_long_symbols:
+                self.peak_profit_state_by_symbol.pop(stale_sym, None)
+        for stale_sym in list(self.first_seen_at_by_symbol.keys()):
+            if stale_sym not in seen_long_symbols:
+                self.first_seen_at_by_symbol.pop(stale_sym, None)
+        for stale_sym in list(self.dynamic_rules_state_by_symbol.keys()):
+            if stale_sym not in seen_long_symbols:
+                self.dynamic_rules_state_by_symbol.pop(stale_sym, None)
+
+        if open_opt_capture_entries:
+            self._schedule_open_position_capture(
+                open_opt_capture_entries, target_min_dt, now
+            )
+
+        if not str(self.last_status).startswith(("order_error", "positions_error")):
+            self.last_status = (
+                "watching_dry_run" if _cfg.OPTION_SELL_DRY_RUN else "watching_live"
+            )
+
+    async def run(self):
+        self.coordinator.attach_event_loop(asyncio.get_running_loop())
+        if not _cfg.OPTION_SELL_ENABLED:
+            self.last_status = "disabled"
+            self.logger.info("OPTION_SELLER_DISABLED reason=OPTION_SELL_ENABLED=false")
+            return
+        if self.client is None:
+            self.last_status = "disabled"
+            self.logger.warning(
+                "OPTION_SELLER_DISABLED provider=%s reason=missing_credentials",
+                self.transaction_provider,
+            )
+            return
+
+        self.last_status = (
+            "watching_dry_run" if _cfg.OPTION_SELL_DRY_RUN else "watching_live"
+        )
+        self.logger.info(
+            "OPTION_SELLER_START mode=%s rsi_high>=%.2f qty=%d close_full=%s "
+            "options_only=%s cooldown_min=%d min_hold=%dm order_type=%s limit_disc=%.2f%% sl_disc=%.2f%% "
+            "pt_enabled=%s pt=%.1f%% tp_req_profit=%s tp_min_pnl=%.2f%% ts_enabled=%s ts_act=%.1f%% ts_dd=%.1f%% ts_vel=%s "
+            "allowed=%s sl_enabled=%s sl_pct=%.2f%% sl_mins=%d sl_kin=%s sl_hard=%.2f%% open_capture=%s",
+            self.mode,
+            _cfg.OPTION_CHAIN_RSI_HIGH,
+            _cfg.OPTION_SELL_QTY,
+            _cfg.OPTION_SELL_CLOSE_FULL_POSITION,
+            _cfg.OPTIONS_ONLY,
+            _cfg.OPTION_SELL_COOLDOWN_MINUTES,
+            _cfg.OPTION_SELL_MIN_HOLD_MINUTES,
+            _cfg.OPTION_SELL_ORDER_TYPE,
+            _cfg.OPTION_SELL_LIMIT_DISCOUNT_PCT,
+            _cfg.OPTION_SELL_STOP_LOSS_LIMIT_DISCOUNT_PCT,
+            _cfg.OPTION_SELL_PROFIT_TARGET_ENABLED,
+            _cfg.OPTION_SELL_PROFIT_TARGET_PCT,
+            _cfg.OPTION_SELL_TAKE_PROFIT_REQUIRE_PROFIT,
+            _cfg.OPTION_SELL_TAKE_PROFIT_MIN_PNL_PCT,
+            _cfg.OPTION_SELL_TRAILING_STOP_ENABLED,
+            _cfg.OPTION_SELL_TRAILING_ACTIVATION_PCT,
+            _cfg.OPTION_SELL_TRAILING_DRAWDOWN_PCT,
+            _cfg.OPTION_SELL_TRAILING_REQUIRE_NEGATIVE_VELOCITY,
+            sorted(_cfg.OPTION_SELL_ALLOWED_FORECASTS),
+            _cfg.OPTION_SELL_STOP_LOSS_ENABLED,
+            _cfg.OPTION_SELL_STOP_LOSS_PCT,
+            _cfg.OPTION_SELL_STOP_LOSS_CONSECUTIVE_MINUTES,
+            _cfg.OPTION_SELL_STOP_LOSS_REQUIRE_KINEMATICS,
+            _cfg.OPTION_SELL_STOP_LOSS_HARD_PCT,
+            _cfg.OPTION_SELL_OPEN_POSITION_CAPTURE_MODE,
+        )
+        wake_event = self.coordinator.subscribe_minute_finalized()
+        last_processed_minute = self.coordinator.last_finalized
+        while True:
+            try:
+                now = datetime.now(UTC)
+                next_wake = (
+                    now.replace(second=0, microsecond=0)
+                    + MINUTE
+                    + self.coordinator.delay
+                    + timedelta(seconds=1)
+                )
+                wait_sec = max(1.0, (next_wake - now).total_seconds())
+                try:
+                    await asyncio.wait_for(wake_event.wait(), timeout=wait_sec)
+                    wake_event.clear()
+                except asyncio.TimeoutError:
+                    pass
+
+                cur_finalized = self.coordinator.last_finalized
+                if cur_finalized is not None and cur_finalized != last_processed_minute:
+                    await self.evaluate_and_sell(cur_finalized)
+                    last_processed_minute = cur_finalized
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.last_status = f"error: {type(exc).__name__}"
+                self.logger.warning(
+                    "OPTION_SELLER_ERROR error_type=%s detail=%s",
+                    type(exc).__name__,
+                    exc,
+                )
+                await asyncio.sleep(2.0)
+
+
+# Backwards-compatible alias for external scripts importing legacy class name
+AlpacaOptionSeller = OptionSeller

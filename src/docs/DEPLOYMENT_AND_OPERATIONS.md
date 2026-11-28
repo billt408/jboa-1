@@ -42,8 +42,8 @@
 
 | Path | Type | Role |
 | :--- | :--- | :--- |
-| `/multiStreamRSI.py` | Python (~18,085 lines) | Primary async multi-provider RSI/kinematics engine, option buyer/seller, position monitor, chart capture manager, TradingView webhook server (`:5000`), and Flask operational dashboard (`:5001`). |
-| `/lib/multistream/` | Python & HTML package | Modularized engine package under `lib/`: `templates/` (`login.html`, `dashboard.html`, `__init__.py`), pure leaf utilities (`time_utils.py`, `occ_utils.py`, `indicators.py`), standalone PNG chart renderer (`chart_renderer.py`), centralized configuration/INI/snapshots (`config.py`), broker clients (`brokers/`), and state trackers (`trackers/`). |
+| `/multiStreamRSI.py` | Python (~8,200 lines) | Chart capture manager, strike/day analytics, Flask operational dashboard (`:5001`), and async engine entrypoint. |
+| `/lib/multistream/` | Python & HTML package | Modularized engine package under `lib/`: `templates/` (`login.html`, `dashboard.html`, `__init__.py`), pure leaf utilities (`time_utils.py`, `occ_utils.py`, `indicators.py`), standalone PNG chart renderer (`chart_renderer.py`), centralized configuration/INI/snapshots (`config.py`), broker clients (`brokers/`), state trackers (`trackers/`), streaming engine (`engine/`), and execution layer (`execution/`). |
 | `/findthewinners.py` | Python (4,171 lines) | Offline/post-session option strike profitability & multi-horizon back-evaluator reading `logs/optionchains/*.json`. |
 | `/public/assets/aistudio/getOptionsContracts_87f349cc.py` | Python (216 lines) | Reference copy of Alpaca option-chain pruning helper (3rd Friday expiration, 80-strike window, 2nd OTM selection). |
 | `/src/App.tsx` | TypeScript/React | Root UI of the Pine Script Alert Studio companion app (Vite `:3000`). |
@@ -85,6 +85,15 @@ When deployed on RHEL (conventionally rooted at `/home/billt/jboa-1/src/`), `mul
 │       │   ├── __init__.py
 │       │   ├── history_tracker.py               # OptionContractHistoryTracker & _hist_minute_utc
 │       │   └── market_trackers.py               # DailyRsi30Tracker & NasdaqMarketTracker
+│       ├── engine/                              # Async streaming engine & webhook receiver
+│       │   ├── __init__.py
+│       │   ├── coordinator.py                   # MinuteCoordinator
+│       │   └── providers.py                     # ProviderRouter, TradingviewProvider & TV validators
+│       ├── execution/                           # Order evaluation, position monitor & broker execution
+│       │   ├── __init__.py
+│       │   ├── position_monitor.py              # PositionMonitor, dynamic exit rules & ex-ante selection
+│       │   ├── buyer.py                         # OptionBuyer & RsiOptionChainCollector
+│       │   └── seller.py                        # OptionSeller (4-tier exit waterfall)
 │       └── templates/
 │           ├── __init__.py                      # Externalized HTML template loader
 │           ├── login.html                       # Port-5001/6001 dashboard login gate template
