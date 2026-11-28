@@ -104,6 +104,11 @@ assert callable(lib.multistream.chart_renderer.render_kinematics_chart_png), 're
 import lib.multistream.config
 assert callable(lib.multistream.config.load_settings), 'config.load_settings missing'
 assert callable(lib.multistream.config._apply_ini_feature_settings), 'config._apply_ini_feature_settings missing'
+import lib.multistream.brokers
+import lib.multistream.brokers.tastytrade
+import lib.multistream.brokers.alpaca_factory
+assert callable(lib.multistream.brokers.build_trading_client), 'brokers.build_trading_client missing'
+assert callable(lib.multistream.brokers.build_option_chain_client), 'brokers.build_option_chain_client missing'
 from lib.multistream.templates import load_template
 assert len(load_template('login.html')) > 0, 'login.html template is empty'
 assert len(load_template('dashboard.html')) > 0, 'dashboard.html template is empty'

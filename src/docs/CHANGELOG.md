@@ -17,6 +17,14 @@
 
 ---
 
+## `v0.1.44` — 2026-11-28
+- **Refactor Step 5 — Broker Clients (`multiStreamRSI.py`, `lib/multistream/brokers/`):** Extracted broker client implementations and zero-fallback routing factories into a new `lib/multistream/brokers/` subpackage (reducing `multiStreamRSI.py` from 24,534 to 22,378 lines):
+  - `brokers/tastytrade.py`: `TastytradeClient` (synchronous REST/DXLink client with strict Prod market-data / Sandbox-or-Prod transaction routing) and `get_pruned_option_chain_tastytrade()`.
+  - `brokers/alpaca_factory.py`: `_build_tastytrade_quote_client()`, `diagnose_trading_client_config()`, `build_trading_client()`, `build_option_chain_client()`, `_extract_option_chain_error_message()`, `_looks_like_single_option_contract()`, `_maybe_parse_json_str()`, and `_unpack_pruned_option_chain_result()` (reading live routing/account/paper config dynamically via `lib.multistream.config` attributes).
+- **Build & Docs Sync (`sh/build_and_package.sh`, `README.md`, `docs/DEPLOYMENT_AND_OPERATIONS.md`, `release_files.txt`):** Added `lib.multistream.brokers` (`tastytrade` & `alpaca_factory`) import and callable checks to `sh/build_and_package.sh` and updated inventory/runtime directory trees with zero trading-logic or `lib/parms.ini` changes.
+
+---
+
 ## `v0.1.43` — 2026-11-28
 - **Refactor Step 4 — Centralized Configuration (`multiStreamRSI.py`, `lib/multistream/config.py`):** Consolidated all ~140 environment/INI runtime defaults, path/binary resolution (`_is_compiled_binary`, `_get_app_base_dir`, `_resolve_log_root`, `resolve_parms_ini_path`), INI sanitization & tolerant parsers (`_sanitize_parms_for_json_ini`, `_parse_ini_text_tolerant`, `_ini_*`, `load_tradier_token`, `parse_provider_enabled`, provider priority helpers), `update_chart_capture_ini()`, dashboard INI readers, redacted parameter snapshots (`_build_redacted_ini_snapshot_payload`, `_persist_full_parms_snapshot`, `_load_parms_snapshot_by_id`, `_list_parms_snapshots`, `_capture_active_trade_parms_snapshot`), `_apply_ini_feature_settings()`, and `load_settings()` into `lib/multistream/config.py` (~3,320 lines, reducing `multiStreamRSI.py` from 27,367 to 24,533 lines). Added `register_config_mirror()` / `sync_config_mirrors()` so live settings mutations stay atomically synced across `multiStreamRSI` globals.
 - **Build & Docs Sync (`sh/build_and_package.sh`, `README.md`, `docs/DEPLOYMENT_AND_OPERATIONS.md`, `release_files.txt`):** Added `lib.multistream.config` import and `load_settings` / `_apply_ini_feature_settings` assertions to `sh/build_and_package.sh` and updated inventory/runtime directory maps with zero trading-logic or `lib/parms.ini` changes.

@@ -153,11 +153,12 @@ The following table inventories all code files verified in this workspace alongs
 
 | Path | Lines | Role | Workspace Status |
 | :--- | :---: | :--- | :--- |
-| `multiStreamRSI.py` | ~24,530 | Asynchronous RSI/kinematics engine, multi-broker option buyer/seller, option history tracker, chart capture coordinator, webhook server (`:5000`), and live Flask dashboard (`:5001`). | Present |
+| `multiStreamRSI.py` | ~22,380 | Asynchronous RSI/kinematics engine, multi-broker option buyer/seller, option history tracker, chart capture coordinator, webhook server (`:5000`), and live Flask dashboard (`:5001`). | Present |
 | `lib/multistream/templates/` | ~9,200 | Externalized dashboard HTML templates (`login.html`, `dashboard.html`) and template loader (`__init__.py`) used by `AdminCliProvider`. | Present |
 | `lib/multistream/{time_utils,occ_utils,indicators}.py` | ~880 | Pure leaf utilities: NYSE calendar/timezone & ET session windows (`time_utils.py`), OCC contract & expiration parsers (`occ_utils.py`), and WMA/EMA/HMA/kinematic forecast & `SessionRSI` (`indicators.py`). | Present |
 | `lib/multistream/chart_renderer.py` | ~1,620 | Standalone pure-Python anti-aliased PNG renderer (`_PngCanvas`, `_FONT_5X7`, `render_kinematics_chart_png`) for 1-minute per-symbol kinematics chart snapshots. | Present |
 | `lib/multistream/config.py` | ~3,320 | Centralized configuration defaults, INI sanitization/parsing, redacted parameter snapshots, `_apply_ini_feature_settings()`, `load_settings()`, and live namespace mirror sync. | Present |
+| `lib/multistream/brokers/` | ~2,285 | Broker clients & zero-fallback factories: `TastytradeClient` + `get_pruned_option_chain_tastytrade` (`tastytrade.py`) and `build_trading_client` / `build_option_chain_client` / chain unpackers (`alpaca_factory.py`). | Present |
 | `findthewinners.py` | 4,171 | Standalone post-session CLI analyzer comparing `-2 ITM` to `+4 OTM` option strikes across hold horizons (`5m`–`180m` & EOD) and ex-ante selection rules. | Present |
 | `public/assets/aistudio/getOptionsContracts_87f349cc.py` | 216 | Reference copy of Alpaca option-chain snapshot fetcher (`get_pruned_option_chain`, `get_one_contract` 2nd-OTM selector). | Present (Reference) |
 | `src/App.tsx` + `src/components/*.tsx` (10 files) | ~3,740 | React 19 / TypeScript / Tailwind CSS companion **Pine Script Alert Studio** (MultiStream kinematics docs/viewer, 27-symbol merged generator, v6 Watchlist generator, rate-limit simulator, setup guide, batch fix, Python receiver reference, payload tester). | Present |
