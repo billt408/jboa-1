@@ -1,0 +1,770 @@
+"""Option buyer/seller decision & trade log parsers.
+
+Extracted from multiStreamRSI.py (Step 9 — Analytics & Web Server).
+All mutable INI/env settings are read dynamically through ``lib.multistream.config``.
+"""
+
+import math
+import re
+from datetime import datetime, timezone
+
+from lib.multistream import config as _cfg
+
+__all__ = [
+    "_OPTION_BUY_ANALYSIS_RE",
+    "_OPTION_KV_KEY_RE",
+    "_OPTION_LOG_HEADER_RE",
+    "_OPTION_SELL_ANALYSIS_RE",
+    "_list_provider_option_log_files",
+    "_normalize_option_log_record_tz",
+    "_option_log_is_qualified",
+    "_option_log_is_rejected",
+    "_parse_option_log_bound_epoch",
+    "_parse_option_log_line",
+    "_parse_option_log_timestamp",
+    "_resolve_latest_option_log_file",
+    "read_option_analysis_logs",
+    "read_option_trade_log_details",
+]
+
+
+def _resolve_latest_option_log_file(subdir: str, preferred_name: str):
+    """Return current session's option log file if non-empty, else newest *.log in subdir."""
+    directory = _cfg.LOG_ROOT / subdir
+    if not directory.exists() or not directory.is_dir():
+        return None
+    preferred = directory / preferred_name
+    try:
+        if preferred.exists() and preferred.is_file() and preferred.stat().st_size > 0:
+            return preferred
+    except OSError:
+        pass
+    candidates = []
+    for p in directory.glob("*.log"):
+        try:
+            st = p.stat()
+            if p.is_file():
+                candidates.append((st.st_size > 0, st.st_mtime, p.name, p))
+        except OSError:
+            continue
+    if not candidates:
+        return preferred if preferred.exists() and preferred.is_file() else None
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    return candidates[0][3]
+
+
+def _list_provider_option_log_files(subdir: str, prefix: str):
+    """Return all *.log files in LOG_ROOT/subdir matching prefix (newest first).
+
+    Does not filter on st_size > 0 because open, actively-appended log files on
+    Windows NTFS can report stale st_size == 0 in directory metadata until flushed.
+    """
+    directory = _cfg.LOG_ROOT / subdir
+    if not directory.exists() or not directory.is_dir():
+        return []
+    prefix_upper = str(prefix or "").upper()
+    candidates = []
+    for p in directory.glob("*.log"):
+        try:
+            if not p.is_file():
+                continue
+            if prefix_upper and not p.name.upper().startswith(prefix_upper):
+                continue
+            st = p.stat()
+            candidates.append((st.st_mtime, p.name, p))
+        except OSError:
+            continue
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [item[2] for item in candidates]
+
+
+_OPTION_LOG_HEADER_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:,\d+)?)\s+"
+    r"(INFO|WARNING|ERROR|DEBUG|CRITICAL)\s+(\S+)(?:\s+(.*))?$"
+)
+_OPTION_BUY_ANALYSIS_RE = re.compile(
+    r"^minute=(?P<minute>\S+)\s+symbol=(?P<symbol>\S+)\s+provider=(?P<provider>\S+)\s+"
+    r"rsi=(?P<rsi>\S+)(?:\s+rsi_30d=(?P<rsi_30d>\S+))?\s+"
+    r"v=(?P<v>\S+)\s+a=(?P<a>\S+)\s+projected_delta=(?P<projected_delta>\S+)\s+pnl%=(?P<pnl>\S+)\s+"
+    r"decision=(?P<decision>\S+)\s+reason=(?P<reason>.*?)\s+contract=(?P<contract>\S+)\s*$"
+)
+_OPTION_SELL_ANALYSIS_RE = re.compile(
+    r"^minute=(?P<minute>\S+)\s+contract=(?P<contract>\S+)\s+underlying=(?P<underlying>\S+)\s+"
+    r"provider=(?P<provider>\S+)\s+rsi=(?P<rsi>\S+)(?:\s+rsi_30d=(?P<rsi_30d>\S+))?\s+"
+    r"v=(?P<v>\S+)\s+a=(?P<a>\S+)\s+projected_delta=(?P<projected_delta>\S+)\s+pnl%=(?P<pnl>\S+)\s+"
+    r"decision=(?P<decision>\S+)\s+reason=(?P<reason>.*)$"
+)
+_OPTION_KV_KEY_RE = re.compile(r"(?:^|\s)([A-Za-z_][A-Za-z0-9_%]*)=")
+
+
+def _parse_option_log_timestamp(ts_full: str):
+    """Parse log header timestamp 'YYYY-MM-DD HH:MM:SS[,mmm]' -> (naive_dt, ms) or (None, 0)."""
+    if not ts_full:
+        return None, 0
+    s = ts_full.strip()
+    ms = 0
+    base = s
+    if "," in s:
+        base, ms_part = s.split(",", 1)
+        try:
+            ms = int(ms_part[:3].ljust(3, "0"))
+        except ValueError:
+            ms = 0
+    try:
+        naive = datetime.strptime(base, "%Y-%m-%d %H:%M:%S").replace(
+            microsecond=ms * 1000
+        )
+        return naive, ms
+    except ValueError:
+        return None, ms
+
+
+def _normalize_option_log_record_tz(rec: dict, force_utc_source=None):
+    """Normalize log record timestamp to DISPLAY_TZ and compute UTC epoch sort key.
+
+    Older runs before TzFormatter logged %(asctime)s in UTC while newer runs emit
+    DISPLAY_TZ; comparing against minute=... (which carries an explicit offset)
+    detects legacy UTC lines and normalizes them so BUY/SELL rows sort and
+    interleave accurately across files.
+    Returns 'utc', 'display', or None indicating detected source timezone.
+    """
+    ts_full = rec.get("timestamp") or ""
+    naive, ms = _parse_option_log_timestamp(ts_full)
+    seq = rec.get("_seq", 0)
+    if naive is None:
+        rec["timestamp_epoch_ms"] = None
+        rec["_sort_key"] = (0.0, seq)
+        return None
+
+    dt_utc = naive.replace(tzinfo=timezone.utc)
+    dt_disp = naive.replace(tzinfo=_cfg.DISPLAY_TZ)
+    detected = None
+    minute_raw = rec.get("minute")
+    if minute_raw and minute_raw not in {"n/a", "none", "None"}:
+        try:
+            parsed_min = datetime.fromisoformat(
+                str(minute_raw).strip().replace("Z", "+00:00")
+            )
+            if parsed_min.tzinfo is None:
+                parsed_min = parsed_min.replace(tzinfo=timezone.utc)
+            diff_utc = abs((dt_utc - parsed_min).total_seconds())
+            diff_disp = abs((dt_disp - parsed_min).total_seconds())
+            if diff_utc + 1800.0 < diff_disp and diff_utc < 7200.0:
+                detected = "utc"
+            elif diff_disp + 1800.0 < diff_utc and diff_disp < 7200.0:
+                detected = "display"
+            elif diff_utc <= diff_disp and diff_disp - diff_utc > 900.0:
+                detected = "utc"
+            else:
+                detected = "display"
+        except ValueError:
+            detected = None
+
+    use_utc = (detected == "utc") or (detected is None and force_utc_source is True)
+    if use_utc:
+        dt_local = dt_utc.astimezone(_cfg.DISPLAY_TZ)
+        rec["timestamp"] = (
+            f"{dt_local.strftime('%Y-%m-%d %H:%M:%S')},{ms:03d}"
+            if "," in ts_full
+            else dt_local.strftime("%Y-%m-%d %H:%M:%S")
+        )
+        rec["timestamp_short"] = dt_local.strftime("%m-%d %H:%M:%S")
+        epoch = dt_utc.timestamp()
+    else:
+        epoch = dt_disp.astimezone(timezone.utc).timestamp()
+
+    rec["timestamp_epoch_ms"] = int(round(epoch * 1000.0))
+    rec["_sort_key"] = (epoch, seq)
+    return detected
+
+
+def _parse_option_log_line(raw_line: str, stream: str, seq: int = 0):
+    """Parse one line from option_buyer or option_seller log into a structured record."""
+    line = (raw_line or "").strip()
+    if not line:
+        return None
+    m = _OPTION_LOG_HEADER_RE.match(line)
+    if not m:
+        return None
+
+    ts_full = m.group(1)
+    ts_short = ts_full[5:19] if len(ts_full) >= 19 else ts_full
+    level = m.group(2)
+    event = m.group(3)
+    rest = (m.group(4) or "").strip()
+
+    # Ignore startup/config lifecycle banners so an empty log doesn't report phantom Buy/Sell counts
+    if event in {
+        "OPTION_BUYER_START",
+        "OPTION_SELLER_START",
+        "OPTION_BUYER_DISABLED",
+        "OPTION_SELLER_DISABLED",
+        "OPTION_BUY_CYCLE_CAP_REACHED",
+    }:
+        return None
+
+    rec = {
+        "timestamp": ts_full,
+        "timestamp_short": ts_short,
+        "level": level,
+        "event": event,
+        "stream": stream,
+        "minute": None,
+        "symbol": "none",
+        "contract": "n/a",
+        "provider": "none",
+        "rsi": "n/a",
+        "rsi_30d": "n/a",
+        "v": "n/a",
+        "a": "n/a",
+        "projected_delta": "n/a",
+        "pnl_pct": "n/a",
+        "decision": event,
+        "reason": rest,
+        "raw_message": rest,
+        "_seq": seq,
+        "_sort_key": (0.0, seq),
+    }
+
+    if event == "OPTION_BUY_ANALYSIS":
+        bm = _OPTION_BUY_ANALYSIS_RE.match(rest)
+        if bm:
+            rec["minute"] = bm.group("minute")
+            rec["symbol"] = bm.group("symbol")
+            rec["provider"] = bm.group("provider")
+            rec["rsi"] = bm.group("rsi")
+            rec["rsi_30d"] = bm.group("rsi_30d") or "n/a"
+            rec["v"] = bm.group("v")
+            rec["a"] = bm.group("a")
+            rec["projected_delta"] = bm.group("projected_delta")
+            rec["pnl_pct"] = bm.group("pnl")
+            rec["decision"] = bm.group("decision")
+            rec["reason"] = bm.group("reason").strip()
+            rec["contract"] = bm.group("contract")
+            return rec
+
+    if event == "OPTION_SELL_ANALYSIS":
+        sm = _OPTION_SELL_ANALYSIS_RE.match(rest)
+        if sm:
+            contract_val = sm.group("contract")
+            underlying_val = sm.group("underlying")
+            rec["minute"] = sm.group("minute")
+            rec["contract"] = contract_val
+            rec["symbol"] = (
+                underlying_val
+                if underlying_val not in {"n/a", "none", ""}
+                else contract_val
+            )
+            rec["provider"] = sm.group("provider")
+            rec["rsi"] = sm.group("rsi")
+            rec["rsi_30d"] = sm.group("rsi_30d") or "n/a"
+            rec["v"] = sm.group("v")
+            rec["a"] = sm.group("a")
+            rec["projected_delta"] = sm.group("projected_delta")
+            rec["pnl_pct"] = sm.group("pnl")
+            rec["decision"] = sm.group("decision")
+            rec["reason"] = sm.group("reason").strip()
+            return rec
+
+    # Fallback / generic parser for execution, hold, watch, skip, start, and error lines
+    kv_matches = list(_OPTION_KV_KEY_RE.finditer(rest))
+    kv = {}
+    for idx, km in enumerate(kv_matches):
+        key = km.group(1)
+        val_start = km.end()
+        val_end = (
+            kv_matches[idx + 1].start() if idx + 1 < len(kv_matches) else len(rest)
+        )
+        kv[key] = rest[val_start:val_end].strip()
+
+    if kv.get("minute"):
+        rec["minute"] = kv["minute"]
+    if kv.get("provider") and kv["provider"] not in {"None", ""}:
+        rec["provider"] = kv["provider"]
+    if kv.get("rsi") and kv["rsi"] not in {"None", ""}:
+        rec["rsi"] = kv["rsi"]
+    if kv.get("rsi_30d") and kv["rsi_30d"] not in {"None", ""}:
+        rec["rsi_30d"] = kv["rsi_30d"]
+    if kv.get("v") and kv["v"] not in {"None", ""}:
+        rec["v"] = kv["v"]
+    if kv.get("a") and kv["a"] not in {"None", ""}:
+        rec["a"] = kv["a"]
+    if kv.get("projected_delta") and kv["projected_delta"] not in {"None", ""}:
+        rec["projected_delta"] = kv["projected_delta"]
+
+    pnl_raw = kv.get("pnl%") or kv.get("pnl_pct") or kv.get("pnl")
+    if pnl_raw and pnl_raw not in {"None", ""}:
+        rec["pnl_pct"] = pnl_raw
+
+    if stream == "SELL":
+        und = kv.get("underlying")
+        raw_sym = kv.get("symbol")
+        contract_val = kv.get("contract")
+        rec["symbol"] = (
+            und if (und and und not in {"n/a", "none", "None"}) else (raw_sym or "none")
+        )
+        if contract_val and contract_val not in {"n/a", "none", "None"}:
+            rec["contract"] = contract_val
+        elif raw_sym and raw_sym != rec["symbol"]:
+            rec["contract"] = raw_sym
+    else:
+        if kv.get("symbol"):
+            rec["symbol"] = kv["symbol"]
+        if kv.get("contract") and kv["contract"] not in {"None", ""}:
+            rec["contract"] = kv["contract"]
+
+    decision_map = {
+        "OPTION_BUY_DRY_RUN": "DRY_RUN_ORDER",
+        "OPTION_BUY_SUBMITTED": "ORDER_SUBMITTED",
+        "OPTION_BUY_SKIPPED": "SKIPPED",
+        "OPTION_BUY_FAILED": "ORDER_FAILED",
+        "OPTION_BUY_MARKET_FALLBACK_TO_LIMIT": "MARKET_FALLBACK_LIMIT",
+        "OPTION_BUYER_START": "ENGINE_START",
+        "OPTION_BUYER_DISABLED": "ENGINE_DISABLED",
+        "OPTION_SELL_TRAILING_HOLD": "TRAILING_HOLD",
+        "OPTION_SELL_STOP_LOSS_HOLD": "STOP_LOSS_HOLD",
+        "OPTION_SELL_STOP_LOSS_WATCH": "STOP_LOSS_WATCH",
+        "OPTION_SELL_HOLD_GRACE_ACTIVE": "HOLD_GRACE",
+        "OPTION_SELL_SKIPPED": "SKIPPED",
+        "OPTION_SELL_FAILED": "ORDER_FAILED",
+        "OPTION_SELL_MARKET_FALLBACK_TO_LIMIT": "MARKET_FALLBACK_LIMIT",
+        "OPTION_SELLER_START": "ENGINE_START",
+        "OPTION_SELLER_DISABLED": "ENGINE_DISABLED",
+    }
+    if event in {"OPTION_SELL_DRY_RUN", "OPTION_SELL_SUBMITTED"}:
+        base_dec = (
+            "DRY_RUN_ORDER" if event == "OPTION_SELL_DRY_RUN" else "ORDER_SUBMITTED"
+        )
+        kind_val = kv.get("kind")
+        rec["decision"] = f"{base_dec}({kind_val})" if kind_val else base_dec
+    elif event in decision_map:
+        rec["decision"] = decision_map[event]
+    elif kv.get("decision"):
+        rec["decision"] = kv["decision"]
+
+    # Build clean human-readable reason for non-analysis lines
+    if kv.get("trigger"):
+        parts = [kv["trigger"]]
+        if kv.get("order_type"):
+            parts.append(f"type={kv['order_type']}")
+        if kv.get("qty"):
+            parts.append(f"qty={kv['qty']}")
+        if kv.get("bid") or kv.get("ask"):
+            parts.append(f"bid={kv.get('bid', 'n/a')} ask={kv.get('ask', 'n/a')}")
+        if kv.get("total_purchase"):
+            parts.append(f"cost={kv['total_purchase']}")
+        elif kv.get("total_sale"):
+            parts.append(f"proceeds={kv['total_sale']}")
+        rec["reason"] = " · ".join(parts)
+    elif kv.get("detail"):
+        err_t = kv.get("error_type", "")
+        rec["reason"] = f"{err_t}: {kv['detail']}".strip(": ")
+    elif kv.get("reason"):
+        rec["reason"] = kv["reason"]
+    else:
+        rec["reason"] = rest or event
+
+    return rec
+
+
+def _option_log_is_qualified(rec: dict) -> bool:
+    dec_u = str(rec.get("decision") or "").upper()
+    ev_u = str(rec.get("event") or "").upper()
+    if "FAILED" in dec_u or "FAILED" in ev_u:
+        return False
+    return "QUALIFIED" in dec_u or "SUBMITTED" in ev_u or "DRY_RUN" in ev_u
+
+
+def _option_log_is_rejected(rec: dict) -> bool:
+    dec_u = str(rec.get("decision") or "").upper()
+    ev_u = str(rec.get("event") or "").upper()
+    return (
+        "FAILED" in dec_u
+        or "FAILED" in ev_u
+        or "REJECTED" in dec_u
+        or "SKIPPED" in dec_u
+        or "HOLD" in dec_u
+        or "WATCH" in dec_u
+        or "SKIPPED" in ev_u
+        or "HOLD" in ev_u
+    )
+
+
+def _parse_option_log_bound_epoch(raw_ms=None, raw_iso=None, is_stop: bool = False):
+    """Parse an optional Start/Stop query bound (UTC epoch ms or ISO timestamp) -> UTC float seconds."""
+    if raw_ms is not None and str(raw_ms).strip() != "":
+        try:
+            ms_val = float(str(raw_ms).strip())
+            if math.isfinite(ms_val) and ms_val > 0.0:
+                return ms_val / 1000.0
+        except (TypeError, ValueError):
+            pass
+    if raw_iso is not None and str(raw_iso).strip() != "":
+        txt = str(raw_iso).strip()
+        try:
+            dt = datetime.fromisoformat(txt.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=_cfg.DISPLAY_TZ)
+            epoch_sec = dt.astimezone(timezone.utc).timestamp()
+            if is_stop and len(txt) <= 16:
+                epoch_sec += 59.999
+            return epoch_sec
+        except ValueError:
+            return None
+    return None
+
+
+def read_option_analysis_logs(
+    limit_per_file: int = 50000,
+    max_total_entries: int = 40000,
+    stream_filter: str = "all",
+    decision_filter: str = "all",
+    search_query: str = "",
+    start_epoch: float = None,
+    stop_epoch: float = None,
+):
+    """Read, filter, merge, and interleave all Option Buyer & Option Seller log files (newest first)."""
+    from collections import deque
+
+    tx_tag = str(_cfg.OPTION_TRANSACTION_PROVIDER or "alpaca").strip().upper() or "ALPACA"
+    buyer_candidates = _list_provider_option_log_files(
+        "option_buyer", f"{tx_tag}-OPTION_BUYER-"
+    )
+    seller_candidates = _list_provider_option_log_files(
+        "option_seller", f"{tx_tag}-OPTION_SELLER-"
+    )
+
+    try:
+        requested_limit = int(max_total_entries or 40000)
+    except (TypeError, ValueError):
+        requested_limit = 40000
+    per_file_cap = max(int(limit_per_file or 50000), 50000)
+    # Allow 0 for unlimited, otherwise up to 100,000 rows per stream
+    stream_cap = 0 if requested_limit <= 0 else max(20, min(100000, requested_limit))
+
+    norm_stream = str(stream_filter or "all").strip().upper()
+    if norm_stream not in {"BUY", "SELL"}:
+        norm_stream = "ALL"
+
+    norm_decision = str(decision_filter or "all").strip().upper()
+    if norm_decision not in {"QUALIFIED", "REJECTED"}:
+        norm_decision = "ALL"
+
+    q_upper = str(search_query or "").strip().upper()
+
+    by_stream = {"BUY": [], "SELL": []}
+    active_files = {"BUY": [], "SELL": []}
+    seq = 0
+
+    for stream, paths in (("BUY", buyer_candidates), ("SELL", seller_candidates)):
+        file_has_records = set()
+        for path in reversed(paths):
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    tail_lines = deque(f, maxlen=per_file_cap)
+            except OSError:
+                continue
+
+            if not tail_lines:
+                continue
+            file_has_records.add(path)
+
+            file_records = []
+            utc_votes = 0
+            disp_votes = 0
+            for raw in tail_lines:
+                seq += 1
+                parsed = _parse_option_log_line(raw, stream=stream, seq=seq)
+                if parsed is not None:
+                    hint = _normalize_option_log_record_tz(parsed)
+                    if hint == "utc":
+                        utc_votes += 1
+                    elif hint == "display":
+                        disp_votes += 1
+                    file_records.append((parsed, hint))
+
+            file_is_utc = utc_votes > 0 and utc_votes > disp_votes
+            for parsed, hint in file_records:
+                if hint is None and file_is_utc:
+                    _normalize_option_log_record_tz(parsed, force_utc_source=True)
+                row_epoch = parsed["_sort_key"][0]
+                if start_epoch is not None and (row_epoch <= 0.0 or row_epoch < start_epoch):
+                    continue
+                if stop_epoch is not None and (row_epoch <= 0.0 or row_epoch > stop_epoch):
+                    continue
+                if q_upper:
+                    haystack = (
+                        f"{parsed.get('symbol', '')} {parsed.get('contract', '')} "
+                        f"{parsed.get('provider', '')} {parsed.get('reason', '')} "
+                        f"{parsed.get('event', '')}"
+                    ).upper()
+                    if q_upper not in haystack:
+                        continue
+                by_stream[stream].append(parsed)
+
+        active_files[stream] = [p for p in paths if p in file_has_records]
+
+    all_entries = by_stream["BUY"] + by_stream["SELL"]
+
+    # Tallies across ALL matching files before slicing
+    side_pool = [
+        r
+        for r in all_entries
+        if norm_decision == "ALL"
+        or (norm_decision == "QUALIFIED" and _option_log_is_qualified(r))
+        or (norm_decision == "REJECTED" and _option_log_is_rejected(r))
+    ]
+    count_all_side = len(side_pool)
+    count_buy_side = sum(1 for r in side_pool if r["stream"] == "BUY")
+    count_sell_side = sum(1 for r in side_pool if r["stream"] == "SELL")
+
+    dec_pool = [
+        r for r in all_entries if norm_stream == "ALL" or r["stream"] == norm_stream
+    ]
+    count_qualified = sum(1 for r in dec_pool if _option_log_is_qualified(r))
+    count_rejected = sum(1 for r in dec_pool if _option_log_is_rejected(r))
+
+    # Apply stream_cap INDEPENDENTLY to BUY and SELL so BUY never starves SELL
+    selected = []
+    for st_name in ("BUY", "SELL"):
+        if norm_stream not in {"ALL", st_name}:
+            continue
+        st_rows = [
+            r
+            for r in by_stream[st_name]
+            if norm_decision == "ALL"
+            or (norm_decision == "QUALIFIED" and _option_log_is_qualified(r))
+            or (norm_decision == "REJECTED" and _option_log_is_rejected(r))
+        ]
+        st_rows.sort(key=lambda r: r["_sort_key"], reverse=True)
+        if stream_cap > 0 and len(st_rows) > stream_cap:
+            st_rows = st_rows[:stream_cap]
+        selected.extend(st_rows)
+
+    selected.sort(key=lambda r: r["_sort_key"], reverse=True)
+
+    for r in selected:
+        r.pop("_sort_key", None)
+        r.pop("_seq", None)
+
+    buyer_files = active_files["BUY"]
+    seller_files = active_files["SELL"]
+    return {
+        "provider": tx_tag,
+        "buyer_log_file": buyer_files[0].name if buyer_files else None,
+        "seller_log_file": seller_files[0].name if seller_files else None,
+        "buyer_log_files": [p.name for p in buyer_files],
+        "seller_log_files": [p.name for p in seller_files],
+        "counts": {
+            "total": count_all_side,
+            "buy": count_buy_side,
+            "sell": count_sell_side,
+            "qualified": count_qualified,
+            "rejected": count_rejected,
+            "matched": (
+                count_all_side
+                if norm_stream == "ALL"
+                else (count_buy_side if norm_stream == "BUY" else count_sell_side)
+            ),
+            "returned": len(selected),
+        },
+        "entries": selected,
+    }
+
+
+def read_option_trade_log_details(
+    symbol: str = "",
+    contract: str = "",
+    buy_epoch: float = None,
+    sell_epoch: float = None,
+    context: int = 3,
+    limit_per_file: int = 100000,
+):
+    """Find the triggering BUY and (if applicable) SELL log entries for a trade,
+    plus `context` entries immediately prior and `context` entries immediately after each."""
+    from collections import deque
+
+    tx_tag = str(_cfg.OPTION_TRANSACTION_PROVIDER or "alpaca").strip().upper() or "ALPACA"
+    sym_u = str(symbol or "").strip().upper()
+    contract_u = str(contract or "").strip().upper()
+    if not sym_u and contract_u:
+        occ_m = re.match(r"^([A-Z]{1,6})\d{6}[CP]\d{8}$", contract_u)
+        if occ_m:
+            sym_u = occ_m.group(1)
+
+    ctx = max(1, min(20, int(context if context is not None else 3)))
+    per_file_cap = max(int(limit_per_file or 100000), 50000)
+
+    buyer_candidates = _list_provider_option_log_files(
+        "option_buyer", f"{tx_tag}-OPTION_BUYER-"
+    )
+    seller_candidates = _list_provider_option_log_files(
+        "option_seller", f"{tx_tag}-OPTION_SELLER-"
+    )
+
+    def _load_stream_rows(stream_name, paths, match_fn):
+        rows = []
+        used_files = []
+        seq = 0
+        # Read oldest file -> newest file so chronological sequence is natural
+        for path in reversed(paths):
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    tail_lines = deque(f, maxlen=per_file_cap)
+            except OSError:
+                continue
+            if not tail_lines:
+                continue
+            file_records = []
+            utc_votes = 0
+            disp_votes = 0
+            for raw in tail_lines:
+                seq += 1
+                parsed = _parse_option_log_line(raw, stream=stream_name, seq=seq)
+                if parsed is not None:
+                    hint = _normalize_option_log_record_tz(parsed)
+                    if hint == "utc":
+                        utc_votes += 1
+                    elif hint == "display":
+                        disp_votes += 1
+                    file_records.append((parsed, hint))
+            if file_records:
+                used_files.append(path.name)
+            file_is_utc = utc_votes > 0 and utc_votes > disp_votes
+            for parsed, hint in file_records:
+                if hint is None and file_is_utc:
+                    _normalize_option_log_record_tz(parsed, force_utc_source=True)
+                if match_fn(parsed):
+                    rows.append(parsed)
+        rows.sort(key=lambda r: r["_sort_key"])
+        return rows, list(reversed(used_files))
+
+    def _row_matches_symbol(r):
+        r_sym = str(r.get("symbol") or "").strip().upper()
+        r_con = str(r.get("contract") or "").strip().upper()
+        if sym_u and r_sym == sym_u:
+            return True
+        if contract_u and r_con == contract_u:
+            return True
+        return False
+
+    def _row_matches_contract(r):
+        r_con = str(r.get("contract") or "").strip().upper()
+        return bool(contract_u and r_con == contract_u)
+
+    def _is_trigger_entry(r, stream_name):
+        dec = str(r.get("decision") or "").upper()
+        ev = str(r.get("event") or "").upper()
+        if "FAILED" in dec or "FAILED" in ev:
+            return False
+        if _option_log_is_qualified(r):
+            return True
+        if stream_name == "BUY" and (dec == "BUY" or "BUY_SUBMITTED" in ev or "BUY_DRY_RUN" in ev):
+            return True
+        if stream_name == "SELL" and (dec == "SELL" or "SELL_SUBMITTED" in ev or "SELL_DRY_RUN" in ev):
+            return True
+        return False
+
+    def _pick_trigger_index(rows, target_epoch, stream_name):
+        if not rows:
+            return None
+
+        def _time_diff(r):
+            ep = r["_sort_key"][0]
+            if target_epoch is None or target_epoch <= 0.0 or ep <= 0.0:
+                return None
+            return abs(ep - target_epoch)
+
+        # Tier 1: Exact contract + qualified/executed within 10 min (or closest overall if no epoch)
+        # Tier 2: Exact symbol + qualified/executed within 10 min
+        # Tier 3: Exact contract closest within 15 min
+        # Tier 4: Exact symbol closest within 15 min
+        best_idx = None
+        best_rank = None
+        for idx, r in enumerate(rows):
+            is_con = _row_matches_contract(r)
+            is_trig = _is_trigger_entry(r, stream_name)
+            diff = _time_diff(r)
+
+            if target_epoch is not None and target_epoch > 0.0:
+                if diff is None:
+                    continue
+                # Prefer entries near the trade timestamp
+                if is_con and is_trig and diff <= 600.0:
+                    rank = (0, diff)
+                elif is_trig and diff <= 600.0:
+                    rank = (1, diff)
+                elif is_con and diff <= 900.0:
+                    rank = (2, diff)
+                elif diff <= 900.0:
+                    rank = (3, diff)
+                elif is_con and is_trig:
+                    rank = (4, diff)
+                else:
+                    continue
+            else:
+                if is_con and is_trig:
+                    rank = (0, -idx)
+                elif is_trig:
+                    rank = (1, -idx)
+                elif is_con:
+                    rank = (2, -idx)
+                else:
+                    rank = (3, -idx)
+
+            if best_rank is None or rank < best_rank:
+                best_rank = rank
+                best_idx = idx
+        return best_idx
+
+    def _slice_context(rows, trig_idx, side_label):
+        if trig_idx is None or not rows:
+            return []
+        lo = max(0, trig_idx - ctx)
+        hi = min(len(rows), trig_idx + ctx + 1)
+        out = []
+        for i in range(lo, hi):
+            item = dict(rows[i])
+            item.pop("_sort_key", None)
+            item.pop("_seq", None)
+            item["window_side"] = side_label
+            item["offset"] = i - trig_idx
+            item["is_trigger"] = (i == trig_idx)
+            out.append(item)
+        return out
+
+    buy_rows, buyer_files = _load_stream_rows("BUY", buyer_candidates, _row_matches_symbol)
+    buy_trig_idx = _pick_trigger_index(buy_rows, buy_epoch, "BUY")
+    buy_entries = _slice_context(buy_rows, buy_trig_idx, "BUY")
+
+    sell_applicable = sell_epoch is not None and sell_epoch > 0.0
+    sell_rows_all, seller_files = _load_stream_rows("SELL", seller_candidates, _row_matches_symbol)
+    # For seller logs, prefer filtering strictly to the contract if contract rows exist
+    sell_rows_contract = [r for r in sell_rows_all if _row_matches_contract(r)] if contract_u else []
+    sell_pool = sell_rows_contract if sell_rows_contract else sell_rows_all
+    sell_trig_idx = _pick_trigger_index(sell_pool, sell_epoch, "SELL") if (sell_applicable or sell_rows_contract) else None
+    # If contract is open (no sell_epoch), only show sell window if a trigger SELL actually exists
+    if not sell_applicable and sell_trig_idx is not None:
+        if not _is_trigger_entry(sell_pool[sell_trig_idx], "SELL"):
+            sell_trig_idx = None
+    sell_entries = _slice_context(sell_pool, sell_trig_idx, "SELL")
+
+    return {
+        "provider": tx_tag,
+        "symbol": sym_u,
+        "contract": contract_u,
+        "context": ctx,
+        "buyer_log_files": buyer_files,
+        "seller_log_files": seller_files,
+        "buy_window": {
+            "matched": buy_trig_idx is not None,
+            "total_symbol_rows": len(buy_rows),
+            "entries": buy_entries,
+        },
+        "sell_window": {
+            "applicable": bool(sell_applicable or sell_trig_idx is not None),
+            "matched": sell_trig_idx is not None,
+            "total_rows": len(sell_pool),
+            "entries": sell_entries,
+        },
+    }

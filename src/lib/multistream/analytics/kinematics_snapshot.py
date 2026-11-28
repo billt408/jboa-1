@@ -1,0 +1,1434 @@
+"""Kinematics snapshot builders, trade-event overlays, and 1-minute PNG ChartCaptureManager.
+
+Extracted from multiStreamRSI.py (Step 9 — Analytics & Web Server).
+All mutable INI/env settings are read dynamically through ``lib.multistream.config``.
+"""
+
+import asyncio
+import logging
+import os
+import queue
+import threading
+from datetime import datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
+
+from lib.multistream import config as _cfg
+from lib.multistream.analytics.option_logs import (
+    _OPTION_KV_KEY_RE,
+    _normalize_option_log_record_tz,
+    _parse_option_log_line,
+)
+from lib.multistream.chart_renderer import render_kinematics_chart_png
+from lib.multistream.config import (
+    _get_app_base_dir,
+    _read_chart_capture_ini_enabled,
+    update_chart_capture_ini,
+)
+from lib.multistream.indicators import (
+    classify_kinematic_regime,
+    compute_kinematic_forecast,
+    compute_smoothed_series,
+)
+from lib.multistream.occ_utils import (
+    _opt_safe_float,
+    _parse_occ_contract,
+)
+from lib.multistream.time_utils import (
+    MINUTE,
+    UTC,
+    _opt_parse_utc,
+    as_display_tz,
+    as_utc,
+    display_tz_abbr,
+    format_display_iso,
+    minute_utc,
+)
+from lib.multistream.trackers import _hist_minute_utc
+
+__all__ = [
+    "ChartCaptureManager",
+    "_TRADE_LOG_EVENTS_CACHE",
+    "_TRADE_LOG_EVENTS_LOCK",
+    "_build_provider_entry_from_state",
+    "_gather_symbol_trade_events",
+    "_median_or_none",
+    "_preview_pending_candidate_point",
+    "_read_logged_submitted_trade_events",
+    "_safe_symbol_folder",
+    "_write_png_file_atomic",
+    "build_kinematics_snapshot_data",
+    "build_symbol_kinematics_history",
+    "set_kinematics_runtime",
+]
+
+_PROVIDER_REGISTRY = {}
+
+
+def set_kinematics_runtime(*, provider_registry=None) -> None:
+    """Register shared PROVIDER_REGISTRY reference from multiStreamRSI.py."""
+    global _PROVIDER_REGISTRY
+    if provider_registry is not None:
+        _PROVIDER_REGISTRY = provider_registry
+
+
+def _get_provider_registry() -> dict:
+    return _PROVIDER_REGISTRY if isinstance(_PROVIDER_REGISTRY, dict) else {}
+
+
+def _median_or_none(vals):
+    if not vals:
+        return None
+    s = sorted(vals)
+    mid = len(s) // 2
+    return s[mid] if len(s) % 2 != 0 else (s[mid - 1] + s[mid]) / 2.0
+
+
+def _build_provider_entry_from_state(provider, symbol, cur, feed_status="LIVE"):
+    regime = cur.get("regime")
+    if not regime or regime == "neutral":
+        regime = classify_kinematic_regime(
+            cur.get("rsi_velocity"),
+            cur.get("rsi_acceleration"),
+            cur.get("price_velocity"),
+            cur.get("price_acceleration"),
+        )
+    return {
+        "provider": provider,
+        "symbol": symbol,
+        "close": cur.get("close"),
+        "smoothed_close": cur.get("smoothed_close"),
+        "rsi": cur.get("rsi"),
+        "rsi_30d": cur.get("rsi_30d"),
+        "price_velocity": cur.get("price_velocity"),
+        "price_velocity_pct": cur.get("price_velocity_pct"),
+        "price_acceleration": cur.get("price_acceleration"),
+        "smoothed_velocity": cur.get("smoothed_velocity"),
+        "smoothed_acceleration": cur.get("smoothed_acceleration"),
+        "rsi_velocity": cur.get("rsi_velocity"),
+        "rsi_acceleration": cur.get("rsi_acceleration"),
+        "momentum_3m_pct": cur.get("momentum_3m_pct"),
+        "projected_price_next": cur.get("projected_price_next"),
+        "projected_delta": cur.get("projected_delta"),
+        "projected_delta_pct": cur.get("projected_delta_pct"),
+        "rsi_zone": cur.get("rsi_zone"),
+        "forecast_direction": cur.get("forecast_direction"),
+        "trading_action": cur.get("trading_action"),
+        "crossover_signal": cur.get("crossover_signal"),
+        "ema_slope": cur.get("ema_slope"),
+        "regime": regime,
+        "timestamp": cur.get("timestamp"),
+        "feed_status": feed_status,
+    }
+
+
+def _preview_pending_candidate_point(
+    provider, hist, p_minute, cand, coordinator=None, symbol=None
+):
+    """Build a non-mutating live preview bar state from a pending MinuteCandidate."""
+    curr_close = cand.close
+    if provider == "TRADINGVIEW":
+        curr_rsi = cand.reported_rsi
+    else:
+        curr_rsi = hist[-1].get("rsi") if hist else None
+    curr_rsi_30d = None
+    if (
+        coordinator is not None
+        and symbol
+        and curr_close is not None
+        and hasattr(coordinator, "_compute_rsi_30d")
+    ):
+        curr_rsi_30d = coordinator._compute_rsi_30d(
+            symbol, curr_close, ref_dt=p_minute
+        )
+    if curr_rsi_30d is None and hist:
+        curr_rsi_30d = hist[-1].get("rsi_30d")
+
+    price_velocity = None
+    price_velocity_pct = None
+    price_acceleration = None
+    rsi_velocity = None
+    rsi_acceleration = None
+    momentum_3m_pct = None
+
+    if curr_close is not None:
+        prev_entry = next(
+            (e for e in reversed(hist) if e.get("close") is not None), None
+        )
+        if prev_entry is not None:
+            prev_close = prev_entry["close"]
+            price_velocity = round(curr_close - prev_close, 4)
+            if prev_close > 0:
+                price_velocity_pct = round(
+                    ((curr_close - prev_close) / prev_close) * 100.0, 4
+                )
+            if prev_entry.get("price_velocity") is not None:
+                price_acceleration = round(
+                    price_velocity - prev_entry["price_velocity"], 4
+                )
+        valid_closes = [e for e in hist if e.get("close") is not None]
+        if len(valid_closes) >= 3:
+            c3m = valid_closes[-3]["close"]
+            if c3m > 0:
+                momentum_3m_pct = round(((curr_close - c3m) / c3m) * 100.0, 4)
+
+    if curr_rsi is not None:
+        prev_rsi_entry = next(
+            (e for e in reversed(hist) if e.get("rsi") is not None), None
+        )
+        if prev_rsi_entry is not None:
+            rsi_velocity = round(curr_rsi - prev_rsi_entry["rsi"], 4)
+            if prev_rsi_entry.get("rsi_velocity") is not None:
+                rsi_acceleration = round(
+                    rsi_velocity - prev_rsi_entry["rsi_velocity"], 4
+                )
+
+    smoothed_close = None
+    smoothed_velocity = None
+    smoothed_acceleration = None
+    if curr_close is not None:
+        close_series = [
+            e["close"] for e in hist[-120:] if e.get("close") is not None
+        ] + [curr_close]
+        smoothed_vals = compute_smoothed_series(close_series)
+        if smoothed_vals:
+            smoothed_close = round(smoothed_vals[-1], 4)
+            if len(smoothed_vals) >= 2:
+                smoothed_velocity = round(smoothed_vals[-1] - smoothed_vals[-2], 4)
+            if len(smoothed_vals) >= 3:
+                prev_smoothed_vel = smoothed_vals[-2] - smoothed_vals[-3]
+                smoothed_acceleration = round(smoothed_velocity - prev_smoothed_vel, 4)
+
+    prev_vel_for_cross = None
+    prev_acc_for_cross = None
+    if hist:
+        prev_hist = next(
+            (
+                e
+                for e in reversed(hist)
+                if e.get("smoothed_velocity") is not None
+                or e.get("price_velocity") is not None
+            ),
+            None,
+        )
+        if prev_hist is not None:
+            prev_vel_for_cross = (
+                prev_hist.get("smoothed_velocity")
+                if prev_hist.get("smoothed_velocity") is not None
+                else prev_hist.get("price_velocity")
+            )
+            prev_acc_for_cross = (
+                prev_hist.get("smoothed_acceleration")
+                if prev_hist.get("smoothed_acceleration") is not None
+                else prev_hist.get("price_acceleration")
+            )
+
+    active_pv = smoothed_velocity if smoothed_velocity is not None else price_velocity
+    active_pa = (
+        smoothed_acceleration
+        if smoothed_acceleration is not None
+        else price_acceleration
+    )
+    forecast = compute_kinematic_forecast(
+        curr_close,
+        active_pv,
+        active_pa,
+        curr_rsi,
+        prev_velocity=prev_vel_for_cross,
+        prev_acceleration=prev_acc_for_cross,
+    )
+    regime = classify_kinematic_regime(
+        rsi_velocity,
+        rsi_acceleration,
+        active_pv,
+        active_pa,
+    )
+    return {
+        "minute": p_minute,
+        "timestamp": (
+            p_minute.isoformat() if hasattr(p_minute, "isoformat") else str(p_minute)
+        ),
+        "close": curr_close,
+        "smoothed_close": smoothed_close,
+        "rsi": curr_rsi,
+        "rsi_30d": curr_rsi_30d,
+        "price_velocity": price_velocity,
+        "price_velocity_pct": price_velocity_pct,
+        "price_acceleration": price_acceleration,
+        "smoothed_velocity": smoothed_velocity,
+        "smoothed_acceleration": smoothed_acceleration,
+        "rsi_velocity": rsi_velocity,
+        "rsi_acceleration": rsi_acceleration,
+        "momentum_3m_pct": momentum_3m_pct,
+        "projected_price_next": forecast["projected_price_next"],
+        "projected_delta": forecast["projected_delta"],
+        "projected_delta_pct": forecast["projected_delta_pct"],
+        "rsi_zone": forecast["rsi_zone"],
+        "forecast_direction": forecast["forecast_direction"],
+        "trading_action": forecast["trading_action"],
+        "crossover_signal": forecast["crossover_signal"],
+        "regime": regime,
+    }
+
+
+# _hist_minute_utc lives in lib/multistream/trackers/history_tracker.py.
+
+_TRADE_LOG_EVENTS_LOCK = threading.Lock()
+_TRADE_LOG_EVENTS_CACHE = {"sig": None, "buy": {}, "sell": {}}
+
+
+def _read_logged_submitted_trade_events():
+    """Scan all option_buyer and option_seller logs for submitted non-dry-run trades (stat-cached)."""
+    all_files = []
+    for subdir in ("option_buyer", "option_seller"):
+        stream = "BUY" if subdir == "option_buyer" else "SELL"
+        d = _cfg.LOG_ROOT / subdir
+        if not d.exists() or not d.is_dir():
+            continue
+        for p in sorted(d.glob("*.log")):
+            try:
+                if not p.is_file():
+                    continue
+                st = p.stat()
+                all_files.append((stream, p, (str(p), int(st.st_mtime_ns), int(st.st_size))))
+            except OSError:
+                continue
+
+    sig = tuple(item[2] for item in all_files)
+    with _TRADE_LOG_EVENTS_LOCK:
+        if _TRADE_LOG_EVENTS_CACHE["sig"] == sig:
+            return (
+                {k: list(v) for k, v in _TRADE_LOG_EVENTS_CACHE["buy"].items()},
+                {k: list(v) for k, v in _TRADE_LOG_EVENTS_CACHE["sell"].items()},
+            )
+
+    buy_by_sym = {}
+    sell_by_sym = {}
+    seq = 0
+    for stream, path, _ in all_files:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                raw_lines = f.readlines()
+        except OSError:
+            continue
+
+        file_recs = []
+        utc_votes = 0
+        disp_votes = 0
+        last_trig_by_contract = {}
+        for raw in raw_lines:
+            seq += 1
+            line = (raw or "").strip()
+            if not line:
+                continue
+            if (
+                "OPTION_BUY_SUBMITTED" not in line
+                and "OPTION_SELL_SUBMITTED" not in line
+                and "QUALIFIED_SUBMITTED" not in line
+            ):
+                continue
+            if "DRY_RUN" in line:
+                continue
+            rec = _parse_option_log_line(line, stream=stream, seq=seq)
+            if rec is None:
+                continue
+            hint = _normalize_option_log_record_tz(rec)
+            if hint == "utc":
+                utc_votes += 1
+            elif hint == "display":
+                disp_votes += 1
+            file_recs.append((rec, hint, line))
+
+        file_is_utc = utc_votes > 0 and utc_votes > disp_votes
+        for rec, hint, line in file_recs:
+            if hint is None and file_is_utc:
+                _normalize_option_log_record_tz(rec, force_utc_source=True)
+            epoch = rec.get("_sort_key", (0.0, 0))[0]
+            if not epoch or epoch <= 0:
+                continue
+            exec_dt = datetime.fromtimestamp(float(epoch), tz=UTC)
+            min_dt = minute_utc(exec_dt)
+
+            sym = str(rec.get("symbol") or "").strip().upper()
+            contract = str(rec.get("contract") or "").strip().upper()
+            if contract in {"", "N/A", "NONE"}:
+                contract = sym
+            if (not sym or sym == "NONE") and contract:
+                _, parsed_und, _, _, _ = _parse_occ_contract(contract)
+                sym = parsed_und or contract
+            if not sym or sym == "NONE":
+                continue
+
+            ev_name = str(rec.get("event") or "")
+            trig_iso = None
+            raw_min = rec.get("minute")
+            if raw_min and raw_min not in {"n/a", "none", "None"}:
+                p_min = _opt_parse_utc(raw_min)
+                if p_min is not None:
+                    trig_iso = minute_utc(p_min).isoformat()
+
+            if ev_name in {"OPTION_BUY_ANALYSIS", "OPTION_SELL_ANALYSIS"}:
+                if trig_iso and contract:
+                    last_trig_by_contract[(stream, contract)] = (epoch, trig_iso)
+                continue
+
+            # OPTION_BUY_SUBMITTED / OPTION_SELL_SUBMITTED
+            kv_m = list(_OPTION_KV_KEY_RE.finditer(line))
+            kv = {}
+            for idx, km in enumerate(kv_m):
+                k = km.group(1)
+                v_start = km.end()
+                v_end = kv_m[idx + 1].start() if idx + 1 < len(kv_m) else len(line)
+                kv[k] = line[v_start:v_end].strip()
+
+            oid = kv.get("order_id")
+            if oid in {"", "None", "none"}:
+                oid = None
+            qty_val = _opt_safe_float(kv.get("qty"), 1.0) or 1.0
+            clean_qty = int(round(qty_val)) if abs(qty_val - round(qty_val)) < 1e-6 else round(qty_val, 4)
+            rsi_val = _opt_safe_float(kv.get("rsi"), None)
+            reason = kv.get("trigger") or kv.get("kind") or rec.get("reason")
+            if not trig_iso and (stream, contract) in last_trig_by_contract:
+                t_ep, t_iso = last_trig_by_contract[(stream, contract)]
+                if abs(epoch - t_ep) <= 180.0:
+                    trig_iso = t_iso
+
+            ev_obj = {
+                "symbol": sym,
+                "minute_utc": min_dt.isoformat(),
+                "executed_at_utc": exec_dt.isoformat(),
+                "trigger_minute_utc": trig_iso,
+                "contract": contract or None,
+                "qty": clean_qty,
+                "order_id": oid,
+                "reason": reason,
+                "rsi": round(float(rsi_val), 2) if rsi_val is not None else None,
+                "dry_run": False,
+            }
+            target_map = buy_by_sym if stream == "BUY" else sell_by_sym
+            target_map.setdefault(sym, []).append(ev_obj)
+
+    for sym_map in (buy_by_sym, sell_by_sym):
+        for s_k, evs in sym_map.items():
+            evs.sort(key=lambda e: str(e.get("executed_at_utc") or e.get("minute_utc") or ""))
+
+    with _TRADE_LOG_EVENTS_LOCK:
+        _TRADE_LOG_EVENTS_CACHE["sig"] = sig
+        _TRADE_LOG_EVENTS_CACHE["buy"] = {k: list(v) for k, v in buy_by_sym.items()}
+        _TRADE_LOG_EVENTS_CACHE["sell"] = {k: list(v) for k, v in sell_by_sym.items()}
+
+    return buy_by_sym, sell_by_sym
+
+
+def _gather_symbol_trade_events(coordinator, symbol):
+    """Merge live coordinator events, broker-backfilled option_history, and log events chronologically."""
+    target_sym = str(symbol or "").strip().upper()
+    if not target_sym:
+        return [], []
+
+    log_buys, log_sells = _read_logged_submitted_trade_events()
+    opt_hist = getattr(coordinator, "option_history", None)
+
+    hist_buys = []
+    hist_sells = []
+    if opt_hist is not None:
+        with opt_hist._lock:
+            for fo in getattr(opt_hist, "filled_orders_history", []) or []:
+                fo_sym = str(fo.get("symbol") or "").strip().upper()
+                fo_con = str(fo.get("contract") or "").strip().upper()
+                if fo_sym != target_sym and _parse_occ_contract(fo_con)[1] != target_sym:
+                    continue
+                ev_item = {
+                    "symbol": target_sym,
+                    "minute_utc": fo.get("minute_utc"),
+                    "executed_at_utc": fo.get("executed_at_utc") or fo.get("minute_utc"),
+                    "trigger_minute_utc": None,
+                    "contract": fo_con or None,
+                    "qty": fo.get("qty") or 1,
+                    "order_id": fo.get("order_id"),
+                    "reason": f"filled_{fo.get('side')}",
+                    "rsi": None,
+                    "dry_run": False,
+                }
+                if fo.get("side") == "buy":
+                    hist_buys.append(ev_item)
+                elif fo.get("side") == "sell":
+                    hist_sells.append(ev_item)
+
+            for c in list(opt_hist.open_contracts.values()) + list(opt_hist.closed_contracts):
+                if c.get("dry_run"):
+                    continue
+                c_und = str(c.get("underlying") or "").strip().upper()
+                c_con = str(c.get("contract") or "").strip().upper()
+                if c_und != target_sym and _parse_occ_contract(c_con)[1] != target_sym and c_con != target_sym:
+                    continue
+                p_dt = _opt_parse_utc(c.get("purchased_at_utc"))
+                if p_dt is not None:
+                    hist_buys.append(
+                        {
+                            "symbol": target_sym,
+                            "minute_utc": minute_utc(p_dt).isoformat(),
+                            "executed_at_utc": p_dt.isoformat(),
+                            "trigger_minute_utc": None,
+                            "contract": c_con or None,
+                            "qty": c.get("qty") or 1,
+                            "order_id": c.get("buy_order_id") or c.get("order_id"),
+                            "reason": c.get("buy_reason") or "position_entry",
+                            "rsi": None,
+                            "dry_run": False,
+                        }
+                    )
+                s_dt = _opt_parse_utc(c.get("sold_at_utc"))
+                if s_dt is not None:
+                    hist_sells.append(
+                        {
+                            "symbol": target_sym,
+                            "minute_utc": minute_utc(s_dt).isoformat(),
+                            "executed_at_utc": s_dt.isoformat(),
+                            "trigger_minute_utc": None,
+                            "contract": c_con or None,
+                            "qty": c.get("qty") or 1,
+                            "order_id": c.get("sell_order_id") or c.get("trade_id"),
+                            "reason": c.get("reason") or "position_exit",
+                            "rsi": None,
+                            "dry_run": False,
+                        }
+                    )
+
+    live_buys = [
+        dict(e)
+        for e in (getattr(coordinator, "option_buy_events", {}) or {}).get(target_sym, [])
+        if isinstance(e, dict) and not e.get("dry_run")
+    ]
+    live_sells = [
+        dict(e)
+        for e in (getattr(coordinator, "option_sell_events", {}) or {}).get(target_sym, [])
+        if isinstance(e, dict) and not e.get("dry_run")
+    ]
+
+    def _merge_stream(sources_low_to_high):
+        merged = []
+        by_oid = {}
+        for src_list in sources_low_to_high:
+            for ev in src_list:
+                if not isinstance(ev, dict) or ev.get("dry_run"):
+                    continue
+                oid = str(ev.get("order_id") or "").strip() or None
+                con = str(ev.get("contract") or "").strip().upper() or None
+                ev_dt = _opt_parse_utc(ev.get("executed_at_utc") or ev.get("minute_utc"))
+                if ev_dt is None:
+                    continue
+                norm_ev = {
+                    "symbol": target_sym,
+                    "minute_utc": ev.get("minute_utc") or minute_utc(ev_dt).isoformat(),
+                    "executed_at_utc": ev_dt.isoformat(),
+                    "trigger_minute_utc": ev.get("trigger_minute_utc"),
+                    "contract": con,
+                    "qty": ev.get("qty") or 1,
+                    "order_id": oid,
+                    "reason": ev.get("reason"),
+                    "rsi": ev.get("rsi"),
+                    "dry_run": False,
+                }
+                match_idx = None
+                if oid and oid in by_oid:
+                    match_idx = by_oid[oid]
+                else:
+                    for idx, cur in enumerate(merged):
+                        cur_con = cur.get("contract")
+                        cur_dt = _opt_parse_utc(cur.get("executed_at_utc") or cur.get("minute_utc"))
+                        if cur_dt is None:
+                            continue
+                        same_con = (con == cur_con) or (not con) or (not cur_con)
+                        same_oid_compat = (not oid) or (not cur.get("order_id")) or (oid == cur.get("order_id"))
+                        if same_con and same_oid_compat and abs((ev_dt - cur_dt).total_seconds()) <= 90.0:
+                            match_idx = idx
+                            break
+                if match_idx is None:
+                    new_idx = len(merged)
+                    merged.append(norm_ev)
+                    if oid:
+                        by_oid[oid] = new_idx
+                else:
+                    cur = merged[match_idx]
+                    for k, v in norm_ev.items():
+                        if v is not None and (k in {"executed_at_utc", "minute_utc", "reason", "order_id"} or cur.get(k) is None):
+                            cur[k] = v
+                    if oid:
+                        by_oid[oid] = match_idx
+        merged.sort(
+            key=lambda e: str(e.get("executed_at_utc") or e.get("minute_utc") or "")
+        )
+        return merged
+
+    buys = _merge_stream([log_buys.get(target_sym, []), hist_buys, live_buys])
+    sells = _merge_stream([log_sells.get(target_sym, []), hist_sells, live_sells])
+    return buys, sells
+
+
+def build_kinematics_snapshot_data(coordinator, history_limit=20):
+    """Build unified per-symbol and per-provider kinematics snapshot for both UI and PNG capture."""
+    latest = {}
+    records_flat = []
+    symbols_map = {}
+    hist_cap = max(2, int(history_limit or 20))
+    configured_providers = list(getattr(coordinator, "providers", ()) or ())
+    connected_map = getattr(coordinator, "connected", {}) or {}
+
+    # Index latest closed/pending candidate per (provider, symbol) so newly received
+    # TradingView webhooks appear immediately instead of waiting up to +45s finalization.
+    latest_pending = {}
+    for (p_prov, p_sym, p_min), p_cand in list(
+        getattr(coordinator, "pending", {}).items()
+    ):
+        existing = latest_pending.get((p_prov, p_sym))
+        if existing is None or p_min > existing[0]:
+            latest_pending[(p_prov, p_sym)] = (p_min, p_cand)
+
+    tv_entry = _get_provider_registry().get("TRADINGVIEW", {})
+    tv_router = tv_entry.get("router") if isinstance(tv_entry, dict) else None
+    tv_latest_map = getattr(tv_router, "latest", {}) if tv_router is not None else {}
+
+    all_stream_keys = list(
+        dict.fromkeys(
+            list(coordinator.kinematics_history.keys()) + list(latest_pending.keys())
+        )
+    )
+
+    for provider, symbol in all_stream_keys:
+        hist = list(coordinator.kinematics_history.get((provider, symbol), []) or [])
+        pending_pair = latest_pending.get((provider, symbol))
+        feed_status = "LIVE"
+        eff_hist = hist
+
+        if pending_pair is not None:
+            p_min, p_cand = pending_pair
+            last_hist_min = _hist_minute_utc(hist[-1]) if hist else None
+            is_newer = last_hist_min is None or p_min > last_hist_min
+            should_preview = p_cand.kind != "tick" or not hist
+            if is_newer and should_preview:
+                preview_cur = _preview_pending_candidate_point(
+                    provider,
+                    hist,
+                    p_min,
+                    p_cand,
+                    coordinator=coordinator,
+                    symbol=symbol,
+                )
+                eff_hist = hist + [preview_cur]
+                feed_status = "PENDING"
+
+        if not eff_hist:
+            continue
+
+        cur = eff_hist[-1]
+        entry = _build_provider_entry_from_state(
+            provider, symbol, cur, feed_status=feed_status
+        )
+        regime = entry["regime"]
+        latest.setdefault(provider, {})[symbol] = entry
+        records_flat.append(entry)
+
+        sym_group = symbols_map.setdefault(
+            symbol,
+            {
+                "symbol": symbol,
+                "providers": [],
+                "entries": [],
+                "closes": [],
+                "smoothed_closes": [],
+                "rsis": [],
+                "rsi_30ds": [],
+                "price_velocities": [],
+                "price_velocity_pcts": [],
+                "price_accelerations": [],
+                "smoothed_velocities": [],
+                "smoothed_accelerations": [],
+                "rsi_velocities": [],
+                "rsi_accelerations": [],
+                "momentums": [],
+                "regimes": [],
+                "best_history": [],
+                "best_history_total_bars": 0,
+                "best_history_score": (-1, -1, ""),
+                "latest_timestamps": [],
+            },
+        )
+        sym_group["providers"].append(provider)
+        sym_group["entries"].append(entry)
+        if entry["timestamp"]:
+            sym_group["latest_timestamps"].append(str(entry["timestamp"]))
+        window_slice = eff_hist[-hist_cap:]
+        window_rsi_count = sum(1 for h in window_slice if h.get("rsi") is not None)
+        window_last_ts = (
+            str(window_slice[-1].get("timestamp") or "") if window_slice else ""
+        )
+        window_score = (window_rsi_count, len(window_slice), window_last_ts)
+        if window_score > sym_group["best_history_score"]:
+            sym_group["best_history_score"] = window_score
+            sym_group["best_history_total_bars"] = len(eff_hist)
+            sym_group["best_history"] = [
+                {
+                    "timestamp": h.get("timestamp"),
+                    "close": h.get("close"),
+                    "smoothed_close": h.get("smoothed_close"),
+                    "price_velocity": h.get("price_velocity"),
+                    "price_acceleration": h.get("price_acceleration"),
+                    "smoothed_velocity": h.get("smoothed_velocity"),
+                    "smoothed_acceleration": h.get("smoothed_acceleration"),
+                    "rsi": h.get("rsi"),
+                    "rsi_30d": h.get("rsi_30d"),
+                    "crossover_signal": h.get("crossover_signal"),
+                }
+                for h in window_slice
+            ]
+        if entry["close"] is not None:
+            sym_group["closes"].append(entry["close"])
+        if entry["smoothed_close"] is not None:
+            sym_group["smoothed_closes"].append(entry["smoothed_close"])
+        if entry["rsi"] is not None:
+            sym_group["rsis"].append(entry["rsi"])
+        if entry.get("rsi_30d") is not None:
+            sym_group["rsi_30ds"].append(entry["rsi_30d"])
+        if entry["price_velocity"] is not None:
+            sym_group["price_velocities"].append(entry["price_velocity"])
+        if entry["price_velocity_pct"] is not None:
+            sym_group["price_velocity_pcts"].append(entry["price_velocity_pct"])
+        if entry["price_acceleration"] is not None:
+            sym_group["price_accelerations"].append(entry["price_acceleration"])
+        if entry["smoothed_velocity"] is not None:
+            sym_group["smoothed_velocities"].append(entry["smoothed_velocity"])
+        if entry["smoothed_acceleration"] is not None:
+            sym_group["smoothed_accelerations"].append(entry["smoothed_acceleration"])
+        if entry["rsi_velocity"] is not None:
+            sym_group["rsi_velocities"].append(entry["rsi_velocity"])
+        if entry["rsi_acceleration"] is not None:
+            sym_group["rsi_accelerations"].append(entry["rsi_acceleration"])
+        if entry["momentum_3m_pct"] is not None:
+            sym_group["momentums"].append(entry["momentum_3m_pct"])
+        sym_group["regimes"].append(regime)
+
+    consolidated_symbols = []
+    regime_counts = {
+        "accelerating_bullish": 0,
+        "decelerating_bullish": 0,
+        "accelerating_bearish": 0,
+        "decelerating_bearish": 0,
+        "neutral": 0,
+    }
+
+    tv_stats = (
+        tv_router.get_stats()
+        if tv_router is not None and hasattr(tv_router, "get_stats")
+        else {}
+    )
+    tv_reporting_symbols = sorted(list(latest.get("TRADINGVIEW", {}).keys()))
+    tv_reporting_count = len(tv_reporting_symbols)
+    tv_configured_count = len(coordinator.symbols)
+
+    for sym, g in sorted(symbols_map.items()):
+        c_close = _median_or_none(g["closes"])
+        c_smooth = _median_or_none(g["smoothed_closes"])
+        c_rsi = _median_or_none(g["rsis"])
+        c_rsi_30d = _median_or_none(g["rsi_30ds"])
+        c_pv = _median_or_none(g["price_velocities"])
+        c_pv_pct = _median_or_none(g["price_velocity_pcts"])
+        c_pa = _median_or_none(g["price_accelerations"])
+        c_sv = _median_or_none(g["smoothed_velocities"])
+        c_sa = _median_or_none(g["smoothed_accelerations"])
+        c_rv = _median_or_none(g["rsi_velocities"])
+        c_ra = _median_or_none(g["rsi_accelerations"])
+        c_mom = _median_or_none(g["momentums"])
+
+        active_pv = c_sv if c_sv is not None else c_pv
+        active_pa = c_sa if c_sa is not None else c_pa
+        c_forecast = compute_kinematic_forecast(c_close, active_pv, active_pa, c_rsi)
+        c_regime = classify_kinematic_regime(c_rv, c_ra, active_pv, active_pa)
+        if c_regime in regime_counts:
+            regime_counts[c_regime] += 1
+
+        # Include configured providers with no bar yet for this symbol so the
+        # Provider Feed comparison table explicitly displays AWAITING_WEBHOOK /
+        # LATE / OFFLINE / NO_DATA instead of silently hiding the provider.
+        reporting_set = set(g["providers"])
+        all_provider_entries = list(g["entries"])
+        for prov in configured_providers:
+            if prov in reporting_set:
+                continue
+            is_conn = bool(connected_map.get(prov, False))
+            tv_latest = tv_latest_map.get(sym) if prov == "TRADINGVIEW" else None
+            if (
+                prov == "TRADINGVIEW"
+                and isinstance(tv_latest, dict)
+                and tv_latest.get("accepted_for_summary") is False
+            ):
+                placeholder_status = "LATE"
+                placeholder_action = "Webhook Arrived Past Deadline"
+                p_close = tv_latest.get("price")
+                p_rsi = tv_latest.get("rsi_value")
+                p_ts = tv_latest.get("event_time")
+            else:
+                if not is_conn:
+                    placeholder_status = "OFFLINE"
+                    placeholder_action = "Provider Disconnected"
+                elif prov == "TRADINGVIEW":
+                    placeholder_status = "AWAITING_WEBHOOK"
+                    if tv_reporting_count > 0:
+                        placeholder_action = f"Not Sent by TV ({tv_reporting_count}/{tv_configured_count} active)"
+                    elif tv_stats.get("last_skipped_symbols"):
+                        placeholder_action = (
+                            "TV Ticker Unconfigured ("
+                            + ",".join(tv_stats["last_skipped_symbols"][:3])
+                            + ")"
+                        )
+                    elif tv_stats.get("last_error"):
+                        placeholder_action = (
+                            f"TV Webhook Error ({str(tv_stats['last_error'])[:26]})"
+                        )
+                    else:
+                        placeholder_action = "No Webhook For Symbol Yet"
+                else:
+                    placeholder_status = "NO_DATA"
+                    placeholder_action = "No Bar Data"
+                p_close = None
+                p_rsi = None
+                p_ts = None
+
+            all_provider_entries.append(
+                {
+                    "provider": prov,
+                    "symbol": sym,
+                    "close": p_close,
+                    "smoothed_close": None,
+                    "rsi": p_rsi,
+                    "rsi_30d": None,
+                    "price_velocity": None,
+                    "price_velocity_pct": None,
+                    "price_acceleration": None,
+                    "smoothed_velocity": None,
+                    "smoothed_acceleration": None,
+                    "rsi_velocity": None,
+                    "rsi_acceleration": None,
+                    "momentum_3m_pct": None,
+                    "projected_price_next": None,
+                    "projected_delta": None,
+                    "projected_delta_pct": None,
+                    "rsi_zone": "unknown",
+                    "forecast_direction": "neutral",
+                    "trading_action": placeholder_action,
+                    "crossover_signal": "none",
+                    "ema_slope": None,
+                    "regime": "neutral",
+                    "timestamp": p_ts,
+                    "feed_status": placeholder_status,
+                }
+            )
+
+        merged_buys, merged_sells = _gather_symbol_trade_events(coordinator, sym)
+        latest_ts = max(g["latest_timestamps"]) if g["latest_timestamps"] else None
+        consolidated_symbols.append(
+            {
+                "symbol": sym,
+                "providers_count": len(g["providers"]),
+                "configured_providers_count": len(configured_providers),
+                "providers": sorted(g["providers"]),
+                "configured_providers": configured_providers,
+                "latest_bar_timestamp": latest_ts,
+                "close": round(c_close, 2) if c_close is not None else None,
+                "smoothed_close": round(c_smooth, 2) if c_smooth is not None else None,
+                "rsi": round(c_rsi, 2) if c_rsi is not None else None,
+                "rsi_30d": round(c_rsi_30d, 2) if c_rsi_30d is not None else None,
+                "price_velocity": round(c_pv, 2) if c_pv is not None else None,
+                "price_velocity_pct": (
+                    round(c_pv_pct, 4) if c_pv_pct is not None else None
+                ),
+                "price_acceleration": round(c_pa, 2) if c_pa is not None else None,
+                "smoothed_velocity": round(c_sv, 2) if c_sv is not None else None,
+                "smoothed_acceleration": round(c_sa, 2) if c_sa is not None else None,
+                "rsi_velocity": round(c_rv, 2) if c_rv is not None else None,
+                "rsi_acceleration": round(c_ra, 2) if c_ra is not None else None,
+                "momentum_3m_pct": round(c_mom, 2) if c_mom is not None else None,
+                "projected_price_next": c_forecast["projected_price_next"],
+                "projected_delta": c_forecast["projected_delta"],
+                "projected_delta_pct": c_forecast["projected_delta_pct"],
+                "rsi_zone": c_forecast["rsi_zone"],
+                "forecast_direction": c_forecast["forecast_direction"],
+                "trading_action": c_forecast["trading_action"],
+                "crossover_signal": c_forecast["crossover_signal"],
+                "regime": c_regime,
+                "history_window": g["best_history"],
+                "history_total_bars": g["best_history_total_bars"],
+                "buy_events": merged_buys,
+                "sell_events": merged_sells,
+                "provider_entries": sorted(
+                    all_provider_entries,
+                    key=lambda item: str(item.get("provider") or ""),
+                ),
+            }
+        )
+
+    provider_coverage = {}
+    for prov in configured_providers:
+        cov = {
+            "reporting_symbols": sorted(list(latest.get(prov, {}).keys())),
+            "reporting_count": len(latest.get(prov, {})),
+            "configured_count": len(coordinator.symbols),
+            "connected": bool(connected_map.get(prov, False)),
+            "late_count": int(
+                (getattr(coordinator, "late_counts", {}) or {}).get(prov, 0)
+            ),
+        }
+        if prov == "TRADINGVIEW" and tv_stats:
+            cov.update(
+                {
+                    "requests_total": tv_stats.get("requests_total", 0),
+                    "events_queued": tv_stats.get("events_queued", 0),
+                    "rejected_count": tv_stats.get("rejected_count", 0),
+                    "last_webhook_utc": tv_stats.get("last_webhook_utc"),
+                    "last_skipped_symbols": tv_stats.get("last_skipped_symbols", []),
+                    "last_error": tv_stats.get("last_error"),
+                }
+            )
+        provider_coverage[prov] = cov
+    total_late = sum(
+        int(v or 0) for v in (getattr(coordinator, "late_counts", {}) or {}).values()
+    )
+
+    return {
+        "total_unique_symbols": len(consolidated_symbols),
+        "total_provider_streams": len(records_flat),
+        "configured_symbols": list(coordinator.symbols),
+        "configured_providers": configured_providers,
+        "provider_coverage": provider_coverage,
+        "total_late_records": total_late,
+        "smooth_config": {
+            "method": _cfg.KINEMATICS_SMOOTH_METHOD,
+            "period": _cfg.KINEMATICS_SMOOTH_PERIOD,
+            "overbought": _cfg.KINEMATICS_RSI_OVERBOUGHT,
+            "oversold": _cfg.KINEMATICS_RSI_OVERSOLD,
+            "history_max_bars": _cfg.KINEMATICS_HISTORY_MAX_BARS,
+        },
+        "rsi_30d_config": {
+            "enabled": bool(_cfg.RSI_30D_ENABLED),
+            "min_threshold": float(_cfg.RSI_30D_MIN),
+        },
+        "nasdaq_market": (
+            coordinator.nasdaq_tracker.get_status()
+            if getattr(coordinator, "nasdaq_tracker", None) is not None
+            else None
+        ),
+        "history_max_bars": _cfg.KINEMATICS_HISTORY_MAX_BARS,
+        "regime_counts": regime_counts,
+        "display_timezone": {
+            "setting": _cfg.DISPLAY_TIMEZONE_SETTING,
+            "iana": _cfg.DISPLAY_TZ_IANA,
+            "abbr": display_tz_abbr(),
+        },
+        "latest_by_provider": latest,
+        "consolidated_symbols": consolidated_symbols,
+        "instruments": records_flat,
+    }
+
+
+def build_symbol_kinematics_history(coordinator, symbol, history_limit=None):
+    """Return extended chronological bar history (up to KINEMATICS_HISTORY_MAX_BARS) for one symbol."""
+    target_sym = str(symbol or "").strip().upper()
+    cap = max(
+        2,
+        min(
+            _cfg.KINEMATICS_HISTORY_MAX_BARS,
+            int(history_limit or _cfg.KINEMATICS_HISTORY_MAX_BARS),
+        ),
+    )
+    if not target_sym:
+        return {
+            "symbol": "",
+            "provider": None,
+            "total_bars": 0,
+            "returned_bars": 0,
+            "max_history_bars": _cfg.KINEMATICS_HISTORY_MAX_BARS,
+            "history": [],
+            "buy_events": [],
+            "sell_events": [],
+        }
+
+    latest_pending = {}
+    for (p_prov, p_sym, p_min), p_cand in list(
+        getattr(coordinator, "pending", {}).items()
+    ):
+        if str(p_sym or "").strip().upper() != target_sym:
+            continue
+        existing = latest_pending.get(p_prov)
+        if existing is None or p_min > existing[0]:
+            latest_pending[p_prov] = (p_min, p_cand)
+
+    stream_providers = list(
+        dict.fromkeys(
+            [
+                prov
+                for (prov, sym) in coordinator.kinematics_history.keys()
+                if str(sym or "").strip().upper() == target_sym
+            ]
+            + list(latest_pending.keys())
+        )
+    )
+
+    best_score = (-1, -1, -1, "")
+    best_provider = None
+    best_eff_hist = []
+
+    for prov in stream_providers:
+        hist = list(coordinator.kinematics_history.get((prov, target_sym), []) or [])
+        eff_hist = hist
+        pending_pair = latest_pending.get(prov)
+        if pending_pair is not None:
+            p_min, p_cand = pending_pair
+            last_hist_min = _hist_minute_utc(hist[-1]) if hist else None
+            is_newer = last_hist_min is None or p_min > last_hist_min
+            should_preview = p_cand.kind != "tick" or not hist
+            if is_newer and should_preview:
+                preview_cur = _preview_pending_candidate_point(
+                    prov,
+                    hist,
+                    p_min,
+                    p_cand,
+                    coordinator=coordinator,
+                    symbol=target_sym,
+                )
+                eff_hist = hist + [preview_cur]
+
+        if not eff_hist:
+            continue
+
+        tail_20 = eff_hist[-20:]
+        rsi_count_tail = sum(1 for h in tail_20 if h.get("rsi") is not None)
+        last_ts = str(eff_hist[-1].get("timestamp") or "")
+        score = (rsi_count_tail, len(eff_hist), len(tail_20), last_ts)
+        if score > best_score:
+            best_score = score
+            best_provider = prov
+            best_eff_hist = eff_hist
+
+    sliced = best_eff_hist[-cap:] if best_eff_hist else []
+    history_payload = [
+        {
+            "timestamp": h.get("timestamp"),
+            "close": h.get("close"),
+            "smoothed_close": h.get("smoothed_close"),
+            "price_velocity": h.get("price_velocity"),
+            "price_acceleration": h.get("price_acceleration"),
+            "smoothed_velocity": h.get("smoothed_velocity"),
+            "smoothed_acceleration": h.get("smoothed_acceleration"),
+            "rsi": h.get("rsi"),
+            "rsi_30d": h.get("rsi_30d"),
+            "crossover_signal": h.get("crossover_signal"),
+        }
+        for h in sliced
+    ]
+    merged_buys, merged_sells = _gather_symbol_trade_events(coordinator, target_sym)
+    return {
+        "symbol": target_sym,
+        "provider": best_provider,
+        "total_bars": len(best_eff_hist),
+        "returned_bars": len(history_payload),
+        "max_history_bars": _cfg.KINEMATICS_HISTORY_MAX_BARS,
+        "history": history_payload,
+        "buy_events": merged_buys,
+        "sell_events": merged_sells,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Pure-Python Anti-Aliased PNG Renderer & 1-Minute Per-Symbol Chart Capture
+# ---------------------------------------------------------------------------
+
+# PNG renderer (_FONT_5X7, _PngCanvas, render_kinematics_chart_png, etc.)
+# lives in lib/multistream/chart_renderer.py (imported at top of module).
+
+
+def _safe_symbol_folder(symbol):
+    clean = "".join(
+        c if c.isalnum() or c in "-_." else "_"
+        for c in str(symbol or "UNKNOWN").upper()
+    )
+    return clean or "UNKNOWN"
+
+
+def _write_png_file_atomic(target_path, png_bytes):
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_name(f".tmp_{target_path.name}_{uuid4().hex[:6]}")
+    try:
+        tmp_path.write_bytes(png_bytes)
+        os.replace(tmp_path, target_path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+class ChartCaptureManager:
+    """Dedicated start/stop-configurable thread saving per-symbol 3-panel PNG chart snapshots."""
+
+    def __init__(self, coordinator, output_dir=None, enabled=None):
+        self.provider = "CHART_CAPTURE"
+        self.coordinator = coordinator
+        base_dir = _get_app_base_dir()
+        raw_dir = output_dir or _cfg.CHART_CAPTURE_DIR or str(_cfg.LOG_ROOT / "charts")
+        cfg_path = Path(raw_dir)
+        self.output_dir = cfg_path if cfg_path.is_absolute() else (base_dir / cfg_path)
+        self.enabled = bool(_cfg.CHART_CAPTURE_ENABLED if enabled is None else enabled)
+        self.only_updated = bool(_cfg.CHART_CAPTURE_ONLY_UPDATED)
+        self.write_latest = bool(_cfg.CHART_CAPTURE_WRITE_LATEST)
+        self.width = int(_cfg.CHART_CAPTURE_WIDTH)
+        self.height = int(_cfg.CHART_CAPTURE_HEIGHT)
+        self.history_bars = int(_cfg.CHART_CAPTURE_HISTORY_BARS)
+        self.stale_after_seconds = int(_cfg.CHART_CAPTURE_STALE_AFTER_SECONDS)
+        self.last_status = "idle" if self.enabled else "disabled"
+        self.captures_total = 0
+        self.last_capture_utc = None
+        self.last_capture_symbol_count = 0
+        self.last_captured_files = {}
+        self._last_seen_signature = {}
+
+        self._state_lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._task_queue = queue.Queue(maxsize=32)
+        self._worker_thread = None
+        self._event_loop = None
+        self._async_wake = None
+        self._trigger_immediate_capture = False
+
+    def _wake_async_loop(self):
+        if self._async_wake is None or self._event_loop is None:
+            return
+        try:
+            if not self._event_loop.is_closed():
+                self._event_loop.call_soon_threadsafe(self._async_wake.set)
+        except Exception:
+            pass
+
+    def _capture_symbol_sync(self, sym_data, smooth_cfg, minute_dt):
+        sym = str(sym_data.get("symbol") or "").upper()
+        folder = self.output_dir / _safe_symbol_folder(sym)
+        stamp_dt = as_utc(minute_dt) if minute_dt is not None else datetime.now(UTC)
+        dt_disp = as_display_tz(stamp_dt)
+        tz_tag = (
+            "".join(c for c in str(display_tz_abbr(dt_disp) or "TZ") if c.isalnum())
+            or "TZ"
+        )
+        fname = (
+            f"{_safe_symbol_folder(sym)}_{dt_disp.strftime('%Y%m%d_%H%M')}_{tz_tag}.png"
+        )
+        png_bytes = render_kinematics_chart_png(
+            sym_data,
+            smooth_config=smooth_cfg,
+            finalized_minute=stamp_dt,
+            width=self.width,
+            height=self.height,
+        )
+        out_path = folder / fname
+        _write_png_file_atomic(out_path, png_bytes)
+        if self.write_latest:
+            _write_png_file_atomic(folder / "latest.png", png_bytes)
+        return str(out_path)
+
+    def _process_snapshot_sync(self, minute_dt, snapshot):
+        if not self.enabled:
+            return 0
+        now_utc = datetime.now(UTC)
+        has_live_fn = getattr(self.coordinator, "has_recent_live_data", None)
+        if callable(has_live_fn) and not has_live_fn(
+            None, now=now_utc, max_age_seconds=self.stale_after_seconds
+        ):
+            with self._state_lock:
+                if self.last_status != "stopped":
+                    self.last_status = "paused_no_live_data"
+            return 0
+        smooth_cfg = snapshot.get("smooth_config") or {}
+        candidates = snapshot.get("consolidated_symbols") or []
+        saved_count = 0
+        for sym_data in candidates:
+            if self._stop_event.is_set() or not self.enabled:
+                break
+            sym = sym_data.get("symbol")
+            if not sym:
+                continue
+            if callable(has_live_fn) and not has_live_fn(
+                sym, now=now_utc, max_age_seconds=self.stale_after_seconds
+            ):
+                continue
+            pts = sym_data.get("history_window") or []
+            if not pts:
+                continue
+            sig = (
+                sym_data.get("latest_bar_timestamp"),
+                len(pts),
+                len(sym_data.get("buy_events") or []),
+                len(sym_data.get("sell_events") or []),
+            )
+            if self.only_updated and self._last_seen_signature.get(sym) == sig:
+                continue
+            saved_path = self._capture_symbol_sync(sym_data, smooth_cfg, minute_dt)
+            with self._state_lock:
+                self._last_seen_signature[sym] = sig
+                self.last_captured_files[sym] = saved_path
+                self.captures_total += 1
+            saved_count += 1
+
+        if saved_count > 0:
+            with self._state_lock:
+                self.last_capture_symbol_count = saved_count
+                self.last_capture_utc = datetime.now(UTC).isoformat()
+                self.last_status = "captured"
+            logging.info(
+                "CHART_CAPTURE_SAVED minute=%s symbols_saved=%d total=%d dir=%s",
+                format_display_iso(minute_dt) if minute_dt is not None else "n/a",
+                saved_count,
+                self.captures_total,
+                self.output_dir,
+            )
+        elif self.enabled:
+            with self._state_lock:
+                if self.last_status != "stopped":
+                    self.last_status = "idle_no_updates"
+        return saved_count
+
+    def _thread_worker(self):
+        logging.info(
+            "CHART_CAPTURE_THREAD_STARTED thread=%s", threading.current_thread().name
+        )
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    item = self._task_queue.get(timeout=0.5)
+                except queue.Empty:
+                    continue
+                try:
+                    if item is None:
+                        break
+                    minute_dt, snapshot = item
+                    self._process_snapshot_sync(minute_dt, snapshot)
+                except Exception as exc:
+                    with self._state_lock:
+                        self.last_status = f"error: {type(exc).__name__}"
+                    logging.warning(
+                        "CHART_CAPTURE_WORKER_ERROR error_type=%s detail=%s",
+                        type(exc).__name__,
+                        exc,
+                    )
+                finally:
+                    self._task_queue.task_done()
+        finally:
+            logging.info(
+                "CHART_CAPTURE_THREAD_STOPPED thread=%s",
+                threading.current_thread().name,
+            )
+
+    def _drain_task_queue_unlocked(self):
+        while True:
+            try:
+                self._task_queue.get_nowait()
+                self._task_queue.task_done()
+            except queue.Empty:
+                break
+
+    def start_capture(self, persist_ini=True, ini_path=None):
+        """Start the dedicated chart-capture worker thread and optionally persist to .ini."""
+        if persist_ini:
+            update_chart_capture_ini(True, ini_path=ini_path)
+        with self._state_lock:
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+            self.enabled = True
+            self._stop_event.clear()
+            if self._worker_thread is None or not self._worker_thread.is_alive():
+                self._drain_task_queue_unlocked()
+                self._worker_thread = threading.Thread(
+                    target=self._thread_worker,
+                    name="CHART_CAPTURE-worker",
+                    daemon=True,
+                )
+                self._worker_thread.start()
+            self.last_status = "running"
+            self._trigger_immediate_capture = True
+        self._wake_async_loop()
+        logging.info(
+            "CHART_CAPTURE_STARTED persist_ini=%s dir=%s", persist_ini, self.output_dir
+        )
+        return self.get_status()
+
+    def stop_capture(self, persist_ini=True, ini_path=None, join_timeout=5.0):
+        """Stop and join the dedicated chart-capture worker thread and optionally persist to .ini."""
+        with self._state_lock:
+            self.enabled = False
+            self._trigger_immediate_capture = False
+            self._stop_event.set()
+            worker = self._worker_thread
+            if worker is not None and worker.is_alive():
+                self._drain_task_queue_unlocked()
+                try:
+                    self._task_queue.put_nowait(None)
+                except queue.Full:
+                    pass
+
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=join_timeout)
+
+        with self._state_lock:
+            if worker is None or not worker.is_alive():
+                self._worker_thread = None
+            self.last_status = "stopped"
+
+        if persist_ini:
+            update_chart_capture_ini(False, ini_path=ini_path)
+        self._wake_async_loop()
+        logging.info("CHART_CAPTURE_STOPPED persist_ini=%s", persist_ini)
+        return self.get_status()
+
+    def get_status(self):
+        with self._state_lock:
+            alive = bool(
+                self._worker_thread is not None and self._worker_thread.is_alive()
+            )
+            tname = self._worker_thread.name if alive else None
+            return {
+                "status": self.last_status,
+                "enabled": bool(self.enabled),
+                "thread_alive": alive,
+                "thread_name": tname,
+                "ini_enabled": _read_chart_capture_ini_enabled(),
+                "output_dir": str(self.output_dir),
+                "stale_after_seconds": self.stale_after_seconds,
+                "display_timezone": display_tz_abbr(),
+                "captures_total": self.captures_total,
+                "last_capture_utc": self.last_capture_utc,
+                "last_capture_symbol_count": self.last_capture_symbol_count,
+            }
+
+    def enqueue_snapshot(self, minute_dt, snapshot):
+        if not self.enabled:
+            return False
+        with self._state_lock:
+            if self._worker_thread is None or not self._worker_thread.is_alive():
+                return False
+        try:
+            self._task_queue.put_nowait((minute_dt, snapshot))
+            return True
+        except queue.Full:
+            # Drop stale unrendered frame and keep the latest snapshot
+            try:
+                self._task_queue.get_nowait()
+                self._task_queue.task_done()
+            except queue.Empty:
+                pass
+            try:
+                self._task_queue.put_nowait((minute_dt, snapshot))
+                return True
+            except queue.Full:
+                return False
+
+    async def capture_minute(self, minute_dt):
+        if not self.enabled:
+            self.last_status = "disabled"
+            return 0
+        snapshot = build_kinematics_snapshot_data(
+            self.coordinator, history_limit=self.history_bars
+        )
+        with self._state_lock:
+            worker_alive = bool(
+                self._worker_thread is not None and self._worker_thread.is_alive()
+            )
+        if worker_alive:
+            return 1 if self.enqueue_snapshot(minute_dt, snapshot) else 0
+        return await asyncio.to_thread(self._process_snapshot_sync, minute_dt, snapshot)
+
+    async def run(self):
+        self._event_loop = asyncio.get_running_loop()
+        self._async_wake = asyncio.Event()
+
+        if self.enabled:
+            self.start_capture(persist_ini=False)
+            logging.info(
+                "CHART_CAPTURE_READY dir=%s bars=%d size=%dx%d only_updated=%s",
+                self.output_dir,
+                self.history_bars,
+                self.width,
+                self.height,
+                self.only_updated,
+            )
+        else:
+            with self._state_lock:
+                self.last_status = "disabled"
+            logging.info("CHART_CAPTURE_DISABLED enabled=False")
+
+        wake_event = self.coordinator.subscribe_minute_finalized()
+        last_processed_minute = self.coordinator.last_finalized
+        try:
+            while True:
+                try:
+                    if not self.enabled:
+                        self._async_wake.clear()
+                        if not self.enabled:
+                            await self._async_wake.wait()
+                            continue
+
+                    now = datetime.now(UTC)
+                    next_wake = (
+                        now.replace(second=0, microsecond=0)
+                        + MINUTE
+                        + self.coordinator.delay
+                        + timedelta(seconds=2)
+                    )
+                    wait_sec = max(1.0, (next_wake - now).total_seconds())
+                    if self._trigger_immediate_capture:
+                        wait_sec = 0.05
+
+                    wait_finalized = asyncio.create_task(wake_event.wait())
+                    wait_ctrl = asyncio.create_task(self._async_wake.wait())
+                    try:
+                        done, pending = await asyncio.wait(
+                            {wait_finalized, wait_ctrl},
+                            timeout=wait_sec,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        for t in pending:
+                            t.cancel()
+                        if done:
+                            await asyncio.gather(*done, return_exceptions=True)
+                    except Exception:
+                        for t in (wait_finalized, wait_ctrl):
+                            if not t.done():
+                                t.cancel()
+                        raise
+
+                    if wake_event.is_set():
+                        wake_event.clear()
+                    if self._async_wake.is_set():
+                        self._async_wake.clear()
+
+                    if not self.enabled:
+                        continue
+
+                    cur_finalized = self.coordinator.last_finalized
+                    force_now = bool(self._trigger_immediate_capture)
+                    if force_now:
+                        self._trigger_immediate_capture = False
+
+                    if cur_finalized is not None and (
+                        cur_finalized != last_processed_minute or force_now
+                    ):
+                        await self.capture_minute(cur_finalized)
+                        last_processed_minute = cur_finalized
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.last_status = f"error: {type(exc).__name__}"
+                    logging.warning(
+                        "CHART_CAPTURE_ERROR error_type=%s detail=%s",
+                        type(exc).__name__,
+                        exc,
+                    )
+                    await asyncio.sleep(2.0)
+        finally:
+            self.stop_capture(persist_ini=False, join_timeout=2.0)

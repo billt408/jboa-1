@@ -129,6 +129,19 @@ assert hasattr(lib.multistream.execution, 'PositionMonitor'), 'PositionMonitor m
 assert hasattr(lib.multistream.execution, 'OptionBuyer'), 'OptionBuyer missing'
 assert hasattr(lib.multistream.execution, 'OptionSeller'), 'OptionSeller missing'
 assert hasattr(lib.multistream.execution, 'RsiOptionChainCollector'), 'RsiOptionChainCollector missing'
+import lib.multistream.analytics
+import lib.multistream.analytics.option_logs
+import lib.multistream.analytics.kinematics_snapshot
+import lib.multistream.analytics.strike_analysis
+import lib.multistream.analytics.day_analysis
+assert hasattr(lib.multistream.analytics, 'ChartCaptureManager'), 'ChartCaptureManager missing'
+assert callable(lib.multistream.analytics.analyze_option_chain_strikes), 'analyze_option_chain_strikes missing'
+assert callable(lib.multistream.analytics.analyze_findbest_contract), 'analyze_findbest_contract missing'
+assert callable(lib.multistream.analytics.analyze_day_trades), 'analyze_day_trades missing'
+import lib.multistream.web
+import lib.multistream.web.admin_server
+assert hasattr(lib.multistream.web, 'AdminCliProvider'), 'AdminCliProvider missing'
+assert callable(lib.multistream.web.handle_cli_command), 'handle_cli_command missing'
 from lib.multistream.templates import load_template
 assert len(load_template('login.html')) > 0, 'login.html template is empty'
 assert len(load_template('dashboard.html')) > 0, 'dashboard.html template is empty'

@@ -17,6 +17,17 @@
 
 ---
 
+## `v0.1.48` — 2026-11-28
+- **Refactor Step 9 — Analytics & Web Server (`multiStreamRSI.py`, `lib/multistream/analytics/`, `lib/multistream/web/`):** Completed the 9-step modular refactoring of `multiStreamRSI.py`, shrinking the top-level entrypoint from 8,202 lines (originally 38,797 lines at `v0.1.39`) down to **462 lines** — strictly under the 500-line target:
+  - `analytics/option_logs.py`: Option buyer/seller decision & trade log parsers (`read_option_analysis_logs`, `read_option_trade_log_details`, `_parse_option_log_line`, `_normalize_option_log_record_tz`).
+  - `analytics/kinematics_snapshot.py`: Live kinematics snapshot/history builders (`build_kinematics_snapshot_data`, `build_symbol_kinematics_history`), trade-event overlay readers, and `ChartCaptureManager`.
+  - `analytics/strike_analysis.py`: Option chain strike analyzer (`analyze_option_chain_strikes`) and FindBest contract evaluator (`analyze_findbest_contract`, `_compute_findbest_view_metrics`, `_fetch_strike_option_bars_cached`).
+  - `analytics/day_analysis.py`: Whole-day trade diagnostics & optimal parameter synthesizer (`analyze_day_trades`, `_synthesize_optimal_day_parms`, `_simulate_trade_with_parms`).
+  - `web/admin_server.py`: `AdminCliProvider` (port-5001/6001 Flask operational dashboard, adaptive HTTPS/TLS, session auth, `/api/*` & `/cli/*` endpoints), instance-owner theming, docs catalog resolver, `handle_cli_command()`, `_call_running_chart_capture_cli()`, and `start_tty_cli_thread()`, wired via `set_analytics_runtime()` and `set_web_runtime()`.
+- **Build & Docs Sync (`sh/build_and_package.sh`, `README.md`, `docs/DEPLOYMENT_AND_OPERATIONS.md`, `release_files.txt`):** Added `lib.multistream.analytics` and `lib.multistream.web` import/callable verification checks to `sh/build_and_package.sh` and finalized inventory/directory documentation with zero trading-logic or `lib/parms.ini` changes.
+
+---
+
 ## `v0.1.47` — 2026-11-28
 - **Refactor Step 8 — Execution Layer (`multiStreamRSI.py`, `lib/multistream/execution/`):** Extracted order evaluation, ex-ante contract selection, position monitoring, and trade execution classes into a new `lib/multistream/execution/` subpackage (reducing `multiStreamRSI.py` from 14,585 to 8,202 lines):
   - `execution/position_monitor.py`: `PositionMonitor` (plus `AlpacaPositionMonitor` alias), dynamic exit/stop-loss evaluators (`_evaluate_dynamic_contract_rules`, `_replay_dynamic_exit_rules_timeline`), kinematics entry selectors (`_select_best_kinematics_entry`, `_format_rsi_unavailable_reason`), account snapshot & budget sizing (`extract_account_snapshot`, `_calculate_budget_scaled_qty`, `_compute_max_single_contract_budget`), and ex-ante option contract selection (`_assign_chain_otm_ranks`, `_select_ex_ante_option_contract`).

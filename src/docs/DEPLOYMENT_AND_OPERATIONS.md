@@ -42,8 +42,8 @@
 
 | Path | Type | Role |
 | :--- | :--- | :--- |
-| `/multiStreamRSI.py` | Python (~8,200 lines) | Chart capture manager, strike/day analytics, Flask operational dashboard (`:5001`), and async engine entrypoint. |
-| `/lib/multistream/` | Python & HTML package | Modularized engine package under `lib/`: `templates/` (`login.html`, `dashboard.html`, `__init__.py`), pure leaf utilities (`time_utils.py`, `occ_utils.py`, `indicators.py`), standalone PNG chart renderer (`chart_renderer.py`), centralized configuration/INI/snapshots (`config.py`), broker clients (`brokers/`), state trackers (`trackers/`), streaming engine (`engine/`), and execution layer (`execution/`). |
+| `/multiStreamRSI.py` | Python (~460 lines) | Lean async engine entrypoint wiring `lib.multistream.*` subpackages, runtime hooks, startup warmup, task orchestration, and CLI handoff. |
+| `/lib/multistream/` | Python & HTML package | Modularized engine package under `lib/`: `templates/` (`login.html`, `dashboard.html`, `__init__.py`), pure leaf utilities (`time_utils.py`, `occ_utils.py`, `indicators.py`), standalone PNG chart renderer (`chart_renderer.py`), centralized configuration/INI/snapshots (`config.py`), broker clients (`brokers/`), state trackers (`trackers/`), streaming engine (`engine/`), execution layer (`execution/`), post-trade analytics (`analytics/`), and operational web server (`web/`). |
 | `/findthewinners.py` | Python (4,171 lines) | Offline/post-session option strike profitability & multi-horizon back-evaluator reading `logs/optionchains/*.json`. |
 | `/public/assets/aistudio/getOptionsContracts_87f349cc.py` | Python (216 lines) | Reference copy of Alpaca option-chain pruning helper (3rd Friday expiration, 80-strike window, 2nd OTM selection). |
 | `/src/App.tsx` | TypeScript/React | Root UI of the Pine Script Alert Studio companion app (Vite `:3000`). |
@@ -94,6 +94,15 @@ When deployed on RHEL (conventionally rooted at `/home/billt/jboa-1/src/`), `mul
 │       │   ├── position_monitor.py              # PositionMonitor, dynamic exit rules & ex-ante selection
 │       │   ├── buyer.py                         # OptionBuyer & RsiOptionChainCollector
 │       │   └── seller.py                        # OptionSeller (4-tier exit waterfall)
+│       ├── analytics/                           # Post-trade diagnostics, option log analysis & chart capture
+│       │   ├── __init__.py
+│       │   ├── option_logs.py                   # Option buyer/seller decision & trade log parsers
+│       │   ├── kinematics_snapshot.py           # Live kinematics snapshots & ChartCaptureManager
+│       │   ├── strike_analysis.py               # Strike analyzer & FindBest contract evaluator
+│       │   └── day_analysis.py                  # Whole-day diagnostics & optimal parms synthesizer
+│       ├── web/                                 # Operational dashboard & CLI control
+│       │   ├── __init__.py
+│       │   └── admin_server.py                  # AdminCliProvider (:5001), adaptive TLS & CLI helpers
 │       └── templates/
 │           ├── __init__.py                      # Externalized HTML template loader
 │           ├── login.html                       # Port-5001/6001 dashboard login gate template

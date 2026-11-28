@@ -153,7 +153,7 @@ The following table inventories all code files verified in this workspace alongs
 
 | Path | Lines | Role | Workspace Status |
 | :--- | :---: | :--- | :--- |
-| `multiStreamRSI.py` | ~8,200 | Chart capture coordinator, strike/day analytics, live Flask operational dashboard (`:5001`), and async engine entrypoint. | Present |
+| `multiStreamRSI.py` | ~460 | Lean async engine entrypoint wiring `lib.multistream.*` runtime hooks, startup warmup, task orchestration, and CLI handoff. | Present |
 | `lib/multistream/templates/` | ~9,200 | Externalized dashboard HTML templates (`login.html`, `dashboard.html`) and template loader (`__init__.py`) used by `AdminCliProvider`. | Present |
 | `lib/multistream/{time_utils,occ_utils,indicators}.py` | ~880 | Pure leaf utilities: NYSE calendar/timezone & ET session windows (`time_utils.py`), OCC contract & expiration parsers (`occ_utils.py`), and WMA/EMA/HMA/kinematic forecast & `SessionRSI` (`indicators.py`). | Present |
 | `lib/multistream/chart_renderer.py` | ~1,620 | Standalone pure-Python anti-aliased PNG renderer (`_PngCanvas`, `_FONT_5X7`, `render_kinematics_chart_png`) for 1-minute per-symbol kinematics chart snapshots. | Present |
@@ -162,6 +162,8 @@ The following table inventories all code files verified in this workspace alongs
 | `lib/multistream/trackers/` | ~4,430 | State trackers: `OptionContractHistoryTracker` (`history_tracker.py`), plus `DailyRsi30Tracker` & `NasdaqMarketTracker` (`market_trackers.py`). | Present |
 | `lib/multistream/engine/` | ~3,750 | Async streaming engine: `MinuteCoordinator` (`coordinator.py`) plus `ProviderRouter`, `TradingviewProvider` (`:5000`), HTTP helpers & webhook validators (`providers.py`). | Present |
 | `lib/multistream/execution/` | ~6,750 | Execution layer: `PositionMonitor`, dynamic exit rules & ex-ante contract selection (`position_monitor.py`), `OptionBuyer` & `RsiOptionChainCollector` (`buyer.py`), and `OptionSeller` (`seller.py`). | Present |
+| `lib/multistream/analytics/` | ~5,670 | Post-trade diagnostics & chart capture: option log parsers (`option_logs.py`), live kinematics snapshots & `ChartCaptureManager` (`kinematics_snapshot.py`), strike/FindBest analyzer (`strike_analysis.py`), and whole-day parameter optimizer (`day_analysis.py`). | Present |
+| `lib/multistream/web/` | ~2,230 | Operational web dashboard & CLI control: `AdminCliProvider` (`:5001`), adaptive HTTPS/TLS, session auth, docs catalog, `handle_cli_command()`, and `start_tty_cli_thread()` (`admin_server.py`). | Present |
 | `findthewinners.py` | 4,171 | Standalone post-session CLI analyzer comparing `-2 ITM` to `+4 OTM` option strikes across hold horizons (`5m`–`180m` & EOD) and ex-ante selection rules. | Present |
 | `public/assets/aistudio/getOptionsContracts_87f349cc.py` | 216 | Reference copy of Alpaca option-chain snapshot fetcher (`get_pruned_option_chain`, `get_one_contract` 2nd-OTM selector). | Present (Reference) |
 | `src/App.tsx` + `src/components/*.tsx` (10 files) | ~3,740 | React 19 / TypeScript / Tailwind CSS companion **Pine Script Alert Studio** (MultiStream kinematics docs/viewer, 27-symbol merged generator, v6 Watchlist generator, rate-limit simulator, setup guide, batch fix, Python receiver reference, payload tester). | Present |
