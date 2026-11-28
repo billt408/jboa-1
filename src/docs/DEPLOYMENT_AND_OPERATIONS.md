@@ -42,14 +42,14 @@
 
 | Path | Type | Role |
 | :--- | :--- | :--- |
-| `/multiStreamRSI.py` | Python (~28,960 lines) | Primary async multi-provider RSI/kinematics engine, option buyer/seller, position monitor, chart capture manager, TradingView webhook server (`:5000`), and Flask operational dashboard (`:5001`). |
-| `/lib/multistream/` | Python & HTML package | Modularized engine package under `lib/`: `templates/` (`login.html`, `dashboard.html`, `__init__.py`) and pure leaf utilities (`time_utils.py`, `occ_utils.py`, `indicators.py`). |
+| `/multiStreamRSI.py` | Python (~24,530 lines) | Primary async multi-provider RSI/kinematics engine, option buyer/seller, position monitor, chart capture manager, TradingView webhook server (`:5000`), and Flask operational dashboard (`:5001`). |
+| `/lib/multistream/` | Python & HTML package | Modularized engine package under `lib/`: `templates/` (`login.html`, `dashboard.html`, `__init__.py`), pure leaf utilities (`time_utils.py`, `occ_utils.py`, `indicators.py`), standalone PNG chart renderer (`chart_renderer.py`), and centralized configuration/INI/snapshots (`config.py`). |
 | `/findthewinners.py` | Python (4,171 lines) | Offline/post-session option strike profitability & multi-horizon back-evaluator reading `logs/optionchains/*.json`. |
 | `/public/assets/aistudio/getOptionsContracts_87f349cc.py` | Python (216 lines) | Reference copy of Alpaca option-chain pruning helper (3rd Friday expiration, 80-strike window, 2nd OTM selection). |
 | `/src/App.tsx` | TypeScript/React | Root UI of the Pine Script Alert Studio companion app (Vite `:3000`). |
 | `/src/components/*.tsx` | TypeScript/React (10 files) | `MultiStreamRSIViewer`, `Merged21ScriptViewer`, `WatchlistScriptGenerator`, `BatchedScriptGenerator`, `RateLimitSimulator`, `ComparisonTable`, `SetupGuide`, `PythonReceiver`, `PayloadInspector`, `CodeViewer`. |
 | `/src/data/pineScripts.ts` | TypeScript | Pine Script v5 template generators for merged 21-symbol, batched, and watchlist TradingView indicators. |
-| `/vite.config.ts` | TypeScript | Vite config with `serveReleaseFilesPlugin()` serving `release_files.txt`, `multiStreamRSI.py`, `findthewinners.py`, `lib/**/*.py`, `lib/**/*.html`, `lib/parms.ini`, `docs/*.md`, `sh/download_release.sh`, `sh/run_dual_instances.sh`, `sh/build_and_package.sh`, and `sh/getLatest.sh` in dev and `dist/` (strictly blocking `.env`, `logs/`, `certs/`, and path traversal). |
+| `/vite.config.ts` | TypeScript | Vite config with `serveReleaseFilesPlugin()` serving `release_files.txt`, `multiStreamRSI.py`, `findthewinners.py`, `lib/**/*.py`, `lib/**/*.html`, `lib/parms.ini`, `docs/*.md`, `sh/download_release.sh`, `sh/run_dual_instances.sh`, `sh/build_and_package.sh`, `sh/update_and_deploy.sh`, and `sh/getLatest.sh` in dev and `dist/` (strictly blocking `.env`, `logs/`, `certs/`, and path traversal). |
 | `/release_files.txt` | Text manifest | Persistent per-version list of changed files (newest `[vX.Y.Z]` section first), updated on every `APP_VERSION` bump and read by `sh/download_release.sh`. |
 | `/sh/download_release.sh` | Linux Bash | Auto-pulls `<host>_cookies.txt` (`ais-dev-p5br74pl7ojegyom2tfaeo-385810160664.us-east1.run.app_cookies.txt`) from Windows (`billt@192.168.0.224:C:/Users/billt/Downloads`) into `/home/billt/jboa-1/src/lib/` (`0600`, with local fallback and `--no-win-cookie` override), fetches `/release_files.txt` directly from AI Studio via `curl`, downloads files from the latest release (or consolidated `vX.Y.Z..latest`) into `/home/billt/Downloads` (preserving nested `lib/...` paths to avoid `__init__.py` collisions), stops both instances via `run_dual_instances.sh --stop-all`, backs up existing targets to `<filename>.<timestamp>`, deploys root `.py` to `<root>/`, `lib/**/*.py` & `lib/**/*.html` to `<root>/lib/<subpath>` (with recursive `jboa:jboa` ownership on Instance 2), `.md` to `<root>/docs/`, `sh/*.sh` to `<root_1>/sh/` (`0755`), and backs up & merges `lib/parms.ini` for both `/home/billt/jboa-1/src` and `/home/jboa` (supports `--url`, `--dest`, `--cookie`, `--no-win-cookie`, `--download-only`). |
 | `/package.json` | JSON | Node/Vite/React scripts (`dev`, `build`, `preview`, `lint`). |
@@ -75,6 +75,8 @@ When deployed on RHEL (conventionally rooted at `/home/billt/jboa-1/src/`), `mul
 │       ├── time_utils.py                        # NYSE calendar, display TZ & ET window helpers
 │       ├── occ_utils.py                         # OCC symbol, dxLink & expiration helpers
 │       ├── indicators.py                        # WMA/EMA/HMA, kinematic forecast & SessionRSI
+│       ├── chart_renderer.py                    # Standalone pure-Python PNG kinematics chart renderer
+│       ├── config.py                            # Centralized INI parsing, feature settings & parms snapshots
 │       └── templates/
 │           ├── __init__.py                      # Externalized HTML template loader
 │           ├── login.html                       # Port-5001/6001 dashboard login gate template

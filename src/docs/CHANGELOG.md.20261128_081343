@@ -17,6 +17,21 @@
 
 ---
 
+## `v0.1.41` — 2026-11-28
+- **Refactor Step 2 — Pure Leaf Utilities (`multiStreamRSI.py`, `lib/multistream/time_utils.py`, `lib/multistream/occ_utils.py`, `lib/multistream/indicators.py`):** Extracted zero-dependency leaf helpers out of `multiStreamRSI.py` into three standalone modules under `lib/multistream/`:
+  - `time_utils.py`: `MARKET_TZ`, `UTC`, NYSE `MARKET_CALENDAR`, `session_bounds()`, `regular_session()`, `extended_bounds()`, `extended_session()`, `session_allowed()`, `next_session_minute()`, display timezone resolution/formatters (`TzFormatter`, `as_display_tz()`, `set_display_timezone()`), `_opt_parse_utc()`, and ET entry-window helpers (`_parse_et_clock_minutes()`, `_is_within_entry_window_et()`).
+  - `occ_utils.py`: `OPTION_CONTRACT_SYMBOL_RE`, `_OCC_CONTRACT_RE`, `positive_price()`, `_opt_safe_float()`, `_parse_occ_contract()`, `_is_option_contract_symbol()`, `_is_valid_occ_symbol()`, `_to_tastytrade_occ()`, `_from_tastytrade_occ()`, `_to_dxlink_option_symbol()`, and `_three_fridays_away()`.
+  - `indicators.py`: `Bar`, `MinuteCandidate`, `compute_wma()`, `compute_ema()`, `compute_hma()`, `compute_smoothed_series()`, `classify_rsi_zone()`, `rsi_signal()`, `compute_kinematic_forecast()`, `classify_kinematic_regime()`, and `SessionRSI` (with `set_default_logger_factory()` and `configure_indicator_defaults()` synced by `_apply_ini_feature_settings()`).
+- **Build & Docs Sync (`sh/build_and_package.sh`, `README.md`, `docs/DEPLOYMENT_AND_OPERATIONS.md`, `release_files.txt`):** Added Step 2 module verification imports to `sh/build_and_package.sh` and updated inventory/runtime directory trees with zero trading-logic or `lib/parms.ini` changes.
+
+---
+
+## `v0.1.40` — 2026-11-28
+- **Refactor Step 1 — Externalized Dashboard HTML Templates (`multiStreamRSI.py`, `lib/multistream/templates/`):** Moved the inline `LOGIN_HTML_TEMPLATE` (163 lines) and `DASHBOARD_HTML_TEMPLATE` (8,936 lines) strings out of `multiStreamRSI.py` into standalone files `lib/multistream/templates/login.html` and `lib/multistream/templates/dashboard.html`, loaded via `lib.multistream.templates.load_template()` with Nuitka/CWD path fallback and zero logic or UI changes (reducing `multiStreamRSI.py` from 38,797 to 29,700 lines).
+- **Release Pipeline & Dual-Instance Sync (`vite.config.ts`, `sh/download_release.sh`, `sh/run_dual_instances.sh`):** Updated `vite.config.ts` to recursively serve `lib/**/*.py`, `lib/**/*.html`, and `sh/run_dual_instances.sh`; upgraded `sh/download_release.sh` to deploy nested `lib/**/*.py`, `lib/**/*.html`, and `sh/*.sh` with recursive `jboa:jboa` directory ownership and collision-free nested Downloads paths; updated `sh/run_dual_instances.sh` (`setup_instance2`) to recursively sync `lib/` Python modules and HTML templates into `/home/jboa/lib/`.
+
+---
+
 ## `v0.1.39` — 2026-11-27
 - **NASDAQ Daily `%` & Buy Gate vs. Previous Trading Day's Close (`multiStreamRSI.py`):** Updated `NasdaqMarketTracker` (`diff`, `diff_pct`, `is_positive`, and `evaluate_buy_gate()`) to compare live `nasdaq_symbol` (default `QQQ`) price against the **previous trading day's official close** (`prev_close`, matching brokers, Yahoo Finance, and TradingView) instead of today's 09:30 ET open. Added NYSE-calendar-aware `_get_prev_trading_day()` and multi-source `_fetch_prev_close_sync()` (consolidated `yfinance` daily close first on Alpaca IEX free tier to avoid thin IEX open/close skew; Alpaca `previous_daily_bar` / daily bars first on SIP, with Tastytrade fallback) and automatic retry if `prev_close` is temporarily unavailable.
 - **Dashboard & Log Labels:** Updated header badge tooltips, `.nasdaq-panel-chip` titles, telemetry readout (`Prev Close $XXX.XX · Now $YYY.YY`), and `OPTION_BUY_SKIPPED` / `NASDAQ_PREV_CLOSE` logs to reflect `prev_close` and `prev_close_date`.

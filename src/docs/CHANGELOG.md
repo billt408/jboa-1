@@ -17,6 +17,18 @@
 
 ---
 
+## `v0.1.43` — 2026-11-28
+- **Refactor Step 4 — Centralized Configuration (`multiStreamRSI.py`, `lib/multistream/config.py`):** Consolidated all ~140 environment/INI runtime defaults, path/binary resolution (`_is_compiled_binary`, `_get_app_base_dir`, `_resolve_log_root`, `resolve_parms_ini_path`), INI sanitization & tolerant parsers (`_sanitize_parms_for_json_ini`, `_parse_ini_text_tolerant`, `_ini_*`, `load_tradier_token`, `parse_provider_enabled`, provider priority helpers), `update_chart_capture_ini()`, dashboard INI readers, redacted parameter snapshots (`_build_redacted_ini_snapshot_payload`, `_persist_full_parms_snapshot`, `_load_parms_snapshot_by_id`, `_list_parms_snapshots`, `_capture_active_trade_parms_snapshot`), `_apply_ini_feature_settings()`, and `load_settings()` into `lib/multistream/config.py` (~3,320 lines, reducing `multiStreamRSI.py` from 27,367 to 24,533 lines). Added `register_config_mirror()` / `sync_config_mirrors()` so live settings mutations stay atomically synced across `multiStreamRSI` globals.
+- **Build & Docs Sync (`sh/build_and_package.sh`, `README.md`, `docs/DEPLOYMENT_AND_OPERATIONS.md`, `release_files.txt`):** Added `lib.multistream.config` import and `load_settings` / `_apply_ini_feature_settings` assertions to `sh/build_and_package.sh` and updated inventory/runtime directory maps with zero trading-logic or `lib/parms.ini` changes.
+
+---
+
+## `v0.1.42` — 2026-11-28
+- **Refactor Step 3 — Standalone Chart Renderer (`multiStreamRSI.py`, `lib/multistream/chart_renderer.py`):** Extracted the pure-Python anti-aliased PNG chart engine (`_FONT_5X7`, `_sanitize_ascii_text()`, `_PngCanvas`, `_fmt_price_val()`, `_fmt_signed()`, `_wrap_text_lines()`, `_safe_num()`, `_parse_bar_label_utc()`, and `render_kinematics_chart_png()`) into `lib/multistream/chart_renderer.py` (~1,620 lines, reducing `multiStreamRSI.py` from 28,927 to 27,367 lines) with dynamic attribute lookups on `lib.multistream.indicators` so live INI smoothing/RSI threshold reloads propagate automatically when `smooth_config` is omitted.
+- **Build & Docs Sync (`sh/build_and_package.sh`, `README.md`, `docs/DEPLOYMENT_AND_OPERATIONS.md`, `release_files.txt`):** Added `lib.multistream.chart_renderer` import and `render_kinematics_chart_png` verification to `sh/build_and_package.sh` and updated inventory/runtime directory maps with zero trading-logic or `lib/parms.ini` changes.
+
+---
+
 ## `v0.1.41` — 2026-11-28
 - **Refactor Step 2 — Pure Leaf Utilities (`multiStreamRSI.py`, `lib/multistream/time_utils.py`, `lib/multistream/occ_utils.py`, `lib/multistream/indicators.py`):** Extracted zero-dependency leaf helpers out of `multiStreamRSI.py` into three standalone modules under `lib/multistream/`:
   - `time_utils.py`: `MARKET_TZ`, `UTC`, NYSE `MARKET_CALENDAR`, `session_bounds()`, `regular_session()`, `extended_bounds()`, `extended_session()`, `session_allowed()`, `next_session_minute()`, display timezone resolution/formatters (`TzFormatter`, `as_display_tz()`, `set_display_timezone()`), `_opt_parse_utc()`, and ET entry-window helpers (`_parse_et_clock_minutes()`, `_is_within_entry_window_et()`).

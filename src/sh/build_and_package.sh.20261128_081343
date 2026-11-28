@@ -35,6 +35,13 @@ if [[ ! -f "${ENTRY_SCRIPT}" ]]; then
     exit 1
 fi
 
+for tmpl in login.html dashboard.html; do
+    if [[ ! -f "${SRC_DIR}/lib/multistream/templates/${tmpl}" ]]; then
+        echo "ERROR: Required dashboard template not found at ${SRC_DIR}/lib/multistream/templates/${tmpl}" >&2
+        exit 1
+    fi
+done
+
 if ! command -v podman >/dev/null 2>&1; then
     echo "ERROR: podman is not installed. Run: sudo dnf install -y podman" >&2
     exit 1
@@ -88,7 +95,14 @@ import yfinance
 import pandas_market_calendars
 import cryptography
 import lib.utils
-print('    All runtime and local imports verified successfully.')
+import lib.multistream
+import lib.multistream.time_utils
+import lib.multistream.occ_utils
+import lib.multistream.indicators
+from lib.multistream.templates import load_template
+assert len(load_template('login.html')) > 0, 'login.html template is empty'
+assert len(load_template('dashboard.html')) > 0, 'dashboard.html template is empty'
+print('    All runtime, local, and lib.multistream imports verified successfully.')
 "
 
 # ==============================================================================
@@ -107,6 +121,8 @@ python -m nuitka \
   --output-dir="${DIST_DIR}" \
   --output-filename="${BINARY_NAME}" \
   --include-package=lib \
+  --include-package=lib.multistream \
+  --include-data-files="${SRC_DIR}/lib/multistream/templates/*.html=lib/multistream/templates/" \
   --include-package-data=certifi \
   --include-package-data=tzdata \
   --include-package-data=pytz \

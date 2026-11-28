@@ -99,6 +99,11 @@ import lib.multistream
 import lib.multistream.time_utils
 import lib.multistream.occ_utils
 import lib.multistream.indicators
+import lib.multistream.chart_renderer
+assert callable(lib.multistream.chart_renderer.render_kinematics_chart_png), 'render_kinematics_chart_png missing'
+import lib.multistream.config
+assert callable(lib.multistream.config.load_settings), 'config.load_settings missing'
+assert callable(lib.multistream.config._apply_ini_feature_settings), 'config._apply_ini_feature_settings missing'
 from lib.multistream.templates import load_template
 assert len(load_template('login.html')) > 0, 'login.html template is empty'
 assert len(load_template('dashboard.html')) > 0, 'dashboard.html template is empty'
