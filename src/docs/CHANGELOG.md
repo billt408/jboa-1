@@ -17,6 +17,14 @@
 
 ---
 
+## `v0.1.45` — 2026-11-28
+- **Refactor Step 6 — State Trackers (`multiStreamRSI.py`, `lib/multistream/trackers/`):** Extracted the state-tracking classes into a new `lib/multistream/trackers/` subpackage (reducing `multiStreamRSI.py` from 22,378 to 18,085 lines):
+  - `trackers/history_tracker.py`: `OptionContractHistoryTracker` (open/closed option ledger, disk cache persistence, and startup Alpaca/Tastytrade backfill engine) and `_hist_minute_utc()`, reading live runtime settings dynamically from `lib.multistream.config` and `lib.multistream.time_utils`.
+  - `trackers/market_trackers.py`: `DailyRsi30Tracker` (30-day daily RSI gate tracker) and `NasdaqMarketTracker` (QQQ previous-close direction gate tracker), wired to `make_logger` via `set_market_tracker_logger_factory()`.
+- **Build & Docs Sync (`sh/build_and_package.sh`, `README.md`, `docs/DEPLOYMENT_AND_OPERATIONS.md`, `release_files.txt`):** Added `lib.multistream.trackers` (`history_tracker` & `market_trackers`) import and class checks to `sh/build_and_package.sh` and updated inventory/runtime directory trees with zero trading-logic or `lib/parms.ini` changes.
+
+---
+
 ## `v0.1.44` — 2026-11-28
 - **Refactor Step 5 — Broker Clients (`multiStreamRSI.py`, `lib/multistream/brokers/`):** Extracted broker client implementations and zero-fallback routing factories into a new `lib/multistream/brokers/` subpackage (reducing `multiStreamRSI.py` from 24,534 to 22,378 lines):
   - `brokers/tastytrade.py`: `TastytradeClient` (synchronous REST/DXLink client with strict Prod market-data / Sandbox-or-Prod transaction routing) and `get_pruned_option_chain_tastytrade()`.

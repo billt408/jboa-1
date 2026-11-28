@@ -109,6 +109,12 @@ import lib.multistream.brokers.tastytrade
 import lib.multistream.brokers.alpaca_factory
 assert callable(lib.multistream.brokers.build_trading_client), 'brokers.build_trading_client missing'
 assert callable(lib.multistream.brokers.build_option_chain_client), 'brokers.build_option_chain_client missing'
+import lib.multistream.trackers
+import lib.multistream.trackers.history_tracker
+import lib.multistream.trackers.market_trackers
+assert hasattr(lib.multistream.trackers, 'OptionContractHistoryTracker'), 'OptionContractHistoryTracker missing'
+assert hasattr(lib.multistream.trackers, 'DailyRsi30Tracker'), 'DailyRsi30Tracker missing'
+assert hasattr(lib.multistream.trackers, 'NasdaqMarketTracker'), 'NasdaqMarketTracker missing'
 from lib.multistream.templates import load_template
 assert len(load_template('login.html')) > 0, 'login.html template is empty'
 assert len(load_template('dashboard.html')) > 0, 'dashboard.html template is empty'
