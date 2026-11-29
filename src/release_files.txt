@@ -1,0 +1,173 @@
+# JBOA-RSI Per-Version Changed Files Manifest
+# Newest version first. Maintained automatically whenever APP_VERSION is incremented.
+# Read by sh/download_release.sh to download changed files directly from AI Studio
+# into /home/billt/Downloads (overwriting existing files) and deploy both instances.
+#
+# Format:
+#   [vX.Y.Z] YYYY-MM-DD
+#   relative/path/to/file
+
+[v0.1.49] 2026-11-29
+multiStreamRSI.py
+compare_parms.py
+redact_parms.py
+lib/multistream/templates/__init__.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/dashboard.css
+lib/multistream/templates/static/app.js
+lib/multistream/templates/static/charts.js
+lib/multistream/templates/static/trade_modals.js
+lib/multistream/templates/static/analytics_modals.js
+lib/multistream/web/admin_server.py
+sh/download_release.sh
+sh/update_and_deploy.sh
+sh/run_dual_instances.sh
+sh/build_and_package.sh
+README.md
+docs/CHANGELOG.md
+docs/DEPLOYMENT_AND_OPERATIONS.md
+
+[v0.1.48] 2026-11-28
+multiStreamRSI.py
+lib/multistream/analytics/__init__.py
+lib/multistream/analytics/option_logs.py
+lib/multistream/analytics/kinematics_snapshot.py
+lib/multistream/analytics/strike_analysis.py
+lib/multistream/analytics/day_analysis.py
+lib/multistream/web/__init__.py
+lib/multistream/web/admin_server.py
+sh/build_and_package.sh
+README.md
+docs/CHANGELOG.md
+docs/DEPLOYMENT_AND_OPERATIONS.md
+
+[v0.1.47] 2026-11-28
+multiStreamRSI.py
+lib/multistream/execution/__init__.py
+lib/multistream/execution/position_monitor.py
+lib/multistream/execution/buyer.py
+lib/multistream/execution/seller.py
+sh/build_and_package.sh
+README.md
+docs/CHANGELOG.md
+docs/DEPLOYMENT_AND_OPERATIONS.md
+
+[v0.1.46] 2026-11-28
+multiStreamRSI.py
+lib/multistream/engine/__init__.py
+lib/multistream/engine/coordinator.py
+lib/multistream/engine/providers.py
+sh/build_and_package.sh
+README.md
+docs/CHANGELOG.md
+docs/DEPLOYMENT_AND_OPERATIONS.md
+
+[v0.1.45] 2026-11-28
+multiStreamRSI.py
+lib/multistream/trackers/__init__.py
+lib/multistream/trackers/history_tracker.py
+lib/multistream/trackers/market_trackers.py
+sh/build_and_package.sh
+README.md
+docs/CHANGELOG.md
+docs/DEPLOYMENT_AND_OPERATIONS.md
+
+[v0.1.44] 2026-11-28
+multiStreamRSI.py
+lib/multistream/brokers/__init__.py
+lib/multistream/brokers/tastytrade.py
+lib/multistream/brokers/alpaca_factory.py
+sh/build_and_package.sh
+README.md
+docs/CHANGELOG.md
+docs/DEPLOYMENT_AND_OPERATIONS.md
+
+[v0.1.43] 2026-11-28
+multiStreamRSI.py
+lib/multistream/config.py
+sh/build_and_package.sh
+README.md
+docs/CHANGELOG.md
+docs/DEPLOYMENT_AND_OPERATIONS.md
+
+[v0.1.42] 2026-11-28
+multiStreamRSI.py
+lib/multistream/chart_renderer.py
+sh/build_and_package.sh
+sh/update_and_deploy.sh
+README.md
+docs/CHANGELOG.md
+docs/DEPLOYMENT_AND_OPERATIONS.md
+
+[v0.1.41] 2026-11-28
+multiStreamRSI.py
+lib/multistream/time_utils.py
+lib/multistream/occ_utils.py
+lib/multistream/indicators.py
+sh/build_and_package.sh
+README.md
+docs/CHANGELOG.md
+docs/DEPLOYMENT_AND_OPERATIONS.md
+
+[v0.1.40] 2026-11-28
+multiStreamRSI.py
+lib/multistream/__init__.py
+lib/multistream/templates/__init__.py
+lib/multistream/templates/login.html
+lib/multistream/templates/dashboard.html
+sh/download_release.sh
+sh/run_dual_instances.sh
+sh/build_and_package.sh
+README.md
+docs/CHANGELOG.md
+docs/FRONTEND_DASHBOARD.md
+docs/DEPLOYMENT_AND_OPERATIONS.md
+
+[v0.1.39] 2026-11-27
+multiStreamRSI.py
+lib/parms.ini
+docs/CHANGELOG.md
+docs/FRONTEND_DASHBOARD.md
+docs/CONFIGURATION_AND_API_REFERENCE.md
+docs/OPTION_BUYER_GUIDE.md
+docs/DEPLOYMENT_AND_OPERATIONS.md
+
+[v0.1.38] 2026-11-26
+multiStreamRSI.py
+lib/parms.ini
+docs/CHANGELOG.md
+docs/FRONTEND_DASHBOARD.md
+docs/CONFIGURATION_AND_API_REFERENCE.md
+
+[v0.1.37] 2026-11-26
+multiStreamRSI.py
+lib/parms.ini
+docs/CHANGELOG.md
+docs/FRONTEND_DASHBOARD.md
+docs/CONFIGURATION_AND_API_REFERENCE.md
+
+[v0.1.36] 2026-11-26
+multiStreamRSI.py
+lib/parms.ini
+docs/CHANGELOG.md
+docs/FRONTEND_DASHBOARD.md
+docs/CONFIGURATION_AND_API_REFERENCE.md
+
+[v0.1.35] 2026-11-26
+multiStreamRSI.py
+lib/parms.ini
+docs/CHANGELOG.md
+
+[v0.1.34] 2026-11-26
+multiStreamRSI.py
+lib/parms.ini
+docs/CHANGELOG.md
+docs/FRONTEND_DASHBOARD.md
+docs/CONFIGURATION_AND_API_REFERENCE.md
+
+[v0.1.33] 2026-11-26
+multiStreamRSI.py
+lib/parms.ini
+docs/CHANGELOG.md
+docs/FRONTEND_DASHBOARD.md
+docs/CONFIGURATION_AND_API_REFERENCE.md

@@ -201,7 +201,10 @@ def _build_instance_owner_template_vars(owner, transaction_provider=""):
     }
 
 
-from lib.multistream.templates import load_template as _load_html_template
+from lib.multistream.templates import (
+    load_static_asset as _load_static_asset,
+    load_template as _load_html_template,
+)
 
 LOGIN_HTML_TEMPLATE = _load_html_template("login.html", base_dir=_get_app_base_dir())
 DASHBOARD_HTML_TEMPLATE = _load_html_template("dashboard.html", base_dir=_get_app_base_dir())
@@ -589,7 +592,7 @@ class AdminCliProvider:
     def create_app(self):
         from flask import Flask, request, jsonify, redirect, make_response
 
-        app = Flask("admin_cli_interface")
+        app = Flask("admin_cli_interface", static_folder=None)
         app.config["MAX_CONTENT_LENGTH"] = 16384
 
         def _render_login_html(
@@ -639,6 +642,7 @@ class AdminCliProvider:
             if (
                 request.path.startswith("/api/")
                 or request.path.startswith("/cli/")
+                or request.path.startswith("/static/")
                 or request.path == "/auth/heartbeat"
             ):
                 resp = make_response(
@@ -658,6 +662,7 @@ class AdminCliProvider:
                 # stale background-tab polls would otherwise emit Set-Cookie Max-Age=0 and
                 # wipe a freshly issued valid session cookie after login/restart.
                 resp.headers["Cache-Control"] = "no-store"
+                resp.headers["X-Content-Type-Options"] = "nosniff"
                 return resp
             raw_next = request.full_path.rstrip("?")
             safe_next = self._safe_next_url(raw_next)
@@ -836,6 +841,40 @@ class AdminCliProvider:
             if self._is_auth_active():
                 headers["Cache-Control"] = "no-store"
             return html, 200, headers
+
+        @app.get("/static/<path:filename>")
+        def serve_dashboard_static(filename):
+            try:
+                content, content_type = _load_static_asset(
+                    filename, base_dir=_get_app_base_dir()
+                )
+            except (ValueError, FileNotFoundError):
+                return (
+                    "",
+                    404,
+                    {
+                        "Cache-Control": "no-store",
+                        "X-Content-Type-Options": "nosniff",
+                    },
+                )
+            except Exception as exc:
+                logging.error("DASHBOARD_STATIC_SERVE_ERR file=%r err=%s", filename, exc)
+                return (
+                    "",
+                    500,
+                    {
+                        "Cache-Control": "no-store",
+                        "X-Content-Type-Options": "nosniff",
+                    },
+                )
+            headers = {
+                "Content-Type": content_type,
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": (
+                    "private, no-cache" if self._is_auth_active() else "no-cache"
+                ),
+            }
+            return content, 200, headers
 
         @app.get("/api/kinematics")
         def get_kinematics():

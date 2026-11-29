@@ -42,6 +42,13 @@ for tmpl in login.html dashboard.html; do
     fi
 done
 
+for asset in dashboard.css app.js charts.js trade_modals.js analytics_modals.js; do
+    if [[ ! -f "${SRC_DIR}/lib/multistream/templates/static/${asset}" ]]; then
+        echo "ERROR: Required dashboard static asset not found at ${SRC_DIR}/lib/multistream/templates/static/${asset}" >&2
+        exit 1
+    fi
+done
+
 if ! command -v podman >/dev/null 2>&1; then
     echo "ERROR: podman is not installed. Run: sudo dnf install -y podman" >&2
     exit 1
@@ -142,10 +149,13 @@ import lib.multistream.web
 import lib.multistream.web.admin_server
 assert hasattr(lib.multistream.web, 'AdminCliProvider'), 'AdminCliProvider missing'
 assert callable(lib.multistream.web.handle_cli_command), 'handle_cli_command missing'
-from lib.multistream.templates import load_template
+from lib.multistream.templates import ALLOWED_STATIC_ASSETS, load_static_asset, load_template
 assert len(load_template('login.html')) > 0, 'login.html template is empty'
 assert len(load_template('dashboard.html')) > 0, 'dashboard.html template is empty'
-print('    All runtime, local, and lib.multistream imports verified successfully.')
+for asset_name in sorted(ALLOWED_STATIC_ASSETS):
+    body, ctype = load_static_asset(asset_name)
+    assert len(body) > 0 and ctype, f'static asset {asset_name} failed to load'
+print('    All runtime, local, template, and static dashboard assets verified successfully.')
 "
 
 # ==============================================================================
@@ -166,6 +176,7 @@ python -m nuitka \
   --include-package=lib \
   --include-package=lib.multistream \
   --include-data-files="${SRC_DIR}/lib/multistream/templates/*.html=lib/multistream/templates/" \
+  --include-data-dir="${SRC_DIR}/lib/multistream/templates/static=lib/multistream/templates/static" \
   --include-package-data=certifi \
   --include-package-data=tzdata \
   --include-package-data=pytz \

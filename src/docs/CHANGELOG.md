@@ -17,6 +17,18 @@
 
 ---
 
+## `v0.1.49` — 2026-11-29
+- **Dashboard Static Asset Modularization (`lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/`):** Extracted all inline CSS and ~7,830 lines of inline JavaScript from `dashboard.html` (reducing `dashboard.html` from 8,935 lines to **1,108 lines**) into five dedicated static files served via Flask under `/static/<filename>` with `?v=__APP_VERSION__` cache busting and a lightweight inline `window.__DASHBOARD_CONFIG__` bootstrap object:
+  - `static/dashboard.css`: Custom typography, scrollbar, and Mermaid pan/zoom/expand styles.
+  - `static/app.js`: Core config bootstrap, dashboard auth/inactivity monitor, shared state, formatting helpers, KPI/table rendering, polling loop, deep-dive panel, and `initDashboardApp()`.
+  - `static/charts.js`: Kinematics crossover chart and option contract history sparkline + P/L SVG chart renderers with pan/zoom/hover interactions.
+  - `static/trade_modals.js`: Option Buyer/Seller contract drill-down modal, dynamic exit rules card, Option Log Details / Decision Audit modal, and Option Logs panel.
+  - `static/analytics_modals.js`: FindBest analyzer modal, Analyze Day optimizer modal, Strike Analyzer modal, Documentation & Mermaid viewer modal, and global keyboard shortcuts.
+- **Flask Static Serving & Security Hardening (`lib/multistream/templates/__init__.py`, `lib/multistream/web/admin_server.py`):** Added `ALLOWED_STATIC_ASSETS`, `get_static_dir()`, and `load_static_asset()` with strict filename allowlisting and `Path.resolve().is_relative_to(...)` directory-containment guards; disabled Flask's default `static_folder`, gated `/static/*` behind `@app.before_request` dashboard authentication (returning HTTP 401 when unauthenticated), and served assets with explicit MIME types and `X-Content-Type-Options: nosniff`.
+- **Nuitka Bundling, Dual-Instance Deployment & Docs Sync (`sh/build_and_package.sh`, `sh/download_release.sh`, `sh/run_dual_instances.sh`, `vite.config.ts`, `release_files.txt`, `README.md`, `docs/DEPLOYMENT_AND_OPERATIONS.md`):** Added `--include-data-dir="${SRC_DIR}/lib/multistream/templates/static=lib/multistream/templates/static"` plus pre-flight/import verification to `sh/build_and_package.sh`, extended `sh/download_release.sh`, `sh/run_dual_instances.sh`, and `vite.config.ts` to sync/serve `lib/**/*.{css,js}`, with zero trading-logic, UI layout, or `lib/parms.ini` changes.
+
+---
+
 ## `v0.1.48` — 2026-11-28
 - **Refactor Step 9 — Analytics & Web Server (`multiStreamRSI.py`, `lib/multistream/analytics/`, `lib/multistream/web/`):** Completed the 9-step modular refactoring of `multiStreamRSI.py`, shrinking the top-level entrypoint from 8,202 lines (originally 38,797 lines at `v0.1.39`) down to **462 lines** — strictly under the 500-line target:
   - `analytics/option_logs.py`: Option buyer/seller decision & trade log parsers (`read_option_analysis_logs`, `read_option_trade_log_details`, `_parse_option_log_line`, `_normalize_option_log_record_tz`).

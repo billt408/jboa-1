@@ -474,7 +474,7 @@ setup_instance2() {
         local target_lib="${INST2_DIR}/lib/${rel_lib}"
         ${SUDO} mkdir -p "$(dirname "${target_lib}")"
         ${SUDO} cp -f "${libfile}" "${target_lib}"
-    done < <(find "${INST1_DIR}/lib" -type d -name '__pycache__' -prune -o -type f \( -name '*.py' -o -name '*.html' \) -print0 2>/dev/null)
+    done < <(find "${INST1_DIR}/lib" -type d -name '__pycache__' -prune -o -type f \( -name '*.py' -o -name '*.html' -o -name '*.css' -o -name '*.js' \) -print0 2>/dev/null)
 
     if [[ -f "${INST1_DIR}/.env" ]] && ! ${SUDO} test -f "${INST2_DIR}/.env"; then
         ${SUDO} cp "${INST1_DIR}/.env" "${INST2_DIR}/.env"
