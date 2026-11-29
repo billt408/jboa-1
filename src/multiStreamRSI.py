@@ -10,6 +10,7 @@ Modular package layout under ``lib/multistream/``:
 - ``templates/``       — Port-5001/6001 dashboard & login HTML templates
 - ``time_utils.py``    — NYSE calendar, display timezone & ET entry windows
 - ``occ_utils.py``     — OCC symbol, dxLink & expiration helpers
+- ``chain_utils.py``   — Shared option-chain metadata, rank labels & spot inference
 - ``indicators.py``    — WMA/EMA/HMA smoothing, kinematic forecast & SessionRSI
 - ``chart_renderer.py``— Standalone pure-Python PNG kinematics chart renderer
 - ``config.py``        — Centralized INI/env settings, sanitization & snapshots
@@ -97,7 +98,7 @@ from lib.multistream.web import (
 
 # Semantic version: major.minor.build — increment build on every multiStreamRSI.py edit;
 # change major/minor only when explicitly requested.
-APP_VERSION = "0.1.49"
+APP_VERSION = "0.1.52"
 RUN_ID = datetime.now().strftime("%Y%m%d-%H%M%S-%f") + "-" + uuid4().hex[:8]
 set_app_version(APP_VERSION)
 if not _is_compiled_binary():

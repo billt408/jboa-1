@@ -25,10 +25,14 @@ from lib.multistream.time_utils import (
 )
 
 __all__ = [
+    "_ANALYZE_DAY_MAX_SPREAD_FLOOR_CAP_PCT",
+    "_ANALYZE_DAY_MIN_TRAILING_DD_PCT",
     "_ANALYZE_DAY_PARM_META",
     "_ANALYZE_DAY_SMOOTH_METHODS",
     "_ANALYZE_DAY_SMOOTH_PERIODS",
     "_eval_day_parms_portfolio",
+    "_is_safe_day_parms_candidate",
+    "_min_realistic_trailing_dd_pct",
     "_precompute_trade_smoothed_velocities",
     "_simulate_trade_with_parms",
     "_synthesize_optimal_day_parms",
@@ -62,6 +66,90 @@ _ANALYZE_DAY_PARM_META = (
 
 _ANALYZE_DAY_SMOOTH_METHODS = ("hma", "ema", "none")
 _ANALYZE_DAY_SMOOTH_PERIODS = (5, 7, 9, 10, 12, 14, 18, 21)
+_ANALYZE_DAY_MIN_TRAILING_DD_PCT = 2.5
+_ANALYZE_DAY_MAX_SPREAD_FLOOR_CAP_PCT = 4.0
+
+
+def _min_realistic_trailing_dd_pct(params: dict) -> float:
+    """Return the minimum live-realistic trailing drawdown % for a candidate config.
+
+    Prevents Analyze Day from recommending sub-spread trailing drawdowns (e.g. 0.5–1.5%)
+    that look artificially profitable on clean historical bars but trigger immediately on
+    live bid-ask noise.
+    """
+    try:
+        spread = float(params.get("buy_max_spread_pct") or 0.0)
+    except (TypeError, ValueError):
+        spread = 0.0
+    spread_floor = min(spread, _ANALYZE_DAY_MAX_SPREAD_FLOOR_CAP_PCT) if spread > 0.0 else 0.0
+    return round(max(_ANALYZE_DAY_MIN_TRAILING_DD_PCT, spread_floor), 2)
+
+
+def _is_safe_day_parms_candidate(cand: dict, original_params: dict) -> bool:
+    """Enforce live-trading risk & execution-realism guardrails on Analyze Day candidates.
+
+    1. Stop-loss preservation: Never disable stop_loss_enabled when baseline has it enabled
+       (disabling stops exploits simulator fallback to actual_close with zero simulated tail
+       risk). Require a positive soft or hard stop threshold, and enforce
+       stop_loss_hard_pct >= stop_loss_pct whenever stop-loss settings are modified.
+    2. Upside exit guard: Never disable both profit_target_enabled and trailing_stop_enabled
+       simultaneously when at least one was enabled in the baseline.
+    3. Realistic trailing stop geometry: When trailing_stop_enabled is True, require
+       trailing_drawdown_pct < trailing_activation_pct (when activation > 0) and require
+       trailing_drawdown_pct >= _min_realistic_trailing_dd_pct(cand) whenever the optimizer
+       modifies trailing_drawdown_pct or enables trailing_stop_enabled.
+    """
+    orig_sl_on = bool(original_params.get("stop_loss_enabled", True))
+    cand_sl_on = bool(cand.get("stop_loss_enabled", True))
+    if orig_sl_on and not cand_sl_on:
+        return False
+
+    if cand_sl_on:
+        try:
+            sl_pct = float(cand.get("stop_loss_pct") or 0.0)
+            sl_hard = float(cand.get("stop_loss_hard_pct") or 0.0)
+        except (TypeError, ValueError):
+            return False
+        if sl_pct <= 0.0 and sl_hard <= 0.0:
+            return False
+        if sl_pct > 0.0 and sl_hard > 0.0 and sl_hard < sl_pct:
+            try:
+                orig_sl_pct = float(original_params.get("stop_loss_pct") or 0.0)
+                orig_sl_hard = float(original_params.get("stop_loss_hard_pct") or 0.0)
+            except (TypeError, ValueError):
+                orig_sl_pct, orig_sl_hard = 0.0, 0.0
+            if not (sl_pct == orig_sl_pct and sl_hard == orig_sl_hard):
+                return False
+
+    orig_pt_on = bool(original_params.get("profit_target_enabled", True))
+    orig_ts_on = bool(original_params.get("trailing_stop_enabled", True))
+    cand_pt_on = bool(cand.get("profit_target_enabled", True))
+    cand_ts_on = bool(cand.get("trailing_stop_enabled", True))
+    if (orig_pt_on or orig_ts_on) and (not cand_pt_on and not cand_ts_on):
+        return False
+
+    if cand_ts_on:
+        try:
+            ts_act = float(cand.get("trailing_activation_pct") or 0.0)
+            ts_dd = float(cand.get("trailing_drawdown_pct") or 0.0)
+        except (TypeError, ValueError):
+            return False
+        if ts_dd <= 0.0:
+            return False
+        try:
+            orig_act = float(original_params.get("trailing_activation_pct") or 0.0)
+            orig_dd = float(original_params.get("trailing_drawdown_pct") or 0.0)
+        except (TypeError, ValueError):
+            orig_act, orig_dd = 0.0, 0.0
+        if ts_act > 0.0 and ts_dd >= ts_act:
+            if not (ts_act == orig_act and ts_dd == orig_dd):
+                return False
+        min_dd = _min_realistic_trailing_dd_pct(cand)
+        dd_changed = (ts_dd != orig_dd) or (not orig_ts_on)
+        if dd_changed and ts_dd < (min_dd - 1e-9):
+            return False
+
+    return True
 
 
 def _precompute_trade_smoothed_velocities(
@@ -381,7 +469,7 @@ def _synthesize_optimal_day_parms(
         extra=peak_floors + peak_minus_one,
     )
     ts_dd_grid = _uniq_nums(
-        [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0],
+        [2.5, 3.0, 3.5, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0],
         original_params["trailing_drawdown_pct"],
     )
     sl_pct_grid = _uniq_nums(
@@ -394,7 +482,7 @@ def _synthesize_optimal_day_parms(
         is_int=True,
     )
     sl_hard_grid = _uniq_nums(
-        [10.0, 15.0, 20.0, 25.0, 30.0, 40.0],
+        [10.0, 12.0, 15.0, 18.0, 20.0, 25.0, 30.0, 40.0],
         original_params["stop_loss_hard_pct"],
     )
     min_hold_grid = _uniq_nums(
@@ -438,7 +526,7 @@ def _synthesize_optimal_day_parms(
     # Stage 1: Joint coarse grid across Profit Target + Trailing Stop + Pure Trailing (PT off & relaxed RSI)
     coarse_pt = _uniq_nums([8.0, 12.0, 15.0, 20.0, 25.0, 35.0, 50.0], original_params["profit_target_pct"], extra=peak_floors[:4])
     coarse_act = _uniq_nums([3.0, 5.0, 8.0, 10.0, 12.0, 15.0, 20.0], original_params["trailing_activation_pct"], extra=peak_minus_one[:4])
-    coarse_dd = _uniq_nums([1.0, 2.0, 3.0, 5.0, 8.0], original_params["trailing_drawdown_pct"])
+    coarse_dd = _uniq_nums([2.5, 3.0, 4.0, 5.0, 8.0], original_params["trailing_drawdown_pct"])
 
     top_seeds = [(base_score, dict(original_params))]
 
@@ -462,6 +550,8 @@ def _synthesize_optimal_day_parms(
                     cand["trailing_activation_pct"] = act_v
                     cand["trailing_drawdown_pct"] = dd_v
                     cand["trailing_require_negative_velocity"] = req_v
+                    if not _is_safe_day_parms_candidate(cand, original_params):
+                        continue
                     sc, _ = _eval_day_parms_portfolio(trade_contexts, cand, original_params)
                     _push_seed(sc, cand)
 
@@ -479,16 +569,20 @@ def _synthesize_optimal_day_parms(
                     cand["trailing_drawdown_pct"] = dd_v
                     cand["trailing_require_negative_velocity"] = req_v
                     cand["rsi_high"] = rsi_v
+                    if not _is_safe_day_parms_candidate(cand, original_params):
+                        continue
                     sc, _ = _eval_day_parms_portfolio(trade_contexts, cand, original_params)
                     _push_seed(sc, cand)
 
-    # 1c) Seed entry-gate & smoothing variations off the baseline so pure entry/kinematics wins are never missed
+    # 1c) Seed entry-gate, smoothing & realistic wider stop-loss variations off the baseline
     if has_any_nasdaq:
         for nq_v in (True, False):
             if nq_v == original_params["nasdaq_must_be_positive"]:
                 continue
             cand = dict(original_params)
             cand["nasdaq_must_be_positive"] = nq_v
+            if not _is_safe_day_parms_candidate(cand, original_params):
+                continue
             sc, _ = _eval_day_parms_portfolio(trade_contexts, cand, original_params)
             _push_seed(sc, cand)
     if has_any_rsi30d:
@@ -496,6 +590,8 @@ def _synthesize_optimal_day_parms(
             cand = dict(original_params)
             cand["rsi_30d_enabled"] = True
             cand["rsi_30d_min"] = r30_v
+            if not _is_safe_day_parms_candidate(cand, original_params):
+                continue
             sc, _ = _eval_day_parms_portfolio(trade_contexts, cand, original_params)
             _push_seed(sc, cand)
     if has_any_smooth:
@@ -505,8 +601,20 @@ def _synthesize_optimal_day_parms(
                 cand = dict(original_params)
                 cand["smooth_method"] = m_name
                 cand["smooth_period"] = p_len
+                if not _is_safe_day_parms_candidate(cand, original_params):
+                    continue
                 sc, _ = _eval_day_parms_portfolio(trade_contexts, cand, original_params)
                 _push_seed(sc, cand)
+    if original_params.get("stop_loss_enabled", True):
+        for sl_soft_v, sl_hard_v in ((8.0, 15.0), (10.0, 18.0), (12.0, 20.0), (15.0, 25.0), (20.0, 30.0)):
+            cand = dict(original_params)
+            cand["stop_loss_enabled"] = True
+            cand["stop_loss_pct"] = sl_soft_v
+            cand["stop_loss_hard_pct"] = sl_hard_v
+            if not _is_safe_day_parms_candidate(cand, original_params):
+                continue
+            sc, _ = _eval_day_parms_portfolio(trade_contexts, cand, original_params)
+            _push_seed(sc, cand)
 
     # Stage 2: Multi-start coordinate ascent over all tunable parameters (2 passes per seed)
     single_grids = [
@@ -514,7 +622,6 @@ def _synthesize_optimal_day_parms(
         ("profit_target_enabled", [True, False]),
         ("trailing_stop_enabled", [True, False]),
         ("trailing_require_negative_velocity", [True, False]),
-        ("stop_loss_enabled", [True, False]),
         ("stop_loss_hard_pct", sl_hard_grid),
         ("stop_loss_require_kinematics", [True, False]),
         ("min_hold_minutes", min_hold_grid),
@@ -522,6 +629,9 @@ def _synthesize_optimal_day_parms(
         ("take_profit_require_profit", [True, False]),
         ("take_profit_min_pnl_pct", tp_min_grid),
     ]
+    # Only allow toggling stop_loss_enabled if baseline had it disabled (can enable, never disable)
+    if not original_params.get("stop_loss_enabled", True):
+        single_grids.insert(4, ("stop_loss_enabled", [True, False]))
     if has_any_spread:
         single_grids.append(("buy_max_spread_pct", spread_grid))
     if has_any_nasdaq:
@@ -542,6 +652,8 @@ def _synthesize_optimal_day_parms(
                     cand = dict(cur)
                     cand["trailing_activation_pct"] = act_v
                     cand["trailing_drawdown_pct"] = dd_v
+                    if not _is_safe_day_parms_candidate(cand, original_params):
+                        continue
                     sc, _ = _eval_day_parms_portfolio(trade_contexts, cand, original_params)
                     if sc > best_ts_sc:
                         best_ts_sc = sc
@@ -551,13 +663,34 @@ def _synthesize_optimal_day_parms(
                 cur_sc = best_ts_sc
                 improved = True
 
-            # Coupled block B: soft stop-loss (pct, consecutive_minutes)
+            # Coupled block B1: stop-loss widening (soft pct, hard pct) with hard >= soft invariant
+            if cur.get("stop_loss_enabled", True):
+                best_slh_sc, best_slh_pair = cur_sc, (cur["stop_loss_pct"], cur["stop_loss_hard_pct"])
+                for sl_v in sl_pct_grid:
+                    for sl_h in sl_hard_grid:
+                        cand = dict(cur)
+                        cand["stop_loss_pct"] = sl_v
+                        cand["stop_loss_hard_pct"] = sl_h
+                        if not _is_safe_day_parms_candidate(cand, original_params):
+                            continue
+                        sc, _ = _eval_day_parms_portfolio(trade_contexts, cand, original_params)
+                        if sc > best_slh_sc:
+                            best_slh_sc = sc
+                            best_slh_pair = (sl_v, sl_h)
+                if best_slh_sc > cur_sc:
+                    cur["stop_loss_pct"], cur["stop_loss_hard_pct"] = best_slh_pair
+                    cur_sc = best_slh_sc
+                    improved = True
+
+            # Coupled block B2: soft stop-loss (pct, consecutive_minutes)
             best_sl_sc, best_sl_pair = cur_sc, (cur["stop_loss_pct"], cur["stop_loss_consecutive_minutes"])
             for sl_v in sl_pct_grid:
                 for sl_m in sl_mins_grid:
                     cand = dict(cur)
                     cand["stop_loss_pct"] = sl_v
                     cand["stop_loss_consecutive_minutes"] = sl_m
+                    if not _is_safe_day_parms_candidate(cand, original_params):
+                        continue
                     sc, _ = _eval_day_parms_portfolio(trade_contexts, cand, original_params)
                     if sc > best_sl_sc:
                         best_sl_sc = sc
@@ -575,6 +708,8 @@ def _synthesize_optimal_day_parms(
                     cand = dict(cur)
                     cand["rsi_30d_enabled"] = r_en
                     cand["rsi_30d_min"] = r_min
+                    if not _is_safe_day_parms_candidate(cand, original_params):
+                        continue
                     sc, _ = _eval_day_parms_portfolio(trade_contexts, cand, original_params)
                     if sc > best_r30_sc:
                         best_r30_sc = sc
@@ -595,6 +730,8 @@ def _synthesize_optimal_day_parms(
                     cand = dict(cur)
                     cand["smooth_method"] = m_name
                     cand["smooth_period"] = p_len
+                    if not _is_safe_day_parms_candidate(cand, original_params):
+                        continue
                     sc, _ = _eval_day_parms_portfolio(trade_contexts, cand, original_params)
                     if sc > best_sm_sc:
                         best_sm_sc = sc
@@ -613,6 +750,8 @@ def _synthesize_optimal_day_parms(
                         continue
                     cand = dict(cur)
                     cand[key] = val
+                    if not _is_safe_day_parms_candidate(cand, original_params):
+                        continue
                     sc, _ = _eval_day_parms_portfolio(trade_contexts, cand, original_params)
                     if sc > best_k_sc:
                         best_k_sc = sc
@@ -624,7 +763,7 @@ def _synthesize_optimal_day_parms(
             if not improved:
                 break
 
-        if cur_sc > best_score:
+        if cur_sc > best_score and _is_safe_day_parms_candidate(cur, original_params):
             best_score = cur_sc
             best_params = dict(cur)
 
@@ -673,6 +812,8 @@ def _synthesize_optimal_day_parms(
                 continue
             trial = dict(best_params)
             trial[key] = orig_val
+            if not _is_safe_day_parms_candidate(trial, original_params):
+                continue
             trial_total = _eval_day_parms_portfolio(trade_contexts, trial, original_params)[0][0]
             if trial_total >= cur_total - 0.01:
                 best_params[key] = orig_val
@@ -1220,6 +1361,15 @@ def analyze_day_trades(
             "snapshot_ids": unique_snap_ids,
         },
         "telemetry_coverage": telemetry_coverage,
+        "optimizer_guardrails": {
+            "stop_loss_protected": bool(original_params.get("stop_loss_enabled", True)),
+            "min_trailing_drawdown_pct": _min_realistic_trailing_dd_pct(best_params),
+            "require_hard_ge_soft_stop": True,
+            "require_upside_exit_guard": bool(
+                original_params.get("profit_target_enabled", True)
+                or original_params.get("trailing_stop_enabled", True)
+            ),
+        },
         "summary": {
             "total_cost_basis": total_cost,
             "simulated_active_cost_basis": sim_active_cost,

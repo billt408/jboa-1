@@ -7,10 +7,42 @@
 #   [vX.Y.Z] YYYY-MM-DD
 #   relative/path/to/file
 
-[v0.1.49] 2026-11-29
+[v0.1.52] 2026-11-29
 multiStreamRSI.py
+lib/multistream/config.py
+docs/CHANGELOG.md
+
+[v0.1.51] 2026-11-29
+multiStreamRSI.py
+lib/multistream/analytics/day_analysis.py
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.50] 2026-11-29
+multiStreamRSI.py
+findthewinners.py
 compare_parms.py
 redact_parms.py
+lib/multistream/time_utils.py
+lib/multistream/chain_utils.py
+lib/multistream/analytics/strike_analysis.py
+lib/findthewinners/__init__.py
+lib/findthewinners/common.py
+lib/findthewinners/config.py
+lib/findthewinners/loaders.py
+lib/findthewinners/bars.py
+lib/findthewinners/analyzer.py
+lib/findthewinners/strategy.py
+lib/findthewinners/reporting.py
+lib/findthewinners/cli.py
+sh/download_release.sh
+sh/update_and_deploy.sh
+README.md
+docs/CHANGELOG.md
+docs/DEPLOYMENT_AND_OPERATIONS.md
+
+[v0.1.49] 2026-11-29
+multiStreamRSI.py
 lib/multistream/templates/__init__.py
 lib/multistream/templates/dashboard.html
 lib/multistream/templates/static/dashboard.css
@@ -20,7 +52,6 @@ lib/multistream/templates/static/trade_modals.js
 lib/multistream/templates/static/analytics_modals.js
 lib/multistream/web/admin_server.py
 sh/download_release.sh
-sh/update_and_deploy.sh
 sh/run_dual_instances.sh
 sh/build_and_package.sh
 README.md

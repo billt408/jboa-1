@@ -43,8 +43,8 @@
 | Path | Type | Role |
 | :--- | :--- | :--- |
 | `/multiStreamRSI.py` | Python (~460 lines) | Lean async engine entrypoint wiring `lib.multistream.*` subpackages, runtime hooks, startup warmup, task orchestration, and CLI handoff. |
-| `/lib/multistream/` | Python, HTML, CSS & JS package | Modularized engine package under `lib/`: `templates/` (`login.html`, `dashboard.html`, `__init__.py`, `static/{dashboard.css,app.js,charts.js,trade_modals.js,analytics_modals.js}`), pure leaf utilities (`time_utils.py`, `occ_utils.py`, `indicators.py`), standalone PNG chart renderer (`chart_renderer.py`), centralized configuration/INI/snapshots (`config.py`), broker clients (`brokers/`), state trackers (`trackers/`), streaming engine (`engine/`), execution layer (`execution/`), post-trade analytics (`analytics/`), and operational web server (`web/`). |
-| `/findthewinners.py` | Python (4,171 lines) | Offline/post-session option strike profitability & multi-horizon back-evaluator reading `logs/optionchains/*.json`. |
+| `/lib/multistream/` | Python, HTML, CSS & JS package | Modularized engine package under `lib/`: `templates/` (`login.html`, `dashboard.html`, `__init__.py`, `static/{dashboard.css,app.js,charts.js,trade_modals.js,analytics_modals.js}`), pure leaf utilities (`time_utils.py`, `occ_utils.py`, `chain_utils.py`, `indicators.py`), standalone PNG chart renderer (`chart_renderer.py`), centralized configuration/INI/snapshots (`config.py`), broker clients (`brokers/`), state trackers (`trackers/`), streaming engine (`engine/`), execution layer (`execution/`), post-trade analytics (`analytics/`), and operational web server (`web/`). |
+| `/findthewinners.py` & `/lib/findthewinners/` | Python (~150 + ~3,900 lines) | Thin CLI entrypoint + modular offline/post-session strike evaluator package (`common.py`, `config.py`, `loaders.py`, `bars.py`, `analyzer.py`, `strategy.py`, `reporting.py`, `cli.py`) reusing `lib/multistream/{occ_utils,time_utils,chain_utils}.py` to evaluate `logs/optionchains/*.json`. |
 | `/compare_parms.py` | Python (~420 lines) | Standalone stdlib CLI diff utility comparing two `parms.ini` files side-by-side (`--dual`, `--section`, `--ignore-key`, `--json`) while stripping comments and ignoring API keys, tokens, passwords, and credentials. |
 | `/redact_parms.py` | Python (~275 lines) | Standalone stdlib CLI sanitizer that reads a `parms.ini` file, strips comments, redacts API keys/secrets to `***`, and writes `<filename>.redacted`. |
 | `/public/assets/aistudio/getOptionsContracts_87f349cc.py` | Python (216 lines) | Reference copy of Alpaca option-chain pruning helper (3rd Friday expiration, 80-strike window, 2nd OTM selection). |
@@ -72,10 +72,21 @@ When deployed on RHEL (conventionally rooted at `/home/billt/jboa-1/src/`), `mul
 │   ├── parms.ini                                # Runtime INI configuration & redacted secrets
 │   ├── utils.py                                 # JsonIniParser, load_tradier_token()
 │   ├── getOptionsContracts.py                   # Alpaca pruned option chain fetcher
+│   ├── findthewinners/                          # Modularized post-session strike winner evaluator package
+│   │   ├── __init__.py
+│   │   ├── common.py                            # Shared constants, stats, formatters & multistream helper re-exports
+│   │   ├── config.py                            # Standalone parms.ini/env loader & default path resolution
+│   │   ├── loaders.py                           # Minute-summary kinematics & option_buyer/seller trade log parsers
+│   │   ├── bars.py                              # Alpaca/Tastytrade 1m option bar fetchers & session-end lookup
+│   │   ├── analyzer.py                          # Core Buy-Time-vs-EOD strike evaluation & per-symbol winner ranking
+│   │   ├── strategy.py                          # Overall strategy verdicts, hold-duration sweeps & ex-ante diagnostics
+│   │   ├── reporting.py                         # Full report & terminal summary formatters
+│   │   └── cli.py                               # CLI argument parser & main() entrypoint
 │   └── multistream/                             # Modularized multiStreamRSI package
 │       ├── __init__.py
 │       ├── time_utils.py                        # NYSE calendar, display TZ & ET window helpers
 │       ├── occ_utils.py                         # OCC symbol, dxLink & expiration helpers
+│       ├── chain_utils.py                       # Shared option-chain metadata, rank labels & spot inference
 │       ├── indicators.py                        # WMA/EMA/HMA, kinematic forecast & SessionRSI
 │       ├── chart_renderer.py                    # Standalone pure-Python PNG kinematics chart renderer
 │       ├── config.py                            # Centralized INI parsing, feature settings & parms snapshots

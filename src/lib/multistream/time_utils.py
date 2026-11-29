@@ -9,7 +9,10 @@ import logging
 import os
 from zoneinfo import ZoneInfo
 
-import pandas_market_calendars as mcal
+try:
+    import pandas_market_calendars as mcal  # type: ignore
+except ImportError:
+    mcal = None
 
 MARKET_TZ = ZoneInfo("America/New_York")
 UTC = timezone.utc
@@ -192,19 +195,25 @@ def parse_local(value):
     return normalized_time(result)
 
 
-MARKET_CALENDAR = mcal.get_calendar("NYSE")
+MARKET_CALENDAR = mcal.get_calendar("NYSE") if mcal is not None else None
 
 
 @lru_cache(maxsize=512)
 def session_bounds(day):
-    schedule = MARKET_CALENDAR.schedule(start_date=day, end_date=day)
-    if schedule.empty:
+    if MARKET_CALENDAR is not None:
+        schedule = MARKET_CALENDAR.schedule(start_date=day, end_date=day)
+        if schedule.empty:
+            return None
+        row = schedule.iloc[0]
+        return (
+            as_utc(row["market_open"].to_pydatetime()),
+            as_utc(row["market_close"].to_pydatetime()),
+        )
+    if day.weekday() >= 5:
         return None
-    row = schedule.iloc[0]
-    return (
-        as_utc(row["market_open"].to_pydatetime()),
-        as_utc(row["market_close"].to_pydatetime()),
-    )
+    open_dt = datetime.combine(day, OPEN_TIME, tzinfo=MARKET_TZ).astimezone(UTC)
+    close_dt = datetime.combine(day, CLOSE_TIME, tzinfo=MARKET_TZ).astimezone(UTC)
+    return (open_dt, close_dt)
 
 
 def regular_session(timestamp):

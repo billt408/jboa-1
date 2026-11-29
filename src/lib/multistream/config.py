@@ -1091,6 +1091,76 @@ def _strip_trailing_json_comment(raw_val):
     return raw_val
 
 
+_INI_DECORATIVE_BANNER_RE = re.compile(r"^[=\-*~]{4,}$")
+
+
+def _sanitize_ini_orphan_lines(raw_text, source_label="parms.ini", log_warnings=True):
+    """Comment out stray non-comment preamble lines before the first [section] header
+    and uncommented decorative divider lines (e.g. '======' or '------') inside sections,
+    preserving 1:1 line numbering.
+
+    If the file contains no [section] headers at all, returns raw_text unchanged so
+    configparser still raises MissingSectionHeaderError for genuinely invalid files.
+    """
+    lines = raw_text.splitlines(keepends=True)
+    if not any(_INI_SECTION_RE.match(l.rstrip("\r\n")) for l in lines):
+        return raw_text
+
+    out_lines = []
+    seen_section = False
+    orphan_preamble = []
+    orphan_banners = []
+
+    for line_no, line in enumerate(lines, start=1):
+        newline = "\n" if line.endswith("\n") else ""
+        body = line[:-1] if newline else line
+        if body.endswith("\r"):
+            body = body[:-1]
+            newline = "\r\n" if newline else "\r"
+        stripped = body.strip()
+
+        if _INI_SECTION_RE.match(body):
+            seen_section = True
+            out_lines.append(line)
+            continue
+
+        if not stripped or stripped[0] in {";", "#"}:
+            out_lines.append(line)
+            continue
+
+        if not seen_section:
+            orphan_preamble.append((line_no, stripped[:80]))
+            out_lines.append(f"; {body}{newline}")
+            continue
+
+        if _INI_DECORATIVE_BANNER_RE.match(stripped):
+            orphan_banners.append((line_no, stripped[:80]))
+            out_lines.append(f"; {body}{newline}")
+            continue
+
+        out_lines.append(line)
+
+    if log_warnings:
+        if orphan_preamble:
+            logging.warning(
+                "CONFIG_INI_ORPHAN_PREAMBLE_IGNORED source=%s count=%d first_line=%d preview=%r",
+                source_label,
+                len(orphan_preamble),
+                orphan_preamble[0][0],
+                orphan_preamble[0][1],
+            )
+        if orphan_banners:
+            logging.warning(
+                "CONFIG_INI_DECORATIVE_BANNER_IGNORED source=%s count=%d first_line=%d preview=%r",
+                source_label,
+                len(orphan_banners),
+                orphan_banners[0][0],
+                orphan_banners[0][1],
+            )
+
+    return "".join(out_lines)
+
+
 def _sanitize_parms_for_json_ini(raw_text):
     """Prepare parms.ini text for JsonIniParser without altering line numbers.
 
@@ -1102,6 +1172,7 @@ def _sanitize_parms_for_json_ini(raw_text):
     JsonIniParser load [symbols], CREDENTIALS, [tradier], and [twelvedata_api]
     while preserving 1:1 line numbering.
     """
+    raw_text = _sanitize_ini_orphan_lines(raw_text, log_warnings=False)
     out_lines = []
     current_section = ""
     in_feature_section = False
@@ -1213,12 +1284,16 @@ def get_default_parms_ini_path():
 
 
 def _parse_ini_text_tolerant(raw_text, source_label="parms.ini"):
-    """Parse INI text with standard semantics; on duplicate keys/sections log a
+    """Parse INI text with standard semantics; comment out orphan preamble or
+    uncommented decorative banner lines and on duplicate keys/sections log a
     warning and re-parse with strict=False so the last definition wins instead
     of crashing startup."""
+    cleaned_text = _sanitize_ini_orphan_lines(
+        raw_text, source_label=source_label, log_warnings=True
+    )
     cfg = configparser.ConfigParser(interpolation=None, strict=True)
     try:
-        cfg.read_string(raw_text)
+        cfg.read_string(cleaned_text)
         return cfg
     except (configparser.DuplicateOptionError, configparser.DuplicateSectionError) as exc:
         logging.warning(
@@ -1227,7 +1302,7 @@ def _parse_ini_text_tolerant(raw_text, source_label="parms.ini"):
             exc,
         )
         cfg_relaxed = configparser.ConfigParser(interpolation=None, strict=False)
-        cfg_relaxed.read_string(raw_text)
+        cfg_relaxed.read_string(cleaned_text)
         return cfg_relaxed
 
 

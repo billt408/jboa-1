@@ -17,6 +17,26 @@
 
 ---
 
+## `v0.1.52` — 2026-11-29
+- **Tolerant INI Preamble & Divider Banner Sanitization (`lib/multistream/config.py`):** Added `_sanitize_ini_orphan_lines()` in both `_parse_ini_text_tolerant()` and `_sanitize_parms_for_json_ini()` so accidentally uncommented lines before the first `[section]` header (such as `==========================================================` on line 1) or uncommented decorative divider lines inside sections are logged as warnings (`CONFIG_INI_ORPHAN_PREAMBLE_IGNORED` / `CONFIG_INI_DECORATIVE_BANNER_IGNORED`) and treated as comments instead of crashing startup with `configparser.MissingSectionHeaderError` or `ParsingError`. Files with zero `[section]` headers still raise `MissingSectionHeaderError`. Zero changes to trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.51` — 2026-11-29
+- **Analyze Day Optimizer Live-Risk & Spread-Noise Guardrails (`lib/multistream/analytics/day_analysis.py`):** Added `_is_safe_day_parms_candidate()` and `_min_realistic_trailing_dd_pct()` across all synthesis stages (seeding, coordinate ascent, and parsimony pruning) to eliminate backtest/simulator bias:
+  - **Stop-Loss Preservation & Coupled Widening:** Prevents Analyze Day from recommending `stop_loss_enabled = false` when enabled in the baseline (which previously exploited `actual_close` simulator fallback with zero tail risk), adds realistic wider `(stop_loss_pct, stop_loss_hard_pct)` seeds and coupled Stage-2 search, and enforces `stop_loss_hard_pct >= stop_loss_pct`.
+  - **Spread-Aware Trailing Drawdown Floor & Upside Guard:** Removed sub-spread `0.5%–2.0%` drawdown grid points, enforces `trailing_drawdown_pct >= max(2.5%, min(max_spread_pct, 4.0%))` and `trailing_drawdown_pct < trailing_activation_pct` on changed recommendations, and prohibits disabling both `profit_target_enabled` and `trailing_stop_enabled` simultaneously.
+  - **Guardrail Telemetry & Docs Sync (`docs/FRONTEND_DASHBOARD.md`, `docs/CHANGELOG.md`, `release_files.txt`):** Added read-only `optimizer_guardrails` metadata to `GET /api/analyze-day` responses with zero changes to live order execution, risk filters, or `lib/parms.ini`.
+
+---
+
+## `v0.1.50` — 2026-11-29
+- **`findthewinners.py` Modularization & Shared Analytics Utilities (`findthewinners.py`, `lib/findthewinners/`, `lib/multistream/chain_utils.py`, `lib/multistream/time_utils.py`, `lib/multistream/analytics/strike_analysis.py`):** Split the 4,171-line `findthewinners.py` monolith into a thin ~150-line backward-compatible CLI facade backed by `lib/findthewinners/` (`common.py`, `config.py`, `loaders.py`, `bars.py`, `analyzer.py`, `strategy.py`, `reporting.py`, `cli.py`). Extracted shared option-chain metadata parsing, strike-rank labels, and spot-inference helpers into `lib/multistream/chain_utils.py` (reused by both live `strike_analysis.py` and `lib/findthewinners/`), reused `lib/multistream/occ_utils.py` (OCC & DXLink conversion) and `lib/multistream/time_utils.py` (with optional `pandas_market_calendars` weekday fallback so standalone CLI execution works with or without `.venv`).
+- **INI Comparison & Redaction Utilities (`compare_parms.py`, `redact_parms.py`):** Added standalone CLI scripts to diff two `parms.ini` files side by side while ignoring comments and secrets (`compare_parms.py`) and to generate a secret-redacted `<filename>.redacted` copy (`redact_parms.py`).
+- **Release Manifest Persistence & Deployment Scripts (`sh/update_and_deploy.sh`, `sh/download_release.sh`, `release_files.txt`, `README.md`, `docs/DEPLOYMENT_AND_OPERATIONS.md`):** Updated `update_and_deploy.sh` and `download_release.sh` to persist the freshly downloaded `release_files.txt` directly into `/home/billt/jboa-1/src/release_files.txt` (and `/home/billt/Downloads/release_files.txt`) with `--manifest FILE` and `--local-manifest` overrides; zero changes to trading/risk logic or `lib/parms.ini`.
+
+---
+
 ## `v0.1.49` — 2026-11-29
 - **Dashboard Static Asset Modularization (`lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/`):** Extracted all inline CSS and ~7,830 lines of inline JavaScript from `dashboard.html` (reducing `dashboard.html` from 8,935 lines to **1,108 lines**) into five dedicated static files served via Flask under `/static/<filename>` with `?v=__APP_VERSION__` cache busting and a lightweight inline `window.__DASHBOARD_CONFIG__` bootstrap object:
   - `static/dashboard.css`: Custom typography, scrollbar, and Mermaid pan/zoom/expand styles.

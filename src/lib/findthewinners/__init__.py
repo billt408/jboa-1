@@ -1,0 +1,137 @@
+"""Modular post-session option strike winner analyzer package (lib/findthewinners).
+
+Reuses shared OCC symbol parsing, timezone/NYSE session bounds, and option-chain
+metadata/spot-inference helpers from ``lib.multistream`` to prevent drift between
+live dashboard strike analytics and post-session backtesting.
+"""
+
+from __future__ import annotations
+
+from lib.findthewinners.analyzer import analyze_session_winners
+from lib.findthewinners.bars import (
+    _fetch_option_bars_alpaca,
+    _fetch_option_bars_tastytrade,
+    _lookup_bar_carry_forward,
+    _lookup_bar_near,
+    _lookup_session_end_bar,
+)
+from lib.findthewinners.cli import main, parse_args
+from lib.findthewinners.common import (
+    CLOSE_TIME,
+    HOLD_DURATION_BUCKETS,
+    MARKET_TZ,
+    MINUTE,
+    OPEN_TIME,
+    OPTION_CONTRACT_SYMBOL_RE,
+    UTC,
+    _CHAIN_TZ_ABBR_MAP,
+    _OPTIONCHAIN_BUY_RE,
+    _OPTIONCHAIN_SELL_RE,
+    _OPTION_KV_KEY_RE,
+    _OPTION_LOG_HEADER_RE,
+    _STRIKE_RANK_LABELS,
+    _TIMEZONE_ALIASES,
+    _avg_or_none,
+    _fmt_dollars,
+    _fmt_opt,
+    _fmt_pct,
+    _infer_spot_from_chain_snapshot,
+    _median_or_none,
+    _opt_parse_utc,
+    _opt_safe_float,
+    _parse_chain_tz_stamp,
+    _parse_occ_contract,
+    _parse_optionchain_file_meta,
+    _quantile_or_none,
+    _resolve_display_timezone,
+    _to_dxlink_option_symbol,
+    _to_dxlink_option_symbol_standalone,
+    as_utc,
+    minute_utc,
+    session_bounds,
+    session_bounds_for_dt,
+)
+from lib.findthewinners.config import (
+    _resolve_default_paths,
+    _strip_ini_value,
+    load_standalone_config,
+)
+from lib.findthewinners.loaders import (
+    _load_minute_summary_kinematics_index,
+    _parse_option_log_timestamp,
+    _read_logged_trades,
+)
+from lib.findthewinners.reporting import (
+    format_entry_diagnostics,
+    format_full_report,
+    format_overall_strategy_summary,
+    format_winners_only_summary,
+)
+from lib.findthewinners.strategy import (
+    _cand_return_at_horizon,
+    _compute_entry_diagnostics,
+    _compute_overall_strategy_summary,
+    _pick_ex_ante_candidate,
+    _summarize_peak_timing,
+    _summarize_rule_outcomes,
+)
+
+__all__ = [
+    "CLOSE_TIME",
+    "HOLD_DURATION_BUCKETS",
+    "MARKET_TZ",
+    "MINUTE",
+    "OPEN_TIME",
+    "OPTION_CONTRACT_SYMBOL_RE",
+    "UTC",
+    "_CHAIN_TZ_ABBR_MAP",
+    "_OPTIONCHAIN_BUY_RE",
+    "_OPTIONCHAIN_SELL_RE",
+    "_OPTION_KV_KEY_RE",
+    "_OPTION_LOG_HEADER_RE",
+    "_STRIKE_RANK_LABELS",
+    "_TIMEZONE_ALIASES",
+    "_avg_or_none",
+    "_cand_return_at_horizon",
+    "_compute_entry_diagnostics",
+    "_compute_overall_strategy_summary",
+    "_fetch_option_bars_alpaca",
+    "_fetch_option_bars_tastytrade",
+    "_fmt_dollars",
+    "_fmt_opt",
+    "_fmt_pct",
+    "_infer_spot_from_chain_snapshot",
+    "_load_minute_summary_kinematics_index",
+    "_lookup_bar_carry_forward",
+    "_lookup_bar_near",
+    "_lookup_session_end_bar",
+    "_median_or_none",
+    "_opt_parse_utc",
+    "_opt_safe_float",
+    "_parse_chain_tz_stamp",
+    "_parse_occ_contract",
+    "_parse_option_log_timestamp",
+    "_parse_optionchain_file_meta",
+    "_pick_ex_ante_candidate",
+    "_quantile_or_none",
+    "_read_logged_trades",
+    "_resolve_default_paths",
+    "_resolve_display_timezone",
+    "_strip_ini_value",
+    "_summarize_peak_timing",
+    "_summarize_rule_outcomes",
+    "_to_dxlink_option_symbol",
+    "_to_dxlink_option_symbol_standalone",
+    "analyze_session_winners",
+    "as_utc",
+    "format_entry_diagnostics",
+    "format_full_report",
+    "format_overall_strategy_summary",
+    "format_winners_only_summary",
+    "load_standalone_config",
+    "main",
+    "minute_utc",
+    "parse_args",
+    "session_bounds",
+    "session_bounds_for_dt",
+]
