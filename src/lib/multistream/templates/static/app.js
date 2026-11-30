@@ -719,14 +719,15 @@ async function fetchAllData(manual = false) {
         const contractsOpen = contractsModal && !contractsModal.classList.contains('hidden');
         const logsModal = document.getElementById('optionLogsModal');
         const logsOpen = logsModal && !logsModal.classList.contains('hidden');
-        const logsFetchSeq = logsOpen ? ++_optionLogsReqSeq : 0;
+        const shouldPollLogs = logsOpen && !_optionLogsInFlight;
+        const logsFetchSeq = shouldPollLogs ? ++_optionLogsReqSeq : 0;
         if (contractsOpen) {
             jobs.push(_fetchWithTimeout('/api/option-history', { cache: 'no-store' }, 15000).then(_jsonIfOk).catch(() => null));
         } else {
             jobs.push(Promise.resolve(null));
         }
-        if (logsOpen) {
-            jobs.push(_fetchWithTimeout(buildOptionLogsQueryUrl(40000), { cache: 'no-store' }, 20000).then(_jsonIfOk).catch(() => null));
+        if (shouldPollLogs) {
+            jobs.push(_fetchWithTimeout(buildOptionLogsQueryUrl(optionLogDisplayLimit), { cache: 'no-store' }, 20000).then(_jsonIfOk).catch(() => null));
         } else {
             jobs.push(Promise.resolve(null));
         }
@@ -748,7 +749,7 @@ async function fetchAllData(manual = false) {
             latestOptionHistory = optRes;
             renderOptionDrilldown();
         }
-        if (logsOpen && optLogsRes && optLogsRes.status === 'ok' && logsFetchSeq === _optionLogsReqSeq) {
+        if (shouldPollLogs && optLogsRes && optLogsRes.status === 'ok' && logsFetchSeq === _optionLogsReqSeq) {
             latestOptionLogs = optLogsRes;
             renderOptionLogsPanel();
         }

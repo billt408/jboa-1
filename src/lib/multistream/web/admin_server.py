@@ -737,13 +737,18 @@ class AdminCliProvider(AdminTlsAuthMixin):
         @app.get("/api/option-logs")
         def get_option_logs():
             try:
-                raw_limit = request.args.get("limit", "40000")
+                raw_limit = request.args.get("limit", "500")
                 parsed_limit = int(raw_limit)
                 limit = (
-                    0 if parsed_limit <= 0 else max(20, min(100000, parsed_limit))
+                    500 if parsed_limit <= 0 else max(20, min(5000, parsed_limit))
                 )
             except (TypeError, ValueError):
-                limit = 40000
+                limit = 500
+            try:
+                raw_offset = request.args.get("offset", "0")
+                offset = max(0, int(raw_offset))
+            except (TypeError, ValueError):
+                offset = 0
             try:
                 raw_per_file = request.args.get("limit_per_file", "50000")
                 limit_per_file = max(1000, min(200000, int(raw_per_file)))
@@ -781,6 +786,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 search_query=search_query,
                 start_epoch=start_epoch,
                 stop_epoch=stop_epoch,
+                offset=offset,
             )
             return (
                 jsonify(
@@ -801,6 +807,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                             else None
                         ),
                         "limit": limit,
+                        "offset": offset,
                         "limit_per_file": limit_per_file,
                     },
                     **payload,

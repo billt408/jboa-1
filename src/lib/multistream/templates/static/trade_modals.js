@@ -155,8 +155,13 @@ let optionLogFocusEpochMs = null; // target epoch ms to highlight & scroll into 
 let _optionLogTimeFromDrilldown = false;
 let _optionLogsAbortCtrl = null;
 let _optionLogsReqSeq = 0;
+let _optionLogsInFlight = false;
 let _optionLogSearchDebounce = null;
 let _optionLogTimeDebounce = null;
+const OPTION_LOGS_PAGE_SIZE = 500;
+const OPTION_LOGS_MAX_LIMIT = 5000;
+let optionLogDisplayLimit = OPTION_LOGS_PAGE_SIZE;
+let _cachedBrowserTzInfo = null;
 let activeOptionHistoryPoints = [];
 
 
@@ -319,6 +324,7 @@ function selectOptionContractItem(key) {
 }
 
 function _getBrowserTzInfo() {
+    if (_cachedBrowserTzInfo) return _cachedBrowserTzInfo;
     let tzName = 'Local';
     let tzAbbr = 'LOCAL';
     try {
@@ -329,7 +335,8 @@ function _getBrowserTzInfo() {
         const tzPart = parts.find(p => p.type === 'timeZoneName');
         if (tzPart && tzPart.value) tzAbbr = tzPart.value;
     } catch (_) {}
-    return { tzName, tzAbbr };
+    _cachedBrowserTzInfo = { tzName, tzAbbr };
+    return _cachedBrowserTzInfo;
 }
 
 function _parseLocalDateTimeInputToEpochMs(val, isStop = false) {
@@ -361,7 +368,7 @@ function _formatEpochMsToLocalDateTimeInput(epochMs) {
     return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
-function _formatLogTimeInBrowserTz(entry) {
+function _formatLogTimeInBrowserTz(entry, cachedTzAbbr = null) {
     const epMs = entry && typeof entry.timestamp_epoch_ms === 'number' && Number.isFinite(entry.timestamp_epoch_ms) && entry.timestamp_epoch_ms > 0
         ? entry.timestamp_epoch_ms
         : null;
@@ -373,16 +380,17 @@ function _formatLogTimeInBrowserTz(entry) {
     const pad2 = (n) => String(n).padStart(2, '0');
     const shortLabel = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
     const fullLocal = `${d.getFullYear()}-${shortLabel}`;
-    const { tzAbbr } = _getBrowserTzInfo();
+    const tzAbbr = cachedTzAbbr || _getBrowserTzInfo().tzAbbr;
     return {
         shortLabel,
         title: `${fullLocal} ${tzAbbr} (UTC: ${d.toISOString()})`,
     };
 }
 
-function buildOptionLogsQueryUrl(limit = 40000) {
+function buildOptionLogsQueryUrl(limit = optionLogDisplayLimit) {
+    const safeLimit = Math.max(20, Math.min(OPTION_LOGS_MAX_LIMIT, Number(limit) || OPTION_LOGS_PAGE_SIZE));
     const params = new URLSearchParams();
-    params.set('limit', String(limit));
+    params.set('limit', String(safeLimit));
     params.set('limit_per_file', '50000');
     params.set('stream', optionLogStreamFilter || 'all');
     params.set('decision', optionLogDecisionFilter || 'all');
@@ -773,6 +781,7 @@ async function openOptionLogsPanel(symbolFilter = '', opts = null) {
     const stopInp = document.getElementById('optLogStopInput');
     if (startInp) startInp.value = optionLogStartFilter;
     if (stopInp) stopInp.value = optionLogStopFilter;
+    optionLogDisplayLimit = OPTION_LOGS_PAGE_SIZE;
     const modal = document.getElementById('optionLogsModal');
     if (modal) {
         modal.classList.remove('hidden');
@@ -792,6 +801,10 @@ function closeOptionLogsModal() {
         clearTimeout(_optionLogTimeDebounce);
         _optionLogTimeDebounce = null;
     }
+    if (_optionLogsAbortCtrl) {
+        try { _optionLogsAbortCtrl.abort(); } catch (_) {}
+        _optionLogsAbortCtrl = null;
+    }
     const modal = document.getElementById('optionLogsModal');
     if (modal) modal.classList.add('hidden');
 }
@@ -804,12 +817,16 @@ async function fetchOptionLogs(resetScroll = false) {
     if (_optionLogsAbortCtrl) {
         try { _optionLogsAbortCtrl.abort(); } catch (_) {}
     }
-    _optionLogsAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    _optionLogsAbortCtrl = ctrl;
     const reqSeq = ++_optionLogsReqSeq;
+    _optionLogsInFlight = true;
+    let timedOut = false;
+    const timeoutId = ctrl ? setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (_) {} }, 25000) : null;
     try {
         const fetchOpts = { cache: 'no-store' };
-        if (_optionLogsAbortCtrl) fetchOpts.signal = _optionLogsAbortCtrl.signal;
-        const res = await fetch(buildOptionLogsQueryUrl(40000), fetchOpts);
+        if (ctrl) fetchOpts.signal = ctrl.signal;
+        const res = await fetch(buildOptionLogsQueryUrl(optionLogDisplayLimit), fetchOpts);
         const data = await res.json();
         if (reqSeq !== _optionLogsReqSeq) return;
         if (res.ok && data && data.status === 'ok') {
@@ -819,27 +836,43 @@ async function fetchOptionLogs(resetScroll = false) {
             logsEl.innerHTML = `<div class="text-xs text-rose-400 text-center py-10">Failed to load logs: ${escSvg((data && data.message) || 'Unknown error')}</div>`;
         }
     } catch (err) {
-        if (err && err.name === 'AbortError') return;
-        if (logsEl) {
-            logsEl.innerHTML = `<div class="text-xs text-rose-400 text-center py-10">Error loading logs: ${escSvg(err.message)}</div>`;
+        if (err && err.name === 'AbortError' && !timedOut) return;
+        if (logsEl && !latestOptionLogs) {
+            const msg = timedOut ? 'Request timed out while reading log files — click Refresh Logs to retry.' : (err.message || 'Network error');
+            logsEl.innerHTML = `<div class="text-xs text-rose-400 text-center py-10">Error loading logs: ${escSvg(msg)}</div>`;
+        }
+    } finally {
+        if (timeoutId) clearTimeout(timeoutId);
+        if (reqSeq === _optionLogsReqSeq) {
+            _optionLogsInFlight = false;
+            if (_optionLogsAbortCtrl === ctrl) _optionLogsAbortCtrl = null;
         }
     }
 }
 
+function loadMoreOptionLogs() {
+    if (optionLogDisplayLimit >= OPTION_LOGS_MAX_LIMIT) return;
+    optionLogDisplayLimit = Math.min(OPTION_LOGS_MAX_LIMIT, optionLogDisplayLimit + OPTION_LOGS_PAGE_SIZE);
+    fetchOptionLogs(false);
+}
+
 function setOptionLogStreamFilter(val) {
     optionLogStreamFilter = val || 'all';
+    optionLogDisplayLimit = OPTION_LOGS_PAGE_SIZE;
     renderOptionLogsPanel(false, true);
     fetchOptionLogs(true);
 }
 
 function setOptionLogDecisionFilter(val) {
     optionLogDecisionFilter = val || 'all';
+    optionLogDisplayLimit = OPTION_LOGS_PAGE_SIZE;
     renderOptionLogsPanel(false, true);
     fetchOptionLogs(true);
 }
 
 function setOptionLogSearchFilter(val) {
     optionLogSearchFilter = String(val || '').trim().toUpperCase();
+    optionLogDisplayLimit = OPTION_LOGS_PAGE_SIZE;
     renderOptionLogsPanel(true, true);
     if (_optionLogSearchDebounce) {
         clearTimeout(_optionLogSearchDebounce);
@@ -870,6 +903,7 @@ function setOptionLogStartFilter(val) {
     optionLogStartFilter = String(val || '').trim();
     optionLogFocusEpochMs = null;
     _optionLogTimeFromDrilldown = false;
+    optionLogDisplayLimit = OPTION_LOGS_PAGE_SIZE;
     renderOptionLogsPanel(false, true);
     _scheduleOptionLogTimeFetch();
 }
@@ -878,6 +912,7 @@ function setOptionLogStopFilter(val) {
     optionLogStopFilter = String(val || '').trim();
     optionLogFocusEpochMs = null;
     _optionLogTimeFromDrilldown = false;
+    optionLogDisplayLimit = OPTION_LOGS_PAGE_SIZE;
     renderOptionLogsPanel(false, true);
     _scheduleOptionLogTimeFetch();
 }
@@ -887,6 +922,7 @@ function clearOptionLogTimeFilters() {
     optionLogStopFilter = '';
     optionLogFocusEpochMs = null;
     _optionLogTimeFromDrilldown = false;
+    optionLogDisplayLimit = OPTION_LOGS_PAGE_SIZE;
     const startInp = document.getElementById('optLogStartInput');
     const stopInp = document.getElementById('optLogStopInput');
     if (startInp) startInp.value = '';
@@ -1051,7 +1087,7 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
         const symLabel = e.symbol && e.symbol !== 'none' ? e.symbol : '--';
         const contractLabel = e.contract && e.contract !== 'n/a' && e.contract !== 'none' && e.contract !== symLabel ? e.contract : '';
         const reasonText = e.reason || e.raw_message || e.event || '';
-        const timeFmt = _formatLogTimeInBrowserTz(e);
+        const timeFmt = _formatLogTimeInBrowserTz(e, browserTzAbbr);
         const rowCls = isFocusRow
             ? 'bg-emerald-500/15 hover:bg-emerald-500/20 align-top border-b border-emerald-500/40 ring-1 ring-inset ring-emerald-400/40'
             : 'hover:bg-slate-900/70 align-top border-b border-slate-800/50';
@@ -1111,11 +1147,13 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
     }
 
     const totalMatched = hasServerCounts ? Number(srvCounts.matched ?? filtered.length) : searchMatched.length;
+    const hasMoreRows = hasServerCounts && Boolean(srvCounts.has_more) && totalMatched > filtered.length;
+    const canLoadMore = hasMoreRows && optionLogDisplayLimit < OPTION_LOGS_MAX_LIMIT;
     const rowBadge = document.getElementById('optLogsRowBadge');
     if (rowBadge) {
         rowBadge.textContent = filtered.length === totalMatched
-            ? `${filtered.length} ${filtered.length === 1 ? 'row' : 'rows'}`
-            : `${filtered.length} / ${totalMatched} rows`;
+            ? `${filtered.length.toLocaleString()} ${filtered.length === 1 ? 'row' : 'rows'}`
+            : `Showing ${filtered.length.toLocaleString()} of ${totalMatched.toLocaleString()} rows`;
     }
     const fileSubtitle = document.getElementById('optLogsFileSubtitle');
     if (fileSubtitle) {
@@ -1126,14 +1164,14 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
 
     const filterPillsHtml = `
         <div class="inline-flex rounded-lg bg-slate-950 p-0.5 border border-slate-800">
-            <button type="button" onclick="setOptionLogStreamFilter('all')" class="${streamBtnCls('all')}">All (${countAllSide})</button>
-            <button type="button" onclick="setOptionLogStreamFilter('BUY')" class="${streamBtnCls('BUY')}">Buy (${countBuySide})</button>
-            <button type="button" onclick="setOptionLogStreamFilter('SELL')" class="${streamBtnCls('SELL')}">Sell (${countSellSide})</button>
+            <button type="button" onclick="setOptionLogStreamFilter('all')" class="${streamBtnCls('all')}">All (${countAllSide.toLocaleString()})</button>
+            <button type="button" onclick="setOptionLogStreamFilter('BUY')" class="${streamBtnCls('BUY')}">Buy (${countBuySide.toLocaleString()})</button>
+            <button type="button" onclick="setOptionLogStreamFilter('SELL')" class="${streamBtnCls('SELL')}">Sell (${countSellSide.toLocaleString()})</button>
         </div>
         <div class="inline-flex rounded-lg bg-slate-950 p-0.5 border border-slate-800">
             <button type="button" onclick="setOptionLogDecisionFilter('all')" class="${decBtnCls('all')}">All Decisions</button>
-            <button type="button" onclick="setOptionLogDecisionFilter('QUALIFIED')" class="${decBtnCls('QUALIFIED')}">Qualified / Orders (${countQualified})</button>
-            <button type="button" onclick="setOptionLogDecisionFilter('REJECTED')" class="${decBtnCls('REJECTED')}">Rejected / Hold (${countRejected})</button>
+            <button type="button" onclick="setOptionLogDecisionFilter('QUALIFIED')" class="${decBtnCls('QUALIFIED')}">Qualified / Orders (${countQualified.toLocaleString()})</button>
+            <button type="button" onclick="setOptionLogDecisionFilter('REJECTED')" class="${decBtnCls('REJECTED')}">Rejected / Hold (${countRejected.toLocaleString()})</button>
         </div>
     `;
     const clearBtnHtml = optionLogSearchFilter
@@ -1142,11 +1180,34 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
     const timeClearBtnHtml = (optionLogStartFilter || optionLogStopFilter)
         ? `<button type="button" onclick="clearOptionLogTimeFilters()" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px] font-semibold whitespace-nowrap" title="Clear Start &amp; Stop date/time filters">Clear</button>`
         : '';
-    const showOptLogRsi30 = true;
     const emptyMsg = (startMs !== null && stopMs !== null && startMs > stopMs)
         ? 'Start date/time is after Stop date/time — adjust the range to view rows.'
         : 'No log entries match the current filter.';
-    const finalRowsHtml = rowsHtml || `<tr><td colspan="12" class="px-4 py-10 text-center text-slate-500">${emptyMsg}</td></tr>`;
+    const loadMoreRowHtml = hasMoreRows
+        ? (canLoadMore
+            ? `<tr class="bg-slate-950/80 border-t border-slate-800"><td colspan="12" class="px-4 py-3 text-center"><span class="text-slate-400 mr-3">Showing newest ${filtered.length.toLocaleString()} of ${totalMatched.toLocaleString()} matching rows</span><button type="button" onclick="loadMoreOptionLogs()" class="px-3 py-1 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/45 text-indigo-200 border border-indigo-500/40 text-[11px] font-semibold transition">Load +${Math.min(OPTION_LOGS_PAGE_SIZE, OPTION_LOGS_MAX_LIMIT - optionLogDisplayLimit)} Older Rows</button></td></tr>`
+            : `<tr class="bg-slate-950/80 border-t border-slate-800"><td colspan="12" class="px-4 py-3 text-center text-slate-400">Showing newest ${filtered.length.toLocaleString()} of ${totalMatched.toLocaleString()} matching rows (display cap reached — use Start/Stop or search filters to narrow older entries).</td></tr>`)
+        : '';
+    const finalRowsHtml = rowsHtml
+        ? `${rowsHtml}${loadMoreRowHtml}`
+        : `<tr><td colspan="12" class="px-4 py-10 text-center text-slate-500">${emptyMsg}</td></tr>`;
+
+    const firstRow = filtered.length > 0 ? filtered[0] : null;
+    const lastRow = filtered.length > 0 ? filtered[filtered.length - 1] : null;
+    const renderSig = [
+        filtered.length,
+        totalMatched,
+        hasMoreRows ? 1 : 0,
+        optionLogDisplayLimit,
+        focusRowIdx,
+        optionLogStreamFilter,
+        optionLogDecisionFilter,
+        q,
+        startMs ?? '',
+        stopMs ?? '',
+        firstRow ? `${firstRow.timestamp_epoch_ms}|${firstRow.stream}|${firstRow.symbol}|${firstRow.decision}` : '',
+        lastRow ? `${lastRow.timestamp_epoch_ms}|${lastRow.stream}|${lastRow.symbol}|${lastRow.decision}` : '',
+    ].join('::');
 
     const existingTbody = document.getElementById('optLogsTableBody');
     const existingFilterPills = document.getElementById('optLogsFilterPills');
@@ -1182,9 +1243,9 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
         if (stopInp && !wasStopFocused && stopInp.value !== optionLogStopFilter) {
             stopInp.value = optionLogStopFilter;
         }
-        if (existingTbody.dataset.lastHtml !== finalRowsHtml) {
+        if (existingTbody.dataset.renderSig !== renderSig) {
             existingTbody.innerHTML = finalRowsHtml;
-            existingTbody.dataset.lastHtml = finalRowsHtml;
+            existingTbody.dataset.renderSig = renderSig;
         }
         if (resetScroll) {
             const focusRow = document.getElementById('optLogFocusRow');
@@ -1256,7 +1317,7 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
         const newTimeClearWrap = document.getElementById('optLogsTimeClearWrap');
         if (newTimeClearWrap) newTimeClearWrap.dataset.lastHtml = timeClearBtnHtml;
         const newTbody = document.getElementById('optLogsTableBody');
-        if (newTbody) newTbody.dataset.lastHtml = finalRowsHtml;
+        if (newTbody) newTbody.dataset.renderSig = renderSig;
         const scrollBox = document.getElementById('optLogsScrollContainer');
         if (scrollBox) {
             if (resetScroll) {

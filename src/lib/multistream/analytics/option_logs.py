@@ -6,9 +6,15 @@ All mutable INI/env settings are read dynamically through ``lib.multistream.conf
 
 import math
 import re
+import threading
+from collections import OrderedDict, deque
 from datetime import datetime, timezone
 
 from lib.multistream import config as _cfg
+
+_OPTION_LOG_FILE_CACHE_LOCK = threading.Lock()
+_OPTION_LOG_FILE_CACHE: "OrderedDict[tuple, tuple]" = OrderedDict()
+_OPTION_LOG_FILE_CACHE_MAX_ENTRIES = 128
 
 __all__ = [
     "_OPTION_BUY_ANALYSIS_RE",
@@ -414,18 +420,100 @@ def _parse_option_log_bound_epoch(raw_ms=None, raw_iso=None, is_stop: bool = Fal
     return None
 
 
+def _load_cached_option_log_file(path, stream: str, per_file_cap: int):
+    """Parse (or return cached) records for a single option buyer/seller log file.
+
+    Cache invalidates automatically on file mtime_ns, st_size, per_file_cap, or DISPLAY_TZ change.
+    Cached record dicts are treated as immutable; callers must copy before mutating.
+    """
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+
+    tz_key = str(getattr(_cfg, "DISPLAY_TZ", "UTC"))
+    cache_key = (str(path), stream, int(per_file_cap), tz_key)
+    sig = (getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)), st.st_size)
+
+    with _OPTION_LOG_FILE_CACHE_LOCK:
+        cached = _OPTION_LOG_FILE_CACHE.get(cache_key)
+        if cached is not None and cached[0] == sig:
+            _OPTION_LOG_FILE_CACHE.move_to_end(cache_key)
+            return cached[1]
+
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            tail_lines = deque(f, maxlen=per_file_cap)
+    except OSError:
+        return None
+
+    if not tail_lines:
+        records_tuple = ()
+    else:
+        file_records = []
+        utc_votes = 0
+        disp_votes = 0
+        line_seq = 0
+        for raw in tail_lines:
+            line_seq += 1
+            parsed = _parse_option_log_line(raw, stream=stream, seq=line_seq)
+            if parsed is not None:
+                hint = _normalize_option_log_record_tz(parsed)
+                if hint == "utc":
+                    utc_votes += 1
+                elif hint == "display":
+                    disp_votes += 1
+                file_records.append((parsed, hint))
+
+        file_is_utc = utc_votes > 0 and utc_votes > disp_votes
+        normalized = []
+        for parsed, hint in file_records:
+            if hint is None and file_is_utc:
+                _normalize_option_log_record_tz(parsed, force_utc_source=True)
+            parsed["_epoch"] = parsed["_sort_key"][0]
+            parsed["_line_seq"] = parsed["_seq"]
+            parsed["_is_qualified"] = _option_log_is_qualified(parsed)
+            parsed["_is_rejected"] = _option_log_is_rejected(parsed)
+            parsed["_search_blob"] = (
+                f"{parsed.get('symbol', '')} {parsed.get('contract', '')} "
+                f"{parsed.get('provider', '')} {parsed.get('reason', '')} "
+                f"{parsed.get('event', '')}"
+            ).upper()
+            normalized.append(parsed)
+        records_tuple = tuple(normalized)
+
+    with _OPTION_LOG_FILE_CACHE_LOCK:
+        _OPTION_LOG_FILE_CACHE[cache_key] = (sig, records_tuple)
+        _OPTION_LOG_FILE_CACHE.move_to_end(cache_key)
+        while len(_OPTION_LOG_FILE_CACHE) > _OPTION_LOG_FILE_CACHE_MAX_ENTRIES:
+            _OPTION_LOG_FILE_CACHE.popitem(last=False)
+
+    return records_tuple
+
+
+def _export_option_log_record(rec: dict) -> dict:
+    """Create a JSON-safe shallow copy of a cached record without internal metadata."""
+    out = {
+        k: v
+        for k, v in rec.items()
+        if not k.startswith("_") and k != "raw_message"
+    }
+    if not out.get("reason") and rec.get("raw_message"):
+        out["raw_message"] = rec["raw_message"]
+    return out
+
+
 def read_option_analysis_logs(
     limit_per_file: int = 50000,
-    max_total_entries: int = 40000,
+    max_total_entries: int = 500,
     stream_filter: str = "all",
     decision_filter: str = "all",
     search_query: str = "",
     start_epoch: float = None,
     stop_epoch: float = None,
+    offset: int = 0,
 ):
-    """Read, filter, merge, and interleave all Option Buyer & Option Seller log files (newest first)."""
-    from collections import deque
-
+    """Read, filter, merge, and paginate Option Buyer & Option Seller log files (newest first)."""
     tx_tag = str(_cfg.OPTION_TRANSACTION_PROVIDER or "alpaca").strip().upper() or "ALPACA"
     buyer_candidates = _list_provider_option_log_files(
         "option_buyer", f"{tx_tag}-OPTION_BUYER-"
@@ -435,12 +523,16 @@ def read_option_analysis_logs(
     )
 
     try:
-        requested_limit = int(max_total_entries or 40000)
+        requested_limit = int(max_total_entries if max_total_entries is not None else 500)
     except (TypeError, ValueError):
-        requested_limit = 40000
-    per_file_cap = max(int(limit_per_file or 50000), 50000)
-    # Allow 0 for unlimited, otherwise up to 100,000 rows per stream
-    stream_cap = 0 if requested_limit <= 0 else max(20, min(100000, requested_limit))
+        requested_limit = 500
+    per_file_cap = max(1000, min(200000, int(limit_per_file or 50000)))
+    # Keep single HTTP response bounded so browser rendering never freezes
+    page_limit = 500 if requested_limit <= 0 else max(20, min(5000, requested_limit))
+    try:
+        safe_offset = max(0, int(offset or 0))
+    except (TypeError, ValueError):
+        safe_offset = 0
 
     norm_stream = str(stream_filter or "all").strip().upper()
     if norm_stream not in {"BUY", "SELL"}:
@@ -454,98 +546,67 @@ def read_option_analysis_logs(
 
     by_stream = {"BUY": [], "SELL": []}
     active_files = {"BUY": [], "SELL": []}
-    seq = 0
 
     for stream, paths in (("BUY", buyer_candidates), ("SELL", seller_candidates)):
         file_has_records = set()
-        for path in reversed(paths):
-            try:
-                with open(path, "r", encoding="utf-8", errors="replace") as f:
-                    tail_lines = deque(f, maxlen=per_file_cap)
-            except OSError:
-                continue
-
-            if not tail_lines:
+        # Iterate oldest -> newest so file_idx preserves chronological order across files
+        for file_idx, path in enumerate(reversed(paths)):
+            records = _load_cached_option_log_file(path, stream, per_file_cap)
+            if not records:
                 continue
             file_has_records.add(path)
 
-            file_records = []
-            utc_votes = 0
-            disp_votes = 0
-            for raw in tail_lines:
-                seq += 1
-                parsed = _parse_option_log_line(raw, stream=stream, seq=seq)
-                if parsed is not None:
-                    hint = _normalize_option_log_record_tz(parsed)
-                    if hint == "utc":
-                        utc_votes += 1
-                    elif hint == "display":
-                        disp_votes += 1
-                    file_records.append((parsed, hint))
-
-            file_is_utc = utc_votes > 0 and utc_votes > disp_votes
-            for parsed, hint in file_records:
-                if hint is None and file_is_utc:
-                    _normalize_option_log_record_tz(parsed, force_utc_source=True)
-                row_epoch = parsed["_sort_key"][0]
+            dest = by_stream[stream]
+            for rec in records:
+                row_epoch = rec["_epoch"]
                 if start_epoch is not None and (row_epoch <= 0.0 or row_epoch < start_epoch):
                     continue
                 if stop_epoch is not None and (row_epoch <= 0.0 or row_epoch > stop_epoch):
                     continue
-                if q_upper:
-                    haystack = (
-                        f"{parsed.get('symbol', '')} {parsed.get('contract', '')} "
-                        f"{parsed.get('provider', '')} {parsed.get('reason', '')} "
-                        f"{parsed.get('event', '')}"
-                    ).upper()
-                    if q_upper not in haystack:
-                        continue
-                by_stream[stream].append(parsed)
+                if q_upper and q_upper not in rec["_search_blob"]:
+                    continue
+                dest.append((row_epoch, file_idx, rec["_line_seq"], rec))
 
         active_files[stream] = [p for p in paths if p in file_has_records]
 
-    all_entries = by_stream["BUY"] + by_stream["SELL"]
+    # Tallies across ALL matching files before paginating
+    count_buy_side = 0
+    count_sell_side = 0
+    count_qualified = 0
+    count_rejected = 0
+    matched_rows = []
 
-    # Tallies across ALL matching files before slicing
-    side_pool = [
-        r
-        for r in all_entries
-        if norm_decision == "ALL"
-        or (norm_decision == "QUALIFIED" and _option_log_is_qualified(r))
-        or (norm_decision == "REJECTED" and _option_log_is_rejected(r))
-    ]
-    count_all_side = len(side_pool)
-    count_buy_side = sum(1 for r in side_pool if r["stream"] == "BUY")
-    count_sell_side = sum(1 for r in side_pool if r["stream"] == "SELL")
-
-    dec_pool = [
-        r for r in all_entries if norm_stream == "ALL" or r["stream"] == norm_stream
-    ]
-    count_qualified = sum(1 for r in dec_pool if _option_log_is_qualified(r))
-    count_rejected = sum(1 for r in dec_pool if _option_log_is_rejected(r))
-
-    # Apply stream_cap INDEPENDENTLY to BUY and SELL so BUY never starves SELL
-    selected = []
     for st_name in ("BUY", "SELL"):
-        if norm_stream not in {"ALL", st_name}:
-            continue
-        st_rows = [
-            r
-            for r in by_stream[st_name]
-            if norm_decision == "ALL"
-            or (norm_decision == "QUALIFIED" and _option_log_is_qualified(r))
-            or (norm_decision == "REJECTED" and _option_log_is_rejected(r))
-        ]
-        st_rows.sort(key=lambda r: r["_sort_key"], reverse=True)
-        if stream_cap > 0 and len(st_rows) > stream_cap:
-            st_rows = st_rows[:stream_cap]
-        selected.extend(st_rows)
+        st_items = by_stream[st_name]
+        st_in_dec_pool = norm_stream in {"ALL", st_name}
+        for item in st_items:
+            rec = item[3]
+            is_q = rec["_is_qualified"]
+            is_r = rec["_is_rejected"]
+            if st_in_dec_pool:
+                if is_q:
+                    count_qualified += 1
+                if is_r:
+                    count_rejected += 1
+            matches_dec = (
+                norm_decision == "ALL"
+                or (norm_decision == "QUALIFIED" and is_q)
+                or (norm_decision == "REJECTED" and is_r)
+            )
+            if matches_dec:
+                if st_name == "BUY":
+                    count_buy_side += 1
+                else:
+                    count_sell_side += 1
+                if st_in_dec_pool:
+                    matched_rows.append(item)
 
-    selected.sort(key=lambda r: r["_sort_key"], reverse=True)
+    count_all_side = count_buy_side + count_sell_side
+    total_matched = len(matched_rows)
 
-    for r in selected:
-        r.pop("_sort_key", None)
-        r.pop("_seq", None)
+    matched_rows.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    page_slice = matched_rows[safe_offset : safe_offset + page_limit]
+    selected = [_export_option_log_record(item[3]) for item in page_slice]
 
     buyer_files = active_files["BUY"]
     seller_files = active_files["SELL"]
@@ -561,12 +622,11 @@ def read_option_analysis_logs(
             "sell": count_sell_side,
             "qualified": count_qualified,
             "rejected": count_rejected,
-            "matched": (
-                count_all_side
-                if norm_stream == "ALL"
-                else (count_buy_side if norm_stream == "BUY" else count_sell_side)
-            ),
+            "matched": total_matched,
             "returned": len(selected),
+            "offset": safe_offset,
+            "limit": page_limit,
+            "has_more": (safe_offset + len(selected)) < total_matched,
         },
         "entries": selected,
     }
@@ -582,8 +642,6 @@ def read_option_trade_log_details(
 ):
     """Find the triggering BUY and (if applicable) SELL log entries for a trade,
     plus `context` entries immediately prior and `context` entries immediately after each."""
-    from collections import deque
-
     tx_tag = str(_cfg.OPTION_TRANSACTION_PROVIDER or "alpaca").strip().upper() or "ALPACA"
     sym_u = str(symbol or "").strip().upper()
     contract_u = str(contract or "").strip().upper()
@@ -603,41 +661,19 @@ def read_option_trade_log_details(
     )
 
     def _load_stream_rows(stream_name, paths, match_fn):
-        rows = []
+        keyed_rows = []
         used_files = []
-        seq = 0
         # Read oldest file -> newest file so chronological sequence is natural
-        for path in reversed(paths):
-            try:
-                with open(path, "r", encoding="utf-8", errors="replace") as f:
-                    tail_lines = deque(f, maxlen=per_file_cap)
-            except OSError:
+        for file_idx, path in enumerate(reversed(paths)):
+            records = _load_cached_option_log_file(path, stream_name, per_file_cap)
+            if not records:
                 continue
-            if not tail_lines:
-                continue
-            file_records = []
-            utc_votes = 0
-            disp_votes = 0
-            for raw in tail_lines:
-                seq += 1
-                parsed = _parse_option_log_line(raw, stream=stream_name, seq=seq)
-                if parsed is not None:
-                    hint = _normalize_option_log_record_tz(parsed)
-                    if hint == "utc":
-                        utc_votes += 1
-                    elif hint == "display":
-                        disp_votes += 1
-                    file_records.append((parsed, hint))
-            if file_records:
-                used_files.append(path.name)
-            file_is_utc = utc_votes > 0 and utc_votes > disp_votes
-            for parsed, hint in file_records:
-                if hint is None and file_is_utc:
-                    _normalize_option_log_record_tz(parsed, force_utc_source=True)
-                if match_fn(parsed):
-                    rows.append(parsed)
-        rows.sort(key=lambda r: r["_sort_key"])
-        return rows, list(reversed(used_files))
+            used_files.append(path.name)
+            for rec in records:
+                if match_fn(rec):
+                    keyed_rows.append((rec["_epoch"], file_idx, rec["_line_seq"], rec))
+        keyed_rows.sort(key=lambda item: (item[0], item[1], item[2]))
+        return [item[3] for item in keyed_rows], list(reversed(used_files))
 
     def _row_matches_symbol(r):
         r_sym = str(r.get("symbol") or "").strip().upper()
@@ -724,9 +760,7 @@ def read_option_trade_log_details(
         hi = min(len(rows), trig_idx + ctx + 1)
         out = []
         for i in range(lo, hi):
-            item = dict(rows[i])
-            item.pop("_sort_key", None)
-            item.pop("_seq", None)
+            item = _export_option_log_record(rows[i])
             item["window_side"] = side_label
             item["offset"] = i - trig_idx
             item["is_trigger"] = (i == trig_idx)

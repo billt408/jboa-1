@@ -17,6 +17,14 @@
 
 ---
 
+## `v0.1.56` — 2026-11-30
+- **Fixed Buy / Sell Logs Modal Hang / Browser "Page Unresponsive" Freeze (`lib/multistream/analytics/option_logs.py`, `lib/multistream/web/admin_server.py`, `lib/multistream/templates/static/trade_modals.js`, `lib/multistream/templates/static/app.js`):**
+  - **Root Cause Eliminated:** Previously `/api/option-logs` defaulted to `limit=40000` *per stream* (up to 80,000 rows per 2.5s poll), and `renderOptionLogsPanel()` synchronously invoked `new Intl.DateTimeFormat(...)` twice per row inside `_formatLogTimeInBrowserTz()` while injecting up to 80,000 `<tr>` rows and duplicating multi-megabyte HTML strings into `dataset.lastHtml` — blocking Chrome's main thread until **"Page Unresponsive"** triggered.
+  - **Frontend Fixes (`trade_modals.js`, `app.js`):** Cached `_getBrowserTzInfo()` once per session, paginated requests to **500** newest rows initially with an inline **`Load +500 Older Rows`** button (up to 5,000 rows), replaced megabyte `dataset.lastHtml` comparisons with a lightweight `renderSig` signature, added a 25s fetch timeout, and guarded live 2.5s polling with `_optionLogsInFlight` so background polls never race or cancel an active fetch.
+  - **Backend Fixes (`option_logs.py`, `admin_server.py`):** Added a thread-safe `mtime`/`size`/`DISPLAY_TZ`-invalidated LRU file cache (`_load_cached_option_log_file`) shared by `read_option_analysis_logs()` and `read_option_trade_log_details()`, bounded `/api/option-logs` to `limit=500` default (`20`–`5000`) with `offset` pagination while preserving exact full-history counts on every filter pill, and stripped redundant `raw_message` payloads. Zero changes to trading logic or `lib/parms.ini`.
+
+---
+
 ## `v0.1.55` — 2026-11-29
 - **Standalone Historical Option Chain Collector (`collect_historical_optionchains.py`):**
   - Added `collect_historical_optionchains.py` reusing `multiStreamRSI.py`'s exact configuration (`lib.multistream.config.load_settings`), display-timezone logging (`TzFormatter`, dedicated run logs under `logs/historical_optionchains/`), NYSE session calendar (`session_bounds` / `extended_bounds`), cross-session Wilder RSI (`SessionRSI`), OCC/expiration helpers (`_three_fridays_away`), and strict zero-fallback `[option_trading]` provider routing (`optionchainprovider = alpaca | tastytrade`, `chain_pacing_seconds`, `chain_429_backoff_seconds`, `chain_include_greeks`, `chain_cooldown_seconds`).
