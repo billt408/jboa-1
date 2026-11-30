@@ -7,6 +7,12 @@
 #   [vX.Y.Z] YYYY-MM-DD
 #   relative/path/to/file
 
+[v0.1.55] 2026-11-29
+collect_historical_optionchains.py
+multiStreamRSI.py
+README.md
+docs/CHANGELOG.md
+
 [v0.1.54] 2026-11-29
 multiStreamRSI.py
 lib/multistream/config.py

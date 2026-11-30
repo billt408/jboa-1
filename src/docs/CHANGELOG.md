@@ -17,6 +17,14 @@
 
 ---
 
+## `v0.1.55` — 2026-11-29
+- **Standalone Historical Option Chain Collector (`collect_historical_optionchains.py`):**
+  - Added `collect_historical_optionchains.py` reusing `multiStreamRSI.py`'s exact configuration (`lib.multistream.config.load_settings`), display-timezone logging (`TzFormatter`, dedicated run logs under `logs/historical_optionchains/`), NYSE session calendar (`session_bounds` / `extended_bounds`), cross-session Wilder RSI (`SessionRSI`), OCC/expiration helpers (`_three_fridays_away`), and strict zero-fallback `[option_trading]` provider routing (`optionchainprovider = alpaca | tastytrade`, `chain_pacing_seconds`, `chain_429_backoff_seconds`, `chain_include_greeks`, `chain_cooldown_seconds`).
+  - Supports `--symbols` (or defaults to `[symbols] target_symbols`), `--start`/`--end` or `--date`, `--mode` (`hybrid`, `interval`, or `rsi`), `--interval-minutes`, `--right` (`call`, `put`, `both`), `--max-strikes`, `--dte-fridays`, `--expiration`, `--ini`, `--output-dir`, `--overwrite`, and `--dry-run`.
+  - Discovers active and expired contracts (Alpaca `/v2/options/contracts` + `/v1beta1/options/bars` or Tastytrade nested chain / expired instruments / DXLink `Candle{=1m}`), computes analytical Black-Scholes IV & Greeks (`delta`, `gamma`, `theta`, `vega`, `iv`) when `chain_include_greeks = true`, and writes snapshots directly into `logs/optionchains/` using the exact `optionchain-*.json` schema and regex-compatible filenames consumed by `multiStreamRSI.py`, Strike Analyzer, Find Best, and `findthewinners.py`. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
 ## `v0.1.54` — 2026-11-29
 - **Targeted Modular Splits Across `lib/multistream/` (100% Backward-Compatible Re-Exports, Zero Trading-Logic Changes):**
   - **Config & Snapshots (`lib/multistream/config.py` → `ini_parser.py`, `parms_snapshots.py`):** Extracted tolerant INI parsing, orphan/banner sanitization, and chart-capture INI updates into `lib/multistream/ini_parser.py`, and redacted parameter snapshot persistence/listing into `lib/multistream/parms_snapshots.py`, re-exported from `config.py`.

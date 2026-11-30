@@ -165,6 +165,7 @@ The following table inventories all code files verified in this workspace alongs
 | `lib/multistream/analytics/` | ~5,670 | Post-trade diagnostics & chart capture: option log parsers (`option_logs.py`), live kinematics snapshots & `ChartCaptureManager` (`kinematics_snapshot.py`), strike/FindBest analyzer (`strike_analysis.py`), and whole-day parameter optimizer (`day_analysis.py`). | Present |
 | `lib/multistream/web/` | ~2,340 | Operational web dashboard & CLI control: `AdminCliProvider` (`:5001`) routes & docs catalog (`admin_server.py`), adaptive HTTPS/TLS & session auth mixin (`tls_auth.py`), and `handle_cli_command()` / `start_tty_cli_thread()` (`cli.py`). | Present |
 | `findthewinners.py` + `lib/findthewinners/` | ~150 + ~3,900 | Thin CLI entrypoint & modular package (`common.py`, `config.py`, `loaders.py`, `bars.py`, `analyzer.py`, `strategy.py`, `reporting.py`, `cli.py`) reusing shared `lib/multistream/{occ_utils,time_utils,chain_utils}.py` helpers for post-session `-2 ITM` to `+4 OTM` strike evaluation across hold horizons (`5m`–`180m` & EOD) and ex-ante rules. | Present |
+| `collect_historical_optionchains.py` | ~2,155 | Standalone historical option-chain collector reusing `lib.multistream` config, logging, NYSE calendar, `SessionRSI`, and `[option_trading]` provider settings (`alpaca` or `tastytrade`) to backfill `logs/optionchains/*.json` snapshots (with optional Black-Scholes IV/Greeks) for a symbol list and date range. | Present |
 | `compare_parms.py` | ~420 | Standalone stdlib CLI utility to compare two `parms.ini` files side-by-side (`--dual`, `--section`, `--ignore-key`, `--json`) while ignoring comments, API keys, tokens, passwords, and credentials. | Present |
 | `redact_parms.py` | ~275 | Standalone stdlib CLI utility that reads a `parms.ini` file, strips all comments, redacts API keys/secrets to `***`, and writes `<filename>.redacted`. | Present |
 | `public/assets/aistudio/getOptionsContracts_87f349cc.py` | 216 | Reference copy of Alpaca option-chain snapshot fetcher (`get_pruned_option_chain`, `get_one_contract` 2nd-OTM selector). | Present (Reference) |
@@ -240,6 +241,10 @@ python3 findthewinners.py --symbol AAPL --date 2026-11-20 --include-dry-run
 
 # Offline mode using only local snapshots/sell chains (no remote broker bar fetches)
 python3 findthewinners.py --no-bars --logs-dir ./logs --ini ./lib/parms.ini
+
+# Backfill historical option-chain snapshots into logs/optionchains/ using [option_trading] parms
+python3 collect_historical_optionchains.py --symbols AAPL,NVDA --start 2026-11-16 --end 2026-11-20
+python3 collect_historical_optionchains.py --date 2026-11-20 --mode rsi --ini ./lib/parms.ini
 ```
 
 ### 4.4 React and Vite Companion Studio (`src/`)

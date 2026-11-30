@@ -23,6 +23,7 @@ src/logs_backup*/*
 src/logs_backup*/.gitkeep
 
 dist/multiStreamRSI
+dist/Containerfile
 dist/parms.ini
 dist/windows_package/parms.ini
 src/sh/getLatest.sh
