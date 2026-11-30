@@ -17,6 +17,13 @@
 
 ---
 
+## `v0.1.57` — 2026-11-30
+- **Buy / Sell Decision Logs JSON Export (`lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/trade_modals.js`):**
+  - Added an **`Export JSON`** button (`#btnExportOptionLogsJson`) immediately to the left of **`Refresh Logs`** in the **Buy / Sell Decision & Execution Logs** modal header.
+  - Clicking **`Export JSON`** downloads a pretty-printed JSON file containing all currently displayed rows (`entries` with browser-local timestamps and full parsed metrics), active filter state, counts, and source log filenames, using an OS-safe local-timestamped filename (`jboa-buy-sell-logs[-<FILTERS>]-YYYYMMDD-HHMMSS.json`). Zero changes to trading logic or `lib/parms.ini`.
+
+---
+
 ## `v0.1.56` — 2026-11-30
 - **Fixed Buy / Sell Logs Modal Hang / Browser "Page Unresponsive" Freeze (`lib/multistream/analytics/option_logs.py`, `lib/multistream/web/admin_server.py`, `lib/multistream/templates/static/trade_modals.js`, `lib/multistream/templates/static/app.js`):**
   - **Root Cause Eliminated:** Previously `/api/option-logs` defaulted to `limit=40000` *per stream* (up to 80,000 rows per 2.5s poll), and `renderOptionLogsPanel()` synchronously invoked `new Intl.DateTimeFormat(...)` twice per row inside `_formatLogTimeInBrowserTz()` while injecting up to 80,000 `<tr>` rows and duplicating multi-megabyte HTML strings into `dataset.lastHtml` — blocking Chrome's main thread until **"Page Unresponsive"** triggered.

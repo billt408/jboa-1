@@ -936,6 +936,9 @@
                     <p id="optLogsFileSubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-4xl">Minute-by-minute Option Buyer &amp; Option Seller evaluations</p>
                 </div>
                 <div class="flex items-center gap-2">
+                    <button id="btnExportOptionLogsJson" type="button" onclick="exportOptionLogsJson()" class="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/40 text-[11px] font-semibold transition" title="Export all currently displayed log rows to a timestamped JSON file">
+                        Export JSON
+                    </button>
                     <button type="button" onclick="fetchOptionLogs(true)" class="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/40 text-[11px] font-semibold transition">
                         Refresh Logs
                     </button>

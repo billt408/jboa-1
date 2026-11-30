@@ -162,6 +162,9 @@ const OPTION_LOGS_PAGE_SIZE = 500;
 const OPTION_LOGS_MAX_LIMIT = 5000;
 let optionLogDisplayLimit = OPTION_LOGS_PAGE_SIZE;
 let _cachedBrowserTzInfo = null;
+let _lastRenderedOptionLogRows = [];
+let _lastRenderedOptionLogMeta = null;
+let _exportOptionLogsResetTimer = null;
 let activeOptionHistoryPoints = [];
 
 
@@ -856,6 +859,100 @@ function loadMoreOptionLogs() {
     fetchOptionLogs(false);
 }
 
+function exportOptionLogsJson() {
+    const btn = document.getElementById('btnExportOptionLogsJson');
+    const flashBtn = (label) => {
+        if (!btn) return;
+        if (_exportOptionLogsResetTimer) {
+            clearTimeout(_exportOptionLogsResetTimer);
+            _exportOptionLogsResetTimer = null;
+        }
+        btn.textContent = label;
+        _exportOptionLogsResetTimer = setTimeout(() => {
+            btn.textContent = 'Export JSON';
+            _exportOptionLogsResetTimer = null;
+        }, 1800);
+    };
+
+    const rows = Array.isArray(_lastRenderedOptionLogRows) ? _lastRenderedOptionLogRows : [];
+    if (!rows.length) {
+        flashBtn('No Rows');
+        return;
+    }
+
+    const now = new Date();
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const tsFile = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
+    const tsLocal = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())} ${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
+    const { tzName: browserTzName, tzAbbr: browserTzAbbr } = _getBrowserTzInfo();
+
+    const tagParts = [];
+    if (optionLogStreamFilter && optionLogStreamFilter !== 'all') {
+        tagParts.push(String(optionLogStreamFilter).toUpperCase().replace(/[^A-Z0-9_-]/g, ''));
+    }
+    if (optionLogDecisionFilter && optionLogDecisionFilter !== 'all') {
+        tagParts.push(String(optionLogDecisionFilter).toUpperCase().replace(/[^A-Z0-9_-]/g, ''));
+    }
+    const cleanQ = String(optionLogSearchFilter || '').trim().toUpperCase().replace(/[^A-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24);
+    if (cleanQ) {
+        tagParts.push(cleanQ);
+    }
+    const filterTag = tagParts.length ? `-${tagParts.join('-')}` : '';
+    const filename = `jboa-buy-sell-logs${filterTag}-${tsFile}.json`;
+
+    const meta = _lastRenderedOptionLogMeta || {};
+    const exportPayload = {
+        exported_at_utc: now.toISOString(),
+        exported_at_local: `${tsLocal} ${browserTzAbbr}`,
+        browser_timezone: browserTzName,
+        provider: meta.provider || null,
+        run_id: meta.run_id || null,
+        filters: meta.filters || {
+            stream: optionLogStreamFilter || 'all',
+            decision: optionLogDecisionFilter || 'all',
+            search: optionLogSearchFilter || '',
+            start_local: optionLogStartFilter || '',
+            stop_local: optionLogStopFilter || '',
+            display_limit: optionLogDisplayLimit,
+        },
+        counts: {
+            exported_rows: rows.length,
+            ...(meta.counts || {}),
+        },
+        source_files: meta.source_files || {
+            buyer_log_files: [],
+            seller_log_files: [],
+        },
+        entries: rows.map((e) => {
+            const timeFmt = _formatLogTimeInBrowserTz(e, browserTzAbbr);
+            return {
+                time_local: timeFmt.shortLabel,
+                time_local_full: timeFmt.title,
+                ...e,
+            };
+        }),
+    };
+
+    try {
+        const jsonText = JSON.stringify(exportPayload, null, 2);
+        const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => {
+            try { URL.revokeObjectURL(url); } catch (_) {}
+        }, 1000);
+        flashBtn(`Exported (${rows.length})`);
+    } catch (err) {
+        console.error('Export option logs JSON failed:', err);
+        flashBtn('Export Failed');
+    }
+}
+
 function setOptionLogStreamFilter(val) {
     optionLogStreamFilter = val || 'all';
     optionLogDisplayLimit = OPTION_LOGS_PAGE_SIZE;
@@ -1149,6 +1246,34 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
     const totalMatched = hasServerCounts ? Number(srvCounts.matched ?? filtered.length) : searchMatched.length;
     const hasMoreRows = hasServerCounts && Boolean(srvCounts.has_more) && totalMatched > filtered.length;
     const canLoadMore = hasMoreRows && optionLogDisplayLimit < OPTION_LOGS_MAX_LIMIT;
+    _lastRenderedOptionLogRows = filtered;
+    _lastRenderedOptionLogMeta = {
+        provider: payload.provider || null,
+        run_id: payload.run_id || null,
+        filters: {
+            stream: optionLogStreamFilter || 'all',
+            decision: optionLogDecisionFilter || 'all',
+            search: optionLogSearchFilter || '',
+            start_local: optionLogStartFilter || '',
+            stop_local: optionLogStopFilter || '',
+            start_ms: startMs,
+            stop_ms: stopMs,
+            display_limit: optionLogDisplayLimit,
+        },
+        counts: {
+            total_matched: totalMatched,
+            all: countAllSide,
+            buy: countBuySide,
+            sell: countSellSide,
+            qualified: countQualified,
+            rejected: countRejected,
+            has_more: hasMoreRows,
+        },
+        source_files: {
+            buyer_log_files: buyerFiles,
+            seller_log_files: sellerFiles,
+        },
+    };
     const rowBadge = document.getElementById('optLogsRowBadge');
     if (rowBadge) {
         rowBadge.textContent = filtered.length === totalMatched

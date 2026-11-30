@@ -7,6 +7,13 @@
 #   [vX.Y.Z] YYYY-MM-DD
 #   relative/path/to/file
 
+[v0.1.57] 2026-11-30
+multiStreamRSI.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/trade_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
 [v0.1.56] 2026-11-30
 multiStreamRSI.py
 lib/multistream/analytics/option_logs.py
