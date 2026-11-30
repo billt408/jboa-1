@@ -389,6 +389,9 @@ OPTION_BUY_ENTRY_WINDOW_START_ET = os.getenv(
 OPTION_BUY_ENTRY_WINDOW_END_ET = os.getenv(
     "OPTION_BUY_ENTRY_WINDOW_END_ET", ""
 ).strip()
+OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS = max(
+    0, int(os.getenv("OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS", "0"))
+)
 OPTION_SELL_PAPER = os.getenv(
     "OPTION_SELL_PAPER", "true" if ALPACA_PAPER else "false"
 ).strip().lower() not in {"0", "false", "no"}
@@ -585,18 +588,9 @@ OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT = max(
     0.0, float(os.getenv("OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT", "0.0"))
 )
 
-OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED = os.getenv(
-    "OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED", "false"
-).strip().lower() in {"1", "true", "yes"}
-OPTION_SELL_STALE_LIMIT_TTL_SECONDS = max(
-    5, int(os.getenv("OPTION_SELL_STALE_LIMIT_TTL_SECONDS", "30"))
+OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS = max(
+    0, int(os.getenv("OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS", "0"))
 )
-OPTION_SELL_STALE_LIMIT_MAX_REPLACES = min(
-    10, max(0, int(os.getenv("OPTION_SELL_STALE_LIMIT_MAX_REPLACES", "2")))
-)
-OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET = os.getenv(
-    "OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET", "true"
-).strip().lower() in {"1", "true", "yes"}
 
 OPTION_SELL_STAGNANT_EXIT_ENABLED = os.getenv(
     "OPTION_SELL_STAGNANT_EXIT_ENABLED", "false"
@@ -910,6 +904,7 @@ def _apply_ini_feature_settings(cfg):
     global OPTION_BUY_CONTRACT_MIN_OPEN_INTEREST, OPTION_BUY_CONTRACT_MIN_VOLUME
     global OPTION_BUY_CONTRACT_BUDGET_STEPDOWN, OPTION_BUY_ENTRY_MODE
     global OPTION_BUY_ENTRY_WINDOW_START_ET, OPTION_BUY_ENTRY_WINDOW_END_ET
+    global OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS
     global OPTION_SELL_ENABLED, OPTION_SELL_DRY_RUN, OPTION_SELL_PAPER
     global OPTION_SELL_QTY, OPTION_SELL_CLOSE_FULL_POSITION
     global OPTION_SELL_ORDER_TYPE, OPTION_SELL_COOLDOWN_MINUTES
@@ -930,8 +925,7 @@ def _apply_ini_feature_settings(cfg):
     global OPTION_SELL_DYNAMIC_VOL_ADAPT_ENABLED, OPTION_SELL_DYNAMIC_MIN_SAMPLES
     global OPTION_SELL_EOD_FLATTEN_ENABLED, OPTION_SELL_EOD_FLATTEN_TIME_ET
     global OPTION_SELL_EOD_FLATTEN_FORCE_MARKET, OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT
-    global OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED, OPTION_SELL_STALE_LIMIT_TTL_SECONDS
-    global OPTION_SELL_STALE_LIMIT_MAX_REPLACES, OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET
+    global OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS
     global OPTION_SELL_STAGNANT_EXIT_ENABLED, OPTION_SELL_STAGNANT_EXIT_MINUTES
     global OPTION_SELL_STAGNANT_EXIT_MIN_PNL_PCT, OPTION_SELL_STAGNANT_EXIT_MAX_PNL_PCT
     global OPTION_SELL_STAGNANT_EXIT_REQUIRE_NONPOSITIVE_VELOCITY
@@ -1696,6 +1690,14 @@ def _apply_ini_feature_settings(cfg):
         )
         raw_win_end = ""
     OPTION_BUY_ENTRY_WINDOW_END_ET = raw_win_end
+    OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS = _ini_int(
+        cfg,
+        "option_buyer",
+        "limit_order_cancel_seconds",
+        "OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS",
+        0,
+        minimum=0,
+    )
 
     OPTION_SELL_PAPER = _ini_bool(
         cfg, "option_seller", "paper", "OPTION_SELL_PAPER", ALPACA_PAPER
@@ -2013,38 +2015,13 @@ def _apply_ini_feature_settings(cfg):
             0.0,
         ),
     )
-    OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED = _ini_bool(
+    OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS = _ini_int(
         cfg,
         "option_seller",
-        "stale_limit_cancel_replace_enabled",
-        "OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED",
-        False,
-    )
-    OPTION_SELL_STALE_LIMIT_TTL_SECONDS = _ini_int(
-        cfg,
-        "option_seller",
-        "stale_limit_ttl_seconds",
-        "OPTION_SELL_STALE_LIMIT_TTL_SECONDS",
-        30,
-        minimum=5,
-    )
-    OPTION_SELL_STALE_LIMIT_MAX_REPLACES = min(
-        10,
-        _ini_int(
-            cfg,
-            "option_seller",
-            "stale_limit_max_replaces",
-            "OPTION_SELL_STALE_LIMIT_MAX_REPLACES",
-            2,
-            minimum=0,
-        ),
-    )
-    OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET = _ini_bool(
-        cfg,
-        "option_seller",
-        "stale_limit_fallback_market",
-        "OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET",
-        True,
+        "limit_order_cancel_seconds",
+        "OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS",
+        0,
+        minimum=0,
     )
     OPTION_SELL_STAGNANT_EXIT_ENABLED = _ini_bool(
         cfg,
@@ -2279,10 +2256,10 @@ def _apply_ini_feature_settings(cfg):
         "buy_enabled=%s buy_dry_run=%s sell_enabled=%s sell_dry_run=%s "
         "paper=%s sell_paper=%s rsi_low=%.1f rsi_high=%.1f buy_lookback=%dm bounce_rsi<=%.1f buy_qty=%d "
         "max_single_trade=$%.2f invest_buf=%.1f%% buy_entry_mode=%s buy_sel_mode=%s buy_delta=%.2f[%.2f..%.2f] "
-        "buy_min_oi=%d buy_min_vol=%d buy_stepdown=%s buy_win_et=%s..%s sell_full=%s "
+        "buy_min_oi=%d buy_min_vol=%d buy_stepdown=%s buy_win_et=%s..%s buy_lmt_cancel=%ds sell_full=%s "
         "limit_disc=%.2f%% sl_disc=%.2f%% pt_enabled=%s pt=%.1f%% tp_req_profit=%s tp_min_pnl=%.2f%% ts_enabled=%s ts=%.1f%%/%.1f%% "
         "sl_enabled=%s sl_pct=%.2f%% sl_mins=%d sl_hard=%.2f%% open_capture=%s dyn_rules=%s dyn_tiers=%s dyn_be=%.1f%% dyn_vol=%s "
-        "eod_flatten=%s(%s,mkt=%s,hold>=%.1f%%) stale_lmt=%s(ttl=%ds,max=%d,mkt=%s) stagnant=%s(%dm,[%.1f%%..%.1f%%],vel<=0=%s) "
+        "eod_flatten=%s(%s,mkt=%s,hold>=%.1f%%) sell_lmt_cancel=%ds stagnant=%s(%dm,[%.1f%%..%.1f%%],vel<=0=%s) "
         "chart_capture=%s chart_dir=%s chart_bars=%d chart_size=%dx%d chart_stale=%ds "
         "ssl_enabled=%s ssl_mode=%s auth_active=%s auth_ttl=%dh idle_timeout=%dm strike_analyzer=%s findbest=%s analyze_day=%s",
         INSTANCE_OWNER or "unset",
@@ -2340,6 +2317,7 @@ def _apply_ini_feature_settings(cfg):
         OPTION_BUY_CONTRACT_BUDGET_STEPDOWN,
         OPTION_BUY_ENTRY_WINDOW_START_ET or "*",
         OPTION_BUY_ENTRY_WINDOW_END_ET or "*",
+        OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS,
         OPTION_SELL_CLOSE_FULL_POSITION,
         OPTION_SELL_LIMIT_DISCOUNT_PCT,
         OPTION_SELL_STOP_LOSS_LIMIT_DISCOUNT_PCT,
@@ -2363,10 +2341,7 @@ def _apply_ini_feature_settings(cfg):
         OPTION_SELL_EOD_FLATTEN_TIME_ET,
         OPTION_SELL_EOD_FLATTEN_FORCE_MARKET,
         OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT,
-        OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED,
-        OPTION_SELL_STALE_LIMIT_TTL_SECONDS,
-        OPTION_SELL_STALE_LIMIT_MAX_REPLACES,
-        OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET,
+        OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS,
         OPTION_SELL_STAGNANT_EXIT_ENABLED,
         OPTION_SELL_STAGNANT_EXIT_MINUTES,
         OPTION_SELL_STAGNANT_EXIT_MIN_PNL_PCT,
@@ -2770,6 +2745,7 @@ _SYNCED_CONFIG_NAMES: tuple[str, ...] = (
     "OPTION_BUY_FETCH_IF_MISSING",
     "OPTION_BUY_INVEST_BUFFER_WITHHOLD_PCT",
     "OPTION_BUY_LIMIT_AGGRESSION",
+    "OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS",
     "OPTION_BUY_MAX_AGE_SECONDS",
     "OPTION_BUY_MAX_BUYS_PER_MINUTE",
     "OPTION_BUY_MAX_OPEN_CONTRACTS",
@@ -2807,6 +2783,7 @@ _SYNCED_CONFIG_NAMES: tuple[str, ...] = (
     "OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT",
     "OPTION_SELL_EOD_FLATTEN_TIME_ET",
     "OPTION_SELL_LIMIT_DISCOUNT_PCT",
+    "OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS",
     "OPTION_SELL_MIN_HOLD_MINUTES",
     "OPTION_SELL_OPEN_POSITION_CAPTURE_MODE",
     "OPTION_SELL_OPTIONS_ONLY",
@@ -2821,10 +2798,6 @@ _SYNCED_CONFIG_NAMES: tuple[str, ...] = (
     "OPTION_SELL_STAGNANT_EXIT_MIN_PNL_PCT",
     "OPTION_SELL_STAGNANT_EXIT_MINUTES",
     "OPTION_SELL_STAGNANT_EXIT_REQUIRE_NONPOSITIVE_VELOCITY",
-    "OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED",
-    "OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET",
-    "OPTION_SELL_STALE_LIMIT_MAX_REPLACES",
-    "OPTION_SELL_STALE_LIMIT_TTL_SECONDS",
     "OPTION_SELL_STOP_LOSS_CONSECUTIVE_MINUTES",
     "OPTION_SELL_STOP_LOSS_ENABLED",
     "OPTION_SELL_STOP_LOSS_FORCE_MARKET",

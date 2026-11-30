@@ -134,8 +134,7 @@ class OptionSeller:
         self.stop_loss_orders = 0
         self.eod_flatten_orders = 0
         self.stagnant_exit_orders = 0
-        self.stale_limit_replaces = 0
-        self.stale_limit_cancels = 0
+        self.limit_order_cancels = 0
         self.last_sell_by_symbol = {}
         self.first_seen_at_by_symbol = {}
         self.peak_profit_state_by_symbol = {}
@@ -1394,12 +1393,12 @@ class OptionSeller:
         base_qty = float(tot) if (tot is not None and tot > 0) else float(default_qty or 0.0)
         return max(0.0, base_qty - max(0.0, float(filled)))
 
-    def _cancel_orphan_stale_limit_orders_sync(self, pos_sym, now_dt):
-        """Cancel orphaned open SELL limit orders older than stale_limit_ttl_seconds
-        that are locking qty_available=0 on a held contract (blocking)."""
-        if self.client is None or not hasattr(self.client, "get_orders"):
+    def _cancel_orphan_limit_orders_sync(self, pos_sym, underlying, now_dt):
+        """Cancel orphaned open SELL limit orders older than limit_order_cancel_seconds
+        that are locking qty_available on a held contract (blocking)."""
+        ttl = int(_cfg.OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS or 0)
+        if ttl <= 0 or self.client is None or not hasattr(self.client, "get_orders"):
             return 0
-        ttl = max(5, int(_cfg.OPTION_SELL_STALE_LIMIT_TTL_SECONDS or 30))
         canceled = 0
         try:
             if isinstance(self.client, TastytradeClient):
@@ -1460,24 +1459,36 @@ class OptionSeller:
                     continue
                 self._cancel_broker_order_sync(oid)
                 canceled += 1
-                self.stale_limit_cancels += 1
+                self.limit_order_cancels += 1
+                filled_qty = PositionMonitor._num(ord_obj, "filled_qty", 0.0) or 0.0
+                if float(filled_qty) <= 1e-9:
+                    self.last_sell_by_symbol.pop(pos_sym, None)
                 self.logger.warning(
-                    "OPTION_SELL_ORPHAN_STALE_LIMIT_CANCELED symbol=%s order_id=%s age_sec=%.1f ttl=%ds",
+                    "OPTION_SELL_ORPHAN_LIMIT_CANCELED symbol=%s underlying=%s order_id=%s age_sec=%.1f ttl=%ds",
                     pos_sym,
+                    underlying,
+                    oid,
+                    age_sec,
+                    ttl,
+                )
+                logging.warning(
+                    "OPTION_SELL_ORPHAN_LIMIT_CANCELED symbol=%s underlying=%s order_id=%s age_sec=%.1f ttl=%ds",
+                    pos_sym,
+                    underlying,
                     oid,
                     age_sec,
                     ttl,
                 )
             except Exception as exc:
                 self.logger.warning(
-                    "OPTION_SELL_ORPHAN_STALE_LIMIT_CANCEL_FAILED symbol=%s error_type=%s detail=%s",
+                    "OPTION_SELL_ORPHAN_LIMIT_CANCEL_FAILED symbol=%s error_type=%s detail=%s",
                     pos_sym,
                     type(exc).__name__,
                     exc,
                 )
         return canceled
 
-    async def _monitor_and_replace_stale_limit_order(
+    async def _monitor_and_cancel_limit_order(
         self,
         *,
         order_id,
@@ -1486,183 +1497,107 @@ class OptionSeller:
         order_qty,
         is_option,
         trigger_kind,
-        fallback_ref_price=None,
     ):
-        """Background monitor that cancels stale unfilled LIMIT sell orders after TTL,
-        reprices at live bid up to stale_limit_max_replaces times, and optionally steps
-        to MARKET so qty_available=0 never leaves a contract trapped."""
+        """Wait limit_order_cancel_seconds and cancel the LIMIT sell order if still unfilled (pure cancel)."""
         terminal_statuses = {"filled", "canceled", "cancelled", "expired", "rejected", "replaced"}
-        cur_order_id = order_id
-        rem_qty = order_qty
-        ttl = max(5, int(_cfg.OPTION_SELL_STALE_LIMIT_TTL_SECONDS or 30))
-        max_replaces = min(10, max(0, int(_cfg.OPTION_SELL_STALE_LIMIT_MAX_REPLACES)))
-        fallback_market = bool(_cfg.OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET)
-        urgent_kind = trigger_kind in {"stop_loss", "eod_flatten"}
-        max_cycles = (1 if fallback_market else 0) if (urgent_kind and fallback_market) else (
-            max_replaces + (1 if fallback_market else 0)
-        )
-        if max_cycles <= 0:
-            max_cycles = 1  # Still cancel stale limit after TTL so qty_available unlocks
-
         try:
-            for attempt in range(max_cycles):
-                await asyncio.sleep(ttl)
-                if not _cfg.OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED or _cfg.OPTION_SELL_DRY_RUN:
-                    return
+            ttl = int(_cfg.OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS or 0)
+            if ttl <= 0 or _cfg.OPTION_SELL_DRY_RUN:
+                return
+            await asyncio.sleep(ttl)
+            if int(_cfg.OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS or 0) <= 0 or _cfg.OPTION_SELL_DRY_RUN:
+                return
 
-                try:
-                    ord_state = await asyncio.to_thread(self._get_broker_order_sync, cur_order_id)
-                except Exception as exc:
-                    self.logger.warning(
-                        "OPTION_SELL_STALE_LIMIT_POLL_FAILED symbol=%s order_id=%s error_type=%s detail=%s",
-                        pos_sym,
-                        cur_order_id,
-                        type(exc).__name__,
-                        exc,
-                    )
-                    return
-
-                if ord_state is None:
-                    return
-                st_str = self._order_status_str(ord_state)
-                if st_str in terminal_statuses:
-                    return
-                rem_raw = self._order_remaining_qty(ord_state, rem_qty)
-                if rem_raw <= 1e-9:
-                    return
-                rem_qty = max(1, int(round(rem_raw))) if is_option else round(rem_raw, 6)
-
-                # Cancel the stale limit order
-                try:
-                    await asyncio.to_thread(self._cancel_broker_order_sync, cur_order_id)
-                    self.stale_limit_cancels += 1
-                except Exception as cancel_exc:
-                    self.logger.warning(
-                        "OPTION_SELL_STALE_LIMIT_CANCEL_FAILED symbol=%s order_id=%s error_type=%s detail=%s",
-                        pos_sym,
-                        cur_order_id,
-                        type(cancel_exc).__name__,
-                        cancel_exc,
-                    )
-                    return
-
-                # Brief settle wait + re-check to prevent any fill-vs-cancel double-sell race
-                await asyncio.sleep(1.0)
-                try:
-                    post_cancel = await asyncio.to_thread(self._get_broker_order_sync, cur_order_id)
-                except Exception:
-                    post_cancel = None
-                if post_cancel is not None:
-                    post_st = self._order_status_str(post_cancel)
-                    post_rem = self._order_remaining_qty(post_cancel, rem_qty)
-                    if post_st == "filled" or post_rem <= 1e-9:
-                        self.logger.info(
-                            "OPTION_SELL_STALE_LIMIT_FILLED_BEFORE_CANCEL symbol=%s order_id=%s status=%s",
-                            pos_sym,
-                            cur_order_id,
-                            post_st,
-                        )
-                        return
-                    rem_qty = max(1, int(round(post_rem))) if is_option else round(post_rem, 6)
-
-                # Decide replacement: reprice limit at live Bid, step to Market, or stop after cancel
-                do_market = (
-                    fallback_market
-                    and (urgent_kind or attempt >= max_replaces)
-                )
-                if (not do_market) and attempt >= max_replaces:
-                    self.logger.info(
-                        "OPTION_SELL_STALE_LIMIT_CANCELED_NO_REPLACE symbol=%s order_id=%s attempt=%d/%d",
-                        pos_sym,
-                        cur_order_id,
-                        attempt + 1,
-                        max_replaces,
-                    )
-                    return
-
-                rep_type = "market" if do_market else "limit"
-                rep_limit = None
-                if rep_type == "limit":
-                    live_bid, _ = await asyncio.to_thread(self._fetch_live_quote, pos_sym, is_option)
-                    ref_px = live_bid if (live_bid is not None and live_bid > 0) else fallback_ref_price
-                    if ref_px is None or ref_px <= 0:
-                        if fallback_market:
-                            rep_type = "market"
-                        else:
-                            return
-                    else:
-                        if urgent_kind:
-                            rep_limit = self._compute_discounted_limit_price(ref_px, trigger_kind)
-                        else:
-                            rep_limit = round(max(0.01, float(ref_px)), 2)
-
-                try:
-                    try:
-                        new_order = await asyncio.to_thread(
-                            self._submit_sell_order,
-                            pos_sym,
-                            rem_qty,
-                            rep_limit,
-                            rep_type,
-                        )
-                    except Exception as rep_exc:
-                        if rep_type != "limit" and _is_no_quote_market_rejection(rep_exc) and fallback_ref_price:
-                            rep_type = "limit"
-                            rep_limit = self._compute_discounted_limit_price(fallback_ref_price, trigger_kind)
-                            new_order = await asyncio.to_thread(
-                                self._submit_sell_order,
-                                pos_sym,
-                                rem_qty,
-                                rep_limit,
-                                "limit",
-                            )
-                        else:
-                            raise
-                except Exception as submit_exc:
-                    self.logger.warning(
-                        "OPTION_SELL_STALE_LIMIT_REPLACE_FAILED symbol=%s prev_order_id=%s rep_type=%s error_type=%s detail=%s",
-                        pos_sym,
-                        cur_order_id,
-                        rep_type,
-                        type(submit_exc).__name__,
-                        submit_exc,
-                    )
-                    return
-
-                new_oid = getattr(new_order, "id", None)
-                new_st = self._order_status_str(new_order)
-                self.stale_limit_replaces += 1
-                self.logger.info(
-                    "OPTION_SELL_STALE_LIMIT_REPLACED symbol=%s underlying=%s kind=%s prev_order_id=%s "
-                    "new_order_id=%s rep_type=%s limit_price=%s qty=%s attempt=%d",
+            try:
+                ord_state = await asyncio.to_thread(self._get_broker_order_sync, order_id)
+            except Exception as exc:
+                self.logger.warning(
+                    "OPTION_SELL_LIMIT_CANCEL_POLL_FAILED symbol=%s underlying=%s order_id=%s error_type=%s detail=%s",
                     pos_sym,
                     underlying,
-                    trigger_kind,
-                    cur_order_id,
-                    new_oid,
-                    rep_type,
-                    _fmt_log_price(rep_limit),
-                    rem_qty,
-                    attempt + 1,
+                    order_id,
+                    type(exc).__name__,
+                    exc,
                 )
-                if new_oid is not None and hasattr(self.coordinator, "option_history"):
-                    try:
-                        self.coordinator.option_history.schedule_order_fill_refresh(
-                            self.client, new_oid, pos_sym, side="sell"
-                        )
-                    except Exception:
-                        pass
+                return
 
-                if rep_type == "market" or new_oid is None or new_st in terminal_statuses:
+            if ord_state is None:
+                return
+            st_str = self._order_status_str(ord_state)
+            if st_str in terminal_statuses:
+                return
+            rem_raw = self._order_remaining_qty(ord_state, order_qty)
+            if rem_raw <= 1e-9:
+                return
+
+            try:
+                await asyncio.to_thread(self._cancel_broker_order_sync, order_id)
+            except Exception as cancel_exc:
+                self.logger.warning(
+                    "OPTION_SELL_LIMIT_CANCEL_FAILED symbol=%s underlying=%s order_id=%s error_type=%s detail=%s",
+                    pos_sym,
+                    underlying,
+                    order_id,
+                    type(cancel_exc).__name__,
+                    cancel_exc,
+                )
+                return
+
+            await asyncio.sleep(1.0)
+            post_st = "canceled"
+            post_rem = rem_raw
+            post_filled = PositionMonitor._num(ord_state, "filled_qty", 0.0) or 0.0
+            try:
+                post_cancel = await asyncio.to_thread(self._get_broker_order_sync, order_id)
+            except Exception:
+                post_cancel = None
+            if post_cancel is not None:
+                post_st = self._order_status_str(post_cancel) or post_st
+                post_rem = self._order_remaining_qty(post_cancel, rem_raw)
+                post_filled = PositionMonitor._num(post_cancel, "filled_qty", 0.0) or 0.0
+                if post_st == "filled" or post_rem <= 1e-9:
+                    self.logger.info(
+                        "OPTION_SELL_LIMIT_FILLED_BEFORE_CANCEL symbol=%s underlying=%s kind=%s order_id=%s status=%s",
+                        pos_sym,
+                        underlying,
+                        trigger_kind,
+                        order_id,
+                        post_st,
+                    )
                     return
-                cur_order_id = new_oid
+
+            self.limit_order_cancels += 1
+            if float(post_filled) <= 1e-9:
+                self.last_sell_by_symbol.pop(pos_sym, None)
+            rem_disp = max(1, int(round(post_rem))) if is_option else round(post_rem, 6)
+            self.logger.info(
+                "OPTION_SELL_LIMIT_CANCELED symbol=%s underlying=%s kind=%s order_id=%s ttl=%ds remaining_qty=%s status=%s",
+                pos_sym,
+                underlying,
+                trigger_kind,
+                order_id,
+                ttl,
+                rem_disp,
+                post_st,
+            )
+            logging.info(
+                "OPTION_SELL_LIMIT_CANCELED symbol=%s underlying=%s kind=%s order_id=%s ttl=%ds remaining_qty=%s status=%s",
+                pos_sym,
+                underlying,
+                trigger_kind,
+                order_id,
+                ttl,
+                rem_disp,
+                post_st,
+            )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             self.logger.warning(
-                "OPTION_SELL_STALE_LIMIT_MONITOR_ERROR symbol=%s order_id=%s error_type=%s detail=%s",
+                "OPTION_SELL_LIMIT_CANCEL_MONITOR_ERROR symbol=%s underlying=%s order_id=%s error_type=%s detail=%s",
                 pos_sym,
-                cur_order_id,
+                underlying,
+                order_id,
                 type(exc).__name__,
                 exc,
             )
@@ -1675,7 +1610,7 @@ class OptionSeller:
             if self._active_limit_monitors.get(pos_sym) is cur_task:
                 self._active_limit_monitors.pop(pos_sym, None)
 
-    def _schedule_stale_limit_monitor(
+    def _schedule_limit_cancel_monitor(
         self,
         *,
         order_id,
@@ -1684,23 +1619,21 @@ class OptionSeller:
         order_qty,
         is_option,
         trigger_kind,
-        fallback_ref_price=None,
     ):
-        if not _cfg.OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED or _cfg.OPTION_SELL_DRY_RUN:
+        if int(_cfg.OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS or 0) <= 0 or _cfg.OPTION_SELL_DRY_RUN:
             return
         if order_id is None or pos_sym in self._active_limit_monitors:
             return
         try:
             loop = asyncio.get_running_loop()
             task = loop.create_task(
-                self._monitor_and_replace_stale_limit_order(
+                self._monitor_and_cancel_limit_order(
                     order_id=order_id,
                     pos_sym=pos_sym,
                     underlying=underlying,
                     order_qty=order_qty,
                     is_option=is_option,
                     trigger_kind=trigger_kind,
-                    fallback_ref_price=fallback_ref_price,
                 )
             )
             self._active_limit_monitors[pos_sym] = task
@@ -1996,25 +1929,28 @@ class OptionSeller:
                 continue
 
             qty_avail = PositionMonitor._num(pos, "qty_available", None)
+            if (
+                qty_avail is not None
+                and (qty_avail <= 0 or qty_avail < raw_qty)
+                and int(_cfg.OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS or 0) > 0
+                and not _cfg.OPTION_SELL_DRY_RUN
+                and pos_sym not in self._active_limit_monitors
+            ):
+                try:
+                    await asyncio.to_thread(
+                        self._cancel_orphan_limit_orders_sync,
+                        pos_sym,
+                        underlying,
+                        now,
+                    )
+                except Exception as orphan_exc:
+                    self.logger.warning(
+                        "OPTION_SELL_ORPHAN_CLEANUP_ERROR symbol=%s error_type=%s detail=%s",
+                        pos_sym,
+                        type(orphan_exc).__name__,
+                        orphan_exc,
+                    )
             if qty_avail is not None and qty_avail <= 0:
-                if (
-                    _cfg.OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED
-                    and not _cfg.OPTION_SELL_DRY_RUN
-                    and pos_sym not in self._active_limit_monitors
-                ):
-                    try:
-                        await asyncio.to_thread(
-                            self._cancel_orphan_stale_limit_orders_sync,
-                            pos_sym,
-                            now,
-                        )
-                    except Exception as orphan_exc:
-                        self.logger.warning(
-                            "OPTION_SELL_ORPHAN_CLEANUP_ERROR symbol=%s error_type=%s detail=%s",
-                            pos_sym,
-                            type(orphan_exc).__name__,
-                            orphan_exc,
-                        )
                 self._log_sell_analysis(
                     minute_key,
                     pos_sym,
@@ -2642,22 +2578,19 @@ class OptionSeller:
                             self.client, order_id, pos_sym, side="sell"
                         )
                 if (
-                    _cfg.OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED
+                    int(_cfg.OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS or 0) > 0
                     and eff_order_type == "limit"
                     and order_id is not None
                     and self._order_status_str(order)
                     not in {"filled", "canceled", "cancelled", "expired", "rejected"}
                 ):
-                    self._schedule_stale_limit_monitor(
+                    self._schedule_limit_cancel_monitor(
                         order_id=order_id,
                         pos_sym=pos_sym,
                         underlying=underlying,
                         order_qty=order_qty,
                         is_option=is_option,
                         trigger_kind=trigger_kind,
-                        fallback_ref_price=self._extract_position_fallback_price(
-                            pos, raw_qty, is_option, live_bid, cur_price
-                        ),
                     )
                 self._log_sell_analysis(
                     minute_key,
@@ -2780,7 +2713,7 @@ class OptionSeller:
             "options_only=%s cooldown_min=%d min_hold=%dm order_type=%s limit_disc=%.2f%% sl_disc=%.2f%% "
             "pt_enabled=%s pt=%.1f%% tp_req_profit=%s tp_min_pnl=%.2f%% ts_enabled=%s ts_act=%.1f%% ts_dd=%.1f%% ts_vel=%s "
             "allowed=%s sl_enabled=%s sl_pct=%.2f%% sl_mins=%d sl_kin=%s sl_hard=%.2f%% open_capture=%s "
-            "eod_flatten=%s(%s,mkt=%s,hold>=%.1f%%) stale_lmt=%s(ttl=%ds,max=%d,mkt=%s) stagnant=%s(%dm,[%.1f%%..%.1f%%],vel<=0=%s)",
+            "eod_flatten=%s(%s,mkt=%s,hold>=%.1f%%) limit_cancel=%ds stagnant=%s(%dm,[%.1f%%..%.1f%%],vel<=0=%s)",
             self.mode,
             _cfg.OPTION_CHAIN_RSI_HIGH,
             _cfg.OPTION_SELL_QTY,
@@ -2810,10 +2743,7 @@ class OptionSeller:
             _cfg.OPTION_SELL_EOD_FLATTEN_TIME_ET,
             _cfg.OPTION_SELL_EOD_FLATTEN_FORCE_MARKET,
             _cfg.OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT,
-            _cfg.OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED,
-            _cfg.OPTION_SELL_STALE_LIMIT_TTL_SECONDS,
-            _cfg.OPTION_SELL_STALE_LIMIT_MAX_REPLACES,
-            _cfg.OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET,
+            _cfg.OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS,
             _cfg.OPTION_SELL_STAGNANT_EXIT_ENABLED,
             _cfg.OPTION_SELL_STAGNANT_EXIT_MINUTES,
             _cfg.OPTION_SELL_STAGNANT_EXIT_MIN_PNL_PCT,
@@ -2822,36 +2752,42 @@ class OptionSeller:
         )
         wake_event = self.coordinator.subscribe_minute_finalized()
         last_processed_minute = self.coordinator.last_finalized
-        while True:
-            try:
-                now = datetime.now(UTC)
-                next_wake = (
-                    now.replace(second=0, microsecond=0)
-                    + MINUTE
-                    + self.coordinator.delay
-                    + timedelta(seconds=1)
-                )
-                wait_sec = max(1.0, (next_wake - now).total_seconds())
+        try:
+            while True:
                 try:
-                    await asyncio.wait_for(wake_event.wait(), timeout=wait_sec)
-                    wake_event.clear()
-                except asyncio.TimeoutError:
-                    pass
+                    now = datetime.now(UTC)
+                    next_wake = (
+                        now.replace(second=0, microsecond=0)
+                        + MINUTE
+                        + self.coordinator.delay
+                        + timedelta(seconds=1)
+                    )
+                    wait_sec = max(1.0, (next_wake - now).total_seconds())
+                    try:
+                        await asyncio.wait_for(wake_event.wait(), timeout=wait_sec)
+                        wake_event.clear()
+                    except asyncio.TimeoutError:
+                        pass
 
-                cur_finalized = self.coordinator.last_finalized
-                if cur_finalized is not None and cur_finalized != last_processed_minute:
-                    await self.evaluate_and_sell(cur_finalized)
-                    last_processed_minute = cur_finalized
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                self.last_status = f"error: {type(exc).__name__}"
-                self.logger.warning(
-                    "OPTION_SELLER_ERROR error_type=%s detail=%s",
-                    type(exc).__name__,
-                    exc,
-                )
-                await asyncio.sleep(2.0)
+                    cur_finalized = self.coordinator.last_finalized
+                    if cur_finalized is not None and cur_finalized != last_processed_minute:
+                        await self.evaluate_and_sell(cur_finalized)
+                        last_processed_minute = cur_finalized
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.last_status = f"error: {type(exc).__name__}"
+                    self.logger.warning(
+                        "OPTION_SELLER_ERROR error_type=%s detail=%s",
+                        type(exc).__name__,
+                        exc,
+                    )
+                    await asyncio.sleep(2.0)
+        finally:
+            for mon_task in list(self._active_limit_monitors.values()):
+                if not mon_task.done():
+                    mon_task.cancel()
+            self._active_limit_monitors.clear()
 
 
 # Backwards-compatible alias for external scripts importing legacy class name

@@ -173,6 +173,7 @@ flowchart LR
 | `contract_min_open_interest` | `OPTION_BUY_CONTRACT_MIN_OPEN_INTEREST` | Int (min `0`) | `0` | Hard minimum contract `open_interest` required during ex-ante strike selection (`0` disables; when `> 0`, contracts missing OI are excluded). |
 | `contract_min_volume` | `OPTION_BUY_CONTRACT_MIN_VOLUME` | Int (min `0`) | `0` | Hard minimum contract session `volume` required during ex-ante strike selection (`0` disables; when `> 0`, contracts missing volume are excluded). |
 | `contract_budget_stepdown` | `OPTION_BUY_CONTRACT_BUDGET_STEPDOWN` | Bool | `true` | When `true` and `contract_selection_mode != plus2_otm`, filters candidates against the active 1-contract budget (`min(max_single_trade_dollars, remaining_investable_budget)`) and automatically steps outward from an over-budget ITM/ATM strike to the nearest affordable strike instead of rejecting. |
+| `limit_order_cancel_seconds` | `OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS` | Int (min `0`) | `0` | Automatically cancels unfilled `LIMIT` buy orders after `N` seconds (`0` = disabled; pure cancel without repricing or market fallback), cleans up orphaned stale open buy limits at each minute cycle, and clears per-symbol buy cooldown when canceled completely unfilled. |
 
 ### 2.8 Section `option_seller`: 4-Tier Exit Waterfall and Risk Controls
 
@@ -215,10 +216,7 @@ flowchart LR
 | `eod_flatten_time_et` | `OPTION_SELL_EOD_FLATTEN_TIME_ET` | `HH:MM` | `15:45` | US/Eastern cutoff time to flatten open positions; auto-shifts earlier by the same pre-close margin on NYSE early-close sessions. |
 | `eod_flatten_force_market` | `OPTION_SELL_EOD_FLATTEN_FORCE_MARKET` | Bool | `true` | Forces `MARKET` sell orders for `eod_flatten` exits even when `order_type = limit`. |
 | `eod_flatten_min_profit_hold_pct` | `OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT` | Float (`>= 0.0`) | `0.0` | Optional runner exemption: hold open winners with `pnl_pct >=` this % overnight (`0.0` flattens all positions). |
-| `stale_limit_cancel_replace_enabled` | `OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED` | Bool | `false` | Automatically monitors unfilled `LIMIT` sell orders, cancels stale orders after TTL, reprices at live bid or steps to market, and clears orphaned stale limits locking `qty_available = 0` (**disabled by default**). |
-| `stale_limit_ttl_seconds` | `OPTION_SELL_STALE_LIMIT_TTL_SECONDS` | Int (min `5`) | `30` | Seconds to wait before canceling and replacing an unfilled `LIMIT` sell order. |
-| `stale_limit_max_replaces` | `OPTION_SELL_STALE_LIMIT_MAX_REPLACES` | Int (`0–10`) | `2` | Maximum limit cancel-and-reprice attempts at live bid before optional market fallback. |
-| `stale_limit_fallback_market` | `OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET` | Bool | `true` | Steps to a `MARKET` sell after `stale_limit_max_replaces` fail (or immediately on stale `stop_loss` / `eod_flatten` limits). |
+| `limit_order_cancel_seconds` | `OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS` | Int (min `0`) | `0` | Automatically cancels unfilled `LIMIT` sell orders after `N` seconds (`0` = disabled; pure cancel without repricing or market fallback), clears orphaned stale open sell limits locking `qty_available`, and clears per-contract sell cooldown when canceled completely unfilled. |
 | `stagnant_exit_enabled` | `OPTION_SELL_STAGNANT_EXIT_ENABLED` | Bool | `false` | Enables Tier 5 theta / "dead money" time-stop for contracts stuck flat after prolonged holding (**disabled by default**). |
 | `stagnant_exit_minutes` | `OPTION_SELL_STAGNANT_EXIT_MINUTES` | Int (min `5`) | `60` | Minimum hold duration (minutes) before `stagnant_exit` can trigger. |
 | `stagnant_exit_min_pnl_pct` | `OPTION_SELL_STAGNANT_EXIT_MIN_PNL_PCT` | Float | `-3.0` | Lower P/L % bound of the stagnant/flat band (deeper losses stay governed by Tier 4 stop-loss). |

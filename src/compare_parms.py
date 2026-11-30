@@ -471,11 +471,19 @@ def render_table(
     overhead = 2 + status_w + 3 + key_w + 3 + 3
     val_w = max(18, (term_width - overhead) // 2)
 
-    header = (
-        f"  {'STATUS':<{status_w}} | {'PARAMETER':<{key_w}} | "
-        f"{'FILE A':<{val_w}} | {'FILE B':<{val_w}}"
-    )
-    out.append(ansi.bold(header))
+    header_a_lines = _wrap_cell(str(path_a), val_w)
+    header_b_lines = _wrap_cell(str(path_b), val_w)
+    header_height = max(len(header_a_lines), len(header_b_lines))
+    for r in range(header_height):
+        st_hdr = "STATUS" if r == 0 else ""
+        k_hdr = "PARAMETER" if r == 0 else ""
+        a_hdr = header_a_lines[r] if r < len(header_a_lines) else ""
+        b_hdr = header_b_lines[r] if r < len(header_b_lines) else ""
+        header = (
+            f"  {st_hdr:<{status_w}} | {k_hdr:<{key_w}} | "
+            f"{a_hdr:<{val_w}} | {b_hdr:<{val_w}}"
+        )
+        out.append(ansi.bold(header))
     out.append(thin)
 
     # Group visible items by section in original order

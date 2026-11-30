@@ -17,6 +17,21 @@
 
 ---
 
+## `v0.1.59` — 2026-11-30
+- **Show Actual File Paths in `compare_parms.py` Table Column Headers (`compare_parms.py`):**
+  - Updated `render_table()` in `compare_parms.py` to display the two compared file paths (`path_a` and `path_b`) directly in the side-by-side table column headers instead of generic `FILE A` and `FILE B` labels, with automatic column-width wrapping when paths are wider than the terminal column. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.58` — 2026-11-30
+- **Configurable Pure Auto-Cancel Timer for Buy & Sell Limit Orders (`lib/multistream/config.py`, `lib/multistream/execution/buyer.py`, `lib/multistream/execution/seller.py`, `lib/multistream/parms_snapshots.py`, `lib/multistream/analytics/option_logs.py`, `lib/parms.ini`):**
+  - Added `[option_buyer] limit_order_cancel_seconds = 0` (`OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS`) and `[option_seller] limit_order_cancel_seconds = 0` (`OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS`), disabled by default (`0`).
+  - When `> 0`, unfilled `LIMIT` buy or sell orders are automatically canceled after `N` seconds with **pure cancel semantics** (no repricing, no chasing, and no market fallback), post-cancel fill re-verification, and automatic cooldown clearing when canceled completely unfilled.
+  - Added orphan stale limit-order cleanup for both `OptionBuyer` (scans open BUY limits before each minute cycle) and `OptionSeller` (clears open SELL limits locking `qty_available`), plus clean background timer cancellation on shutdown and log event mapping in the Buy/Sell Decision & Execution Logs viewer.
+  - Removed the previous complex `[option_seller]` cancel-and-replace settings (`stale_limit_cancel_replace_enabled`, `stale_limit_ttl_seconds`, `stale_limit_max_replaces`, `stale_limit_fallback_market`) and repricing/market-fallback monitor code.
+
+---
+
 ## `v0.1.57` — 2026-11-30
 - **Buy / Sell Decision Logs JSON Export (`lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/trade_modals.js`):**
   - Added an **`Export JSON`** button (`#btnExportOptionLogsJson`) immediately to the left of **`Refresh Logs`** in the **Buy / Sell Decision & Execution Logs** modal header.

@@ -7,6 +7,26 @@
 #   [vX.Y.Z] YYYY-MM-DD
 #   relative/path/to/file
 
+[v0.1.59] 2026-11-30
+compare_parms.py
+multiStreamRSI.py
+README.md
+docs/DEPLOYMENT_AND_OPERATIONS.md
+docs/CHANGELOG.md
+
+[v0.1.58] 2026-11-30
+multiStreamRSI.py
+lib/multistream/config.py
+lib/multistream/parms_snapshots.py
+lib/multistream/execution/buyer.py
+lib/multistream/execution/seller.py
+lib/multistream/analytics/option_logs.py
+lib/parms.ini
+docs/OPTION_BUYER_GUIDE.md
+docs/OPTION_SELLER_AND_STOP_LOSS_GUIDE.md
+docs/CONFIGURATION_AND_API_REFERENCE.md
+docs/CHANGELOG.md
+
 [v0.1.57] 2026-11-30
 multiStreamRSI.py
 lib/multistream/templates/dashboard.html

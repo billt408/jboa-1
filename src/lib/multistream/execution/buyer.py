@@ -243,8 +243,10 @@ class OptionBuyer:
         self.last_error_detail = None
         self.orders_submitted = 0
         self.dry_run_orders = 0
+        self.limit_order_cancels = 0
         self.last_buy_by_symbol = {}
         self.attempted_minutes = set()
+        self._active_limit_monitors = {}
 
     @staticmethod
     def _infer_occ_right(contract_symbol):
@@ -851,6 +853,281 @@ class OptionBuyer:
             )
         return self.client.submit_order(order_data=req)
 
+    def _get_broker_order_sync(self, order_id):
+        """Fetch order status from Alpaca or Tastytrade client safely (blocking)."""
+        if self.client is None or order_id is None:
+            return None
+        if hasattr(self.client, "get_order_by_id"):
+            return self.client.get_order_by_id(order_id)
+        return None
+
+    def _cancel_broker_order_sync(self, order_id):
+        """Cancel an open order on Alpaca or Tastytrade client safely (blocking)."""
+        if self.client is None or order_id is None:
+            return None
+        if hasattr(self.client, "cancel_order_by_id"):
+            return self.client.cancel_order_by_id(order_id)
+        if hasattr(self.client, "cancel_order"):
+            return self.client.cancel_order(order_id)
+        return None
+
+    @staticmethod
+    def _order_status_str(order_obj) -> str:
+        raw = getattr(order_obj, "status", None)
+        if raw is None and isinstance(order_obj, dict):
+            raw = order_obj.get("status")
+        val = getattr(raw, "value", raw)
+        return str(val or "").strip().lower()
+
+    @staticmethod
+    def _order_remaining_qty(order_obj, default_qty):
+        tot = PositionMonitor._num(order_obj, "qty", None)
+        filled = PositionMonitor._num(order_obj, "filled_qty", 0.0) or 0.0
+        base_qty = float(tot) if (tot is not None and tot > 0) else float(default_qty or 0.0)
+        return max(0.0, base_qty - max(0.0, float(filled)))
+
+    def _cancel_orphan_limit_buy_orders_sync(self, now_dt):
+        """Cancel orphaned open BUY limit orders older than limit_order_cancel_seconds (blocking)."""
+        ttl = int(_cfg.OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS or 0)
+        if ttl <= 0 or self.client is None or not hasattr(self.client, "get_orders"):
+            return 0
+        canceled = 0
+        try:
+            if isinstance(self.client, TastytradeClient):
+                open_orders = self.client.get_orders(status="open", limit=50) or []
+            else:
+                try:
+                    from alpaca.trading.enums import QueryOrderStatus
+                    from alpaca.trading.requests import GetOrdersRequest
+
+                    req = GetOrdersRequest(
+                        status=QueryOrderStatus.OPEN,
+                        limit=50,
+                    )
+                    open_orders = self.client.get_orders(filter=req) or []
+                except Exception:
+                    open_orders = self.client.get_orders(status="open", limit=50) or []
+        except Exception as exc:
+            self.logger.warning(
+                "OPTION_BUY_ORPHAN_ORDER_SCAN_FAILED error_type=%s detail=%s",
+                type(exc).__name__,
+                exc,
+            )
+            return 0
+
+        for ord_obj in open_orders:
+            try:
+                raw_side = getattr(ord_obj, "side", None)
+                side_s = str(getattr(raw_side, "value", raw_side) or "").strip().lower()
+                if "buy" not in side_s:
+                    continue
+                raw_type = getattr(ord_obj, "type", None) or getattr(ord_obj, "order_type", None)
+                type_s = str(getattr(raw_type, "value", raw_type) or "").strip().lower()
+                if type_s != "limit":
+                    continue
+                sym = str(getattr(ord_obj, "symbol", "") or "").strip().upper()
+                if not sym:
+                    continue
+                if _cfg.OPTIONS_ONLY and not _is_option_contract_symbol(sym):
+                    continue
+                oid = getattr(ord_obj, "id", None)
+                if oid is None:
+                    continue
+                sub_raw = getattr(ord_obj, "submitted_at", None) or getattr(ord_obj, "created_at", None)
+                sub_dt = None
+                if isinstance(sub_raw, datetime) and sub_raw.tzinfo is not None:
+                    sub_dt = as_utc(sub_raw)
+                elif isinstance(sub_raw, str) and sub_raw.strip():
+                    try:
+                        pdt = datetime.fromisoformat(sub_raw.strip().replace("Z", "+00:00"))
+                        if pdt.tzinfo is not None:
+                            sub_dt = as_utc(pdt)
+                    except ValueError:
+                        sub_dt = None
+                if sub_dt is None:
+                    continue
+                age_sec = (as_utc(now_dt) - sub_dt).total_seconds()
+                if age_sec < ttl:
+                    continue
+                if str(oid) in self._active_limit_monitors and age_sec < (ttl + 10):
+                    continue
+                self._cancel_broker_order_sync(oid)
+                canceled += 1
+                self.limit_order_cancels += 1
+                filled_qty = PositionMonitor._num(ord_obj, "filled_qty", 0.0) or 0.0
+                und = self._infer_occ_underlying(sym) or sym
+                if float(filled_qty) <= 1e-9:
+                    self.last_buy_by_symbol.pop(und, None)
+                self.logger.warning(
+                    "OPTION_BUY_ORPHAN_LIMIT_CANCELED symbol=%s contract=%s order_id=%s age_sec=%.1f ttl=%ds",
+                    und,
+                    sym,
+                    oid,
+                    age_sec,
+                    ttl,
+                )
+                logging.warning(
+                    "OPTION_BUY_ORPHAN_LIMIT_CANCELED symbol=%s contract=%s order_id=%s age_sec=%.1f ttl=%ds",
+                    und,
+                    sym,
+                    oid,
+                    age_sec,
+                    ttl,
+                )
+            except Exception as exc:
+                self.logger.warning(
+                    "OPTION_BUY_ORPHAN_LIMIT_CANCEL_FAILED error_type=%s detail=%s",
+                    type(exc).__name__,
+                    exc,
+                )
+        return canceled
+
+    async def _monitor_and_cancel_limit_order(
+        self,
+        *,
+        order_id,
+        contract_symbol,
+        underlying,
+        order_qty,
+    ):
+        """Wait limit_order_cancel_seconds and cancel the LIMIT buy order if still unfilled (pure cancel)."""
+        terminal_statuses = {"filled", "canceled", "cancelled", "expired", "rejected", "replaced"}
+        oid_key = str(order_id)
+        try:
+            ttl = int(_cfg.OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS or 0)
+            if ttl <= 0 or _cfg.OPTION_BUY_DRY_RUN:
+                return
+            await asyncio.sleep(ttl)
+            if int(_cfg.OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS or 0) <= 0 or _cfg.OPTION_BUY_DRY_RUN:
+                return
+
+            try:
+                ord_state = await asyncio.to_thread(self._get_broker_order_sync, order_id)
+            except Exception as exc:
+                self.logger.warning(
+                    "OPTION_BUY_LIMIT_CANCEL_POLL_FAILED symbol=%s contract=%s order_id=%s error_type=%s detail=%s",
+                    underlying,
+                    contract_symbol,
+                    order_id,
+                    type(exc).__name__,
+                    exc,
+                )
+                return
+
+            if ord_state is None:
+                return
+            st_str = self._order_status_str(ord_state)
+            if st_str in terminal_statuses:
+                return
+            rem_raw = self._order_remaining_qty(ord_state, order_qty)
+            if rem_raw <= 1e-9:
+                return
+
+            try:
+                await asyncio.to_thread(self._cancel_broker_order_sync, order_id)
+            except Exception as cancel_exc:
+                self.logger.warning(
+                    "OPTION_BUY_LIMIT_CANCEL_FAILED symbol=%s contract=%s order_id=%s error_type=%s detail=%s",
+                    underlying,
+                    contract_symbol,
+                    order_id,
+                    type(cancel_exc).__name__,
+                    cancel_exc,
+                )
+                return
+
+            await asyncio.sleep(1.0)
+            post_st = "canceled"
+            post_rem = rem_raw
+            post_filled = PositionMonitor._num(ord_state, "filled_qty", 0.0) or 0.0
+            try:
+                post_cancel = await asyncio.to_thread(self._get_broker_order_sync, order_id)
+            except Exception:
+                post_cancel = None
+            if post_cancel is not None:
+                post_st = self._order_status_str(post_cancel) or post_st
+                post_rem = self._order_remaining_qty(post_cancel, rem_raw)
+                post_filled = PositionMonitor._num(post_cancel, "filled_qty", 0.0) or 0.0
+                if post_st == "filled" or post_rem <= 1e-9:
+                    self.logger.info(
+                        "OPTION_BUY_LIMIT_FILLED_BEFORE_CANCEL symbol=%s contract=%s order_id=%s status=%s",
+                        underlying,
+                        contract_symbol,
+                        order_id,
+                        post_st,
+                    )
+                    return
+
+            self.limit_order_cancels += 1
+            if float(post_filled) <= 1e-9:
+                self.last_buy_by_symbol.pop(underlying, None)
+            self.logger.info(
+                "OPTION_BUY_LIMIT_CANCELED symbol=%s contract=%s order_id=%s ttl=%ds remaining_qty=%s status=%s",
+                underlying,
+                contract_symbol,
+                order_id,
+                ttl,
+                max(1, int(round(post_rem))),
+                post_st,
+            )
+            logging.info(
+                "OPTION_BUY_LIMIT_CANCELED symbol=%s contract=%s order_id=%s ttl=%ds remaining_qty=%s status=%s",
+                underlying,
+                contract_symbol,
+                order_id,
+                ttl,
+                max(1, int(round(post_rem))),
+                post_st,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.logger.warning(
+                "OPTION_BUY_LIMIT_CANCEL_MONITOR_ERROR symbol=%s contract=%s order_id=%s error_type=%s detail=%s",
+                underlying,
+                contract_symbol,
+                order_id,
+                type(exc).__name__,
+                exc,
+            )
+        finally:
+            cur_task = None
+            try:
+                cur_task = asyncio.current_task()
+            except RuntimeError:
+                pass
+            if self._active_limit_monitors.get(oid_key) is cur_task:
+                self._active_limit_monitors.pop(oid_key, None)
+
+    def _schedule_limit_cancel_monitor(
+        self,
+        *,
+        order_id,
+        contract_symbol,
+        underlying,
+        order_qty,
+    ):
+        if int(_cfg.OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS or 0) <= 0 or _cfg.OPTION_BUY_DRY_RUN:
+            return
+        if order_id is None:
+            return
+        oid_key = str(order_id)
+        if oid_key in self._active_limit_monitors:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+            task = loop.create_task(
+                self._monitor_and_cancel_limit_order(
+                    order_id=order_id,
+                    contract_symbol=contract_symbol,
+                    underlying=underlying,
+                    order_qty=order_qty,
+                )
+            )
+            self._active_limit_monitors[oid_key] = task
+        except RuntimeError:
+            pass
+
     def _write_fallback_option_chain(self, symbol, rsi, signal, clean_payload):
         """Persist option-chain payload fetched directly by OptionBuyer."""
         directory = _cfg.LOG_ROOT / "optionchains"
@@ -900,6 +1177,20 @@ class OptionBuyer:
 
         if len(self.attempted_minutes) > 1000:
             self.attempted_minutes.clear()
+
+        if (
+            int(_cfg.OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS or 0) > 0
+            and not _cfg.OPTION_BUY_DRY_RUN
+            and self.client is not None
+        ):
+            try:
+                await asyncio.to_thread(self._cancel_orphan_limit_buy_orders_sync, now)
+            except Exception as orphan_exc:
+                self.logger.warning(
+                    "OPTION_BUY_ORPHAN_CLEANUP_ERROR error_type=%s detail=%s",
+                    type(orphan_exc).__name__,
+                    orphan_exc,
+                )
 
         positions_loaded = False
         loaded_positions = []
@@ -1945,6 +2236,19 @@ class OptionBuyer:
                         self.coordinator.option_history.schedule_order_fill_refresh(
                             self.client, order_id, contract_symbol, side="buy"
                         )
+                if (
+                    int(_cfg.OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS or 0) > 0
+                    and eff_buy_order_type == "limit"
+                    and order_id is not None
+                    and self._order_status_str(order)
+                    not in {"filled", "canceled", "cancelled", "expired", "rejected"}
+                ):
+                    self._schedule_limit_cancel_monitor(
+                        order_id=order_id,
+                        contract_symbol=contract_symbol,
+                        underlying=symbol,
+                        order_qty=order_qty,
+                    )
                 self._log_buy_analysis(
                     minute_key,
                     symbol,
@@ -2037,7 +2341,7 @@ class OptionBuyer:
         self.last_status = "watching_dry_run" if _cfg.OPTION_BUY_DRY_RUN else "watching_live"
         self.logger.info(
             "OPTION_BUYER_START mode=%s options_only=%s entry_mode=%s sel_mode=%s win_et=%s..%s rsi_low<=%.2f lookback=%dm bounce_rsi<=%.2f qty=%d order_type=%s aggr=%.2f "
-            "max_spread=%.2f%% pos_vel=%s max_per_min=%d cooldown_min=%d max_open=%d allowed=%s",
+            "limit_cancel=%ds max_spread=%.2f%% pos_vel=%s max_per_min=%d cooldown_min=%d max_open=%d allowed=%s",
             self.mode,
             _cfg.OPTIONS_ONLY,
             _cfg.OPTION_BUY_ENTRY_MODE,
@@ -2050,6 +2354,7 @@ class OptionBuyer:
             _cfg.OPTION_BUY_QTY,
             _cfg.OPTION_BUY_ORDER_TYPE,
             _cfg.OPTION_BUY_LIMIT_AGGRESSION,
+            _cfg.OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS,
             _cfg.OPTION_BUY_MAX_SPREAD_PCT,
             _cfg.OPTION_BUY_REQUIRE_POSITIVE_VELOCITY,
             _cfg.OPTION_BUY_MAX_BUYS_PER_MINUTE,
@@ -2059,36 +2364,42 @@ class OptionBuyer:
         )
         wake_event = self.coordinator.subscribe_minute_finalized()
         last_processed_minute = self.coordinator.last_finalized
-        while True:
-            try:
-                now = datetime.now(UTC)
-                next_wake = (
-                    now.replace(second=0, microsecond=0)
-                    + MINUTE
-                    + self.coordinator.delay
-                    + timedelta(seconds=1)
-                )
-                wait_sec = max(1.0, (next_wake - now).total_seconds())
+        try:
+            while True:
                 try:
-                    await asyncio.wait_for(wake_event.wait(), timeout=wait_sec)
-                    wake_event.clear()
-                except asyncio.TimeoutError:
-                    pass
+                    now = datetime.now(UTC)
+                    next_wake = (
+                        now.replace(second=0, microsecond=0)
+                        + MINUTE
+                        + self.coordinator.delay
+                        + timedelta(seconds=1)
+                    )
+                    wait_sec = max(1.0, (next_wake - now).total_seconds())
+                    try:
+                        await asyncio.wait_for(wake_event.wait(), timeout=wait_sec)
+                        wake_event.clear()
+                    except asyncio.TimeoutError:
+                        pass
 
-                cur_finalized = self.coordinator.last_finalized
-                if cur_finalized is not None and cur_finalized != last_processed_minute:
-                    await self.evaluate_and_buy(cur_finalized)
-                    last_processed_minute = cur_finalized
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                self.last_status = f"error: {type(exc).__name__}"
-                self.logger.warning(
-                    "OPTION_BUYER_ERROR error_type=%s detail=%s",
-                    type(exc).__name__,
-                    exc,
-                )
-                await asyncio.sleep(2.0)
+                    cur_finalized = self.coordinator.last_finalized
+                    if cur_finalized is not None and cur_finalized != last_processed_minute:
+                        await self.evaluate_and_buy(cur_finalized)
+                        last_processed_minute = cur_finalized
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.last_status = f"error: {type(exc).__name__}"
+                    self.logger.warning(
+                        "OPTION_BUYER_ERROR error_type=%s detail=%s",
+                        type(exc).__name__,
+                        exc,
+                    )
+                    await asyncio.sleep(2.0)
+        finally:
+            for mon_task in list(self._active_limit_monitors.values()):
+                if not mon_task.done():
+                    mon_task.cancel()
+            self._active_limit_monitors.clear()
 
 
 # RsiOptionChainCollector lives in lib/multistream/execution/chain_collector.py

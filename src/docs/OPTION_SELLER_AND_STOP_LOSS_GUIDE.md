@@ -307,15 +307,12 @@ Once any tier (1, 2, 3, or 4) sets `qualifies = True`:
 | 36 | `eod_flatten_time_et` | `HH:MM` (`15:45`) | Tier 0 (EOD) | US/Eastern cutoff time to flatten open contracts. Automatically shifts earlier by the same pre-close margin on NYSE early-close days (e.g., `12:45 ET` on a `13:00 ET` close). |
 | 37 | `eod_flatten_force_market` | `bool` (`true`) | Pricing (EOD) | Forces `MARKET` sell orders for `eod_flatten` exits even when `order_type = limit` (with automatic discounted-limit fallback if no quote exists). |
 | 38 | `eod_flatten_min_profit_hold_pct` | `float >= 0.0` (`0.0`) | Tier 0 (EOD) | Optional runner exemption: when `> 0`, holds open winners with `pnl_pct >= eod_flatten_min_profit_hold_pct` overnight (`eod_hold_winner`) while flattening flat/losing contracts (`0.0` flattens all). |
-| 39 | `stale_limit_cancel_replace_enabled` | `bool` (`false`) | Post-Submit | Master switch for automated unfilled `LIMIT` sell monitoring (**disabled by default**). Cancels stale limit sells after TTL, reprices at live bid or steps to market, and cleans up orphaned stale sells locking `qty_available = 0`. |
-| 40 | `stale_limit_ttl_seconds` | `int >= 5` (`30`) | Post-Submit | Seconds to wait after submitting a `LIMIT` sell order before checking status and canceling/replacing any remaining unfilled quantity. |
-| 41 | `stale_limit_max_replaces` | `int 0–10` (`2`) | Post-Submit | Maximum limit cancel-and-reprice cycles at live bid before optional market fallback (`0` cancels or steps straight to market). |
-| 42 | `stale_limit_fallback_market` | `bool` (`true`) | Post-Submit | When `true`, submits a `MARKET` sell after `stale_limit_max_replaces` fail to fill (or immediately on stale `stop_loss` / `eod_flatten` limits) with race-safe post-cancel fill re-verification. |
-| 43 | `stagnant_exit_enabled` | `bool` (`false`) | Tier 5 (Theta) | Master switch for Tier 5 stagnant / "dead money" theta time-stop (**disabled by default**). Evaluated after Tiers 1–4. |
-| 44 | `stagnant_exit_minutes` | `int >= 5` (`60`) | Tier 5 (Theta) | Minimum hold duration (minutes since entry) required before a flat contract qualifies for `stagnant_exit`. |
-| 45 | `stagnant_exit_min_pnl_pct` | `float` (`-3.0`) | Tier 5 (Theta) | Lower P/L% bound of the stagnant band (deeper losses remain governed by Tier 4 stop-loss). |
-| 46 | `stagnant_exit_max_pnl_pct` | `float` (`3.0`) | Tier 5 (Theta) | Upper P/L% bound of the stagnant band (stronger winners stay open for Tiers 1–3). |
-| 47 | `stagnant_exit_require_nonpositive_velocity` | `bool` (`true`) | Tier 5 (Theta) | Requires underlying smoothed velocity $v \le 0$ before exiting a stagnant contract (`stagnant_hold` if stock is actively rising $v > 0$). |
+| 39 | `limit_order_cancel_seconds` | `int >= 0` (`0`) | Post-Submit & Pre-Flight | Auto-cancels unfilled `LIMIT` sell orders after $N$ seconds (`0` = disabled; pure cancel with no repricing or market fallback) and cleans up orphaned stale open sell limit orders locking `qty_available`, clearing per-contract sell cooldown if canceled completely unfilled. |
+| 40 | `stagnant_exit_enabled` | `bool` (`false`) | Tier 5 (Theta) | Master switch for Tier 5 stagnant / "dead money" theta time-stop (**disabled by default**). Evaluated after Tiers 1–4. |
+| 41 | `stagnant_exit_minutes` | `int >= 5` (`60`) | Tier 5 (Theta) | Minimum hold duration (minutes since entry) required before a flat contract qualifies for `stagnant_exit`. |
+| 42 | `stagnant_exit_min_pnl_pct` | `float` (`-3.0`) | Tier 5 (Theta) | Lower P/L% bound of the stagnant band (deeper losses remain governed by Tier 4 stop-loss). |
+| 43 | `stagnant_exit_max_pnl_pct` | `float` (`3.0`) | Tier 5 (Theta) | Upper P/L% bound of the stagnant band (stronger winners stay open for Tiers 1–3). |
+| 44 | `stagnant_exit_require_nonpositive_velocity` | `bool` (`true`) | Tier 5 (Theta) | Requires underlying smoothed velocity $v \le 0$ before exiting a stagnant contract (`stagnant_hold` if stock is actively rising $v > 0$). |
 
 ### 5.1 Dynamic Exit Rules Modes (`dynamic_rules_mode`)
 - **`off` (Default):** 100% static `[option_seller]` thresholds are used; zero behavioral change.

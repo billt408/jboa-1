@@ -406,6 +406,7 @@ Upon broker acceptance of a live/paper/sandbox order:
 | 31 | `contract_min_open_interest` | `int >= 0` (`0`) | Stage 8 | Minimum open interest required for a candidate strike in ex-ante selection (`0 = disabled`). |
 | 32 | `contract_min_volume` | `int >= 0` (`0`) | Stage 8 | Minimum daily contract volume required for a candidate strike in ex-ante selection (`0 = disabled`). |
 | 33 | `contract_budget_stepdown` | `bool` (`true`) | Stage 8 | When `true`, automatically steps down to a cheaper eligible strike if the primary pick exceeds `max_single_trade_dollars` or the cash-reserve budget. |
+| 34 | `limit_order_cancel_seconds` | `int >= 0` (`0`) | Post-Submit & Cycle Start | Auto-cancels unfilled `LIMIT` buy orders after $N$ seconds (`0` = disabled; pure cancel with no repricing or market fallback). Also clears orphaned stale open buy limit orders older than $N$ seconds before each minute's buy evaluation, and clears per-symbol buy cooldown when canceled completely unfilled. |
 
 ### 5.2 Cross-Section Parameters That Directly Gate `OptionBuyer`
 
