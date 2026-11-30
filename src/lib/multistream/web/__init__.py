@@ -2,6 +2,7 @@
 
 from lib.multistream.web.admin_server import (
     AdminCliProvider,
+    AdminTlsAuthMixin,
     DASHBOARD_HTML_TEMPLATE,
     LOGIN_HTML_TEMPLATE,
     _DOCS_MAX_FILE_BYTES,
@@ -18,6 +19,7 @@ from lib.multistream.web.admin_server import (
 
 __all__ = [
     "AdminCliProvider",
+    "AdminTlsAuthMixin",
     "DASHBOARD_HTML_TEMPLATE",
     "LOGIN_HTML_TEMPLATE",
     "_DOCS_MAX_FILE_BYTES",

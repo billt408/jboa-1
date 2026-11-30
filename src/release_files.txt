@@ -7,6 +7,28 @@
 #   [vX.Y.Z] YYYY-MM-DD
 #   relative/path/to/file
 
+[v0.1.54] 2026-11-29
+multiStreamRSI.py
+lib/multistream/config.py
+lib/multistream/ini_parser.py
+lib/multistream/parms_snapshots.py
+lib/multistream/trackers/__init__.py
+lib/multistream/trackers/history_tracker.py
+lib/multistream/trackers/history_backfill.py
+lib/multistream/engine/providers.py
+lib/multistream/engine/tradingview_webhook.py
+lib/multistream/web/__init__.py
+lib/multistream/web/admin_server.py
+lib/multistream/web/tls_auth.py
+lib/multistream/web/cli.py
+lib/multistream/execution/position_monitor.py
+lib/multistream/execution/dynamic_rules.py
+lib/multistream/execution/contract_selector.py
+lib/multistream/execution/buyer.py
+lib/multistream/execution/chain_collector.py
+README.md
+docs/CHANGELOG.md
+
 [v0.1.53] 2026-11-29
 multiStreamRSI.py
 lib/multistream/config.py

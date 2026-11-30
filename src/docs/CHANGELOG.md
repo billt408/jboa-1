@@ -17,6 +17,16 @@
 
 ---
 
+## `v0.1.54` — 2026-11-29
+- **Targeted Modular Splits Across `lib/multistream/` (100% Backward-Compatible Re-Exports, Zero Trading-Logic Changes):**
+  - **Config & Snapshots (`lib/multistream/config.py` → `ini_parser.py`, `parms_snapshots.py`):** Extracted tolerant INI parsing, orphan/banner sanitization, and chart-capture INI updates into `lib/multistream/ini_parser.py`, and redacted parameter snapshot persistence/listing into `lib/multistream/parms_snapshots.py`, re-exported from `config.py`.
+  - **Option History Backfill (`lib/multistream/trackers/history_tracker.py` → `history_backfill.py`):** Separated broker historical bar fetching, pre-entry history assembly, and `startup_backfill()` into `OptionHistoryBackfillMixin` (`lib/multistream/trackers/history_backfill.py`), keeping the in-memory ledger and disk cache in `history_tracker.py`.
+  - **TradingView Webhook (`lib/multistream/engine/providers.py` → `tradingview_webhook.py`):** Extracted `TradingviewProvider` and webhook payload validators (`validate_tradingview_payload`, `_validate_tradingview_item`, `_parse_tv_bar_start`, `_normalize_tv_timeframe`) into `lib/multistream/engine/tradingview_webhook.py`, re-exported from `providers.py`.
+  - **Web TLS/Auth & CLI (`lib/multistream/web/admin_server.py` → `tls_auth.py`, `cli.py`):** Extracted `AdminTlsAuthMixin` (adaptive HTTP/HTTPS peeking, self-signed SAN certs, HMAC sessions, rate limiting) and `get_lan_ip()` into `lib/multistream/web/tls_auth.py`, and `handle_cli_command()`, `_call_running_chart_capture_cli()`, and `start_tty_cli_thread()` into `lib/multistream/web/cli.py`.
+  - **Execution Helpers (`lib/multistream/execution/{position_monitor,buyer}.py` → `dynamic_rules.py`, `contract_selector.py`, `chain_collector.py`):** Extracted dynamic exit rule evaluation & timeline replay into `dynamic_rules.py`, budget-scaled qty / OTM ranking / ex-ante contract selection into `contract_selector.py`, and `RsiOptionChainCollector` into `chain_collector.py`. All existing imports remain intact with zero changes to trading rules, risk filters, or `lib/parms.ini`.
+
+---
+
 ## `v0.1.53` — 2026-11-29
 - **Three Opt-In `OptionSeller` Upgrades — All Disabled (`false`) by Default (`lib/multistream/execution/seller.py`, `lib/multistream/config.py`, `lib/multistream/brokers/tastytrade.py`, `lib/parms.ini`):**
   - **End-of-Day Flatten (`eod_flatten_enabled = false`):** Added Tier 0 NYSE-session & early-close-aware EOD flatten (`eod_flatten_time_et = 15:45`, `eod_flatten_force_market = true`, `eod_flatten_min_profit_hold_pct = 0.0`) bypassing `min_hold_minutes` and `cooldown_minutes` so open positions can optionally close before the bell (or hold strong winners overnight).

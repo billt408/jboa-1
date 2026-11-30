@@ -13,13 +13,13 @@ Modular package layout under ``lib/multistream/``:
 - ``chain_utils.py``   — Shared option-chain metadata, rank labels & spot inference
 - ``indicators.py``    — WMA/EMA/HMA smoothing, kinematic forecast & SessionRSI
 - ``chart_renderer.py``— Standalone pure-Python PNG kinematics chart renderer
-- ``config.py``        — Centralized INI/env settings, sanitization & snapshots
+- ``config.py`` + ``ini_parser.py`` + ``parms_snapshots.py`` — Centralized INI/env settings, tolerant sanitization & redacted snapshots
 - ``brokers/``         — TastytradeClient & zero-fallback broker factories
-- ``trackers/``        — OptionContractHistoryTracker, DailyRsi30Tracker, NasdaqMarketTracker
-- ``engine/``          — MinuteCoordinator, ProviderRouter & TradingviewProvider
-- ``execution/``       — PositionMonitor, OptionBuyer, RsiOptionChainCollector & OptionSeller
+- ``trackers/``        — OptionContractHistoryTracker (+ ``history_backfill.py``), DailyRsi30Tracker, NasdaqMarketTracker
+- ``engine/``          — MinuteCoordinator, ProviderRouter & TradingviewProvider (``tradingview_webhook.py``)
+- ``execution/``       — PositionMonitor, dynamic_rules, contract_selector, OptionBuyer, RsiOptionChainCollector (``chain_collector.py``) & OptionSeller
 - ``analytics/``       — Option log parsers, kinematics snapshots, strike/day analyzers & ChartCaptureManager
-- ``web/``             — AdminCliProvider (:5001) & chart-capture CLI control
+- ``web/``             — AdminCliProvider (:5001), adaptive TLS/auth (``tls_auth.py``) & chart-capture CLI control (``cli.py``)
 """
 
 import asyncio
@@ -98,7 +98,7 @@ from lib.multistream.web import (
 
 # Semantic version: major.minor.build — increment build on every multiStreamRSI.py edit;
 # change major/minor only when explicitly requested.
-APP_VERSION = "0.1.53"
+APP_VERSION = "0.1.54"
 RUN_ID = datetime.now().strftime("%Y%m%d-%H%M%S-%f") + "-" + uuid4().hex[:8]
 set_app_version(APP_VERSION)
 if not _is_compiled_binary():
