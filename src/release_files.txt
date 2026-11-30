@@ -7,6 +7,16 @@
 #   [vX.Y.Z] YYYY-MM-DD
 #   relative/path/to/file
 
+[v0.1.53] 2026-11-29
+multiStreamRSI.py
+lib/multistream/config.py
+lib/multistream/execution/seller.py
+lib/multistream/brokers/tastytrade.py
+lib/parms.ini
+docs/OPTION_SELLER_AND_STOP_LOSS_GUIDE.md
+docs/CONFIGURATION_AND_API_REFERENCE.md
+docs/CHANGELOG.md
+
 [v0.1.52] 2026-11-29
 multiStreamRSI.py
 lib/multistream/config.py

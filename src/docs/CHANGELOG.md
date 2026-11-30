@@ -17,6 +17,15 @@
 
 ---
 
+## `v0.1.53` — 2026-11-29
+- **Three Opt-In `OptionSeller` Upgrades — All Disabled (`false`) by Default (`lib/multistream/execution/seller.py`, `lib/multistream/config.py`, `lib/multistream/brokers/tastytrade.py`, `lib/parms.ini`):**
+  - **End-of-Day Flatten (`eod_flatten_enabled = false`):** Added Tier 0 NYSE-session & early-close-aware EOD flatten (`eod_flatten_time_et = 15:45`, `eod_flatten_force_market = true`, `eod_flatten_min_profit_hold_pct = 0.0`) bypassing `min_hold_minutes` and `cooldown_minutes` so open positions can optionally close before the bell (or hold strong winners overnight).
+  - **Stale Unfilled Limit Sell Cancel-and-Replace (`stale_limit_cancel_replace_enabled = false`):** Added background order monitor (`stale_limit_ttl_seconds = 30`, `stale_limit_max_replaces = 2`, `stale_limit_fallback_market = true`) plus `TastytradeClient.cancel_order_by_id()` and orphan stale-limit cleanup when `qty_available <= 0`, with post-cancel fill re-verification to prevent double-selling.
+  - **Stagnant / Theta "Dead Money" Time-Stop (`stagnant_exit_enabled = false`):** Added Tier 5 time-stop (`stagnant_exit_minutes = 60`, `stagnant_exit_min_pnl_pct = -3.0`, `stagnant_exit_max_pnl_pct = 3.0`, `stagnant_exit_require_nonpositive_velocity = true`) to exit flat contracts bleeding theta when underlying momentum is non-positive ($v \le 0$).
+  - **Docs & Manifest Sync (`docs/OPTION_SELLER_AND_STOP_LOSS_GUIDE.md`, `docs/CONFIGURATION_AND_API_REFERENCE.md`, `docs/CHANGELOG.md`, `release_files.txt`):** Documented all 13 new `[option_seller]` parameters and env vars; zero impact on existing live behavior while all 3 master flags remain `false`.
+
+---
+
 ## `v0.1.52` — 2026-11-29
 - **Tolerant INI Preamble & Divider Banner Sanitization (`lib/multistream/config.py`):** Added `_sanitize_ini_orphan_lines()` in both `_parse_ini_text_tolerant()` and `_sanitize_parms_for_json_ini()` so accidentally uncommented lines before the first `[section]` header (such as `==========================================================` on line 1) or uncommented decorative divider lines inside sections are logged as warnings (`CONFIG_INI_ORPHAN_PREAMBLE_IGNORED` / `CONFIG_INI_DECORATIVE_BANNER_IGNORED`) and treated as comments instead of crashing startup with `configparser.MissingSectionHeaderError` or `ParsingError`. Files with zero `[section]` headers still raise `MissingSectionHeaderError`. Zero changes to trading logic or `lib/parms.ini`.
 

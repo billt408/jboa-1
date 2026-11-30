@@ -1543,6 +1543,18 @@ class TastytradeClient:
         data = resp.get("data", resp) if isinstance(resp, dict) else {}
         return self._normalize_order(data)
 
+    def cancel_order_by_id(self, order_id):
+        acct = self.get_account_number()
+        encoded_acct = urllib.parse.quote(acct, safe="")
+        encoded_oid = urllib.parse.quote(str(order_id), safe="")
+        resp = self._request_json(
+            "DELETE",
+            f"/accounts/{encoded_acct}/orders/{encoded_oid}",
+            env=self.transaction_env,
+        )
+        data = resp.get("data", resp) if isinstance(resp, dict) else {}
+        return self._normalize_order(data) if isinstance(data, dict) else resp
+
     def get_orders(self, status=None, symbols=None, limit=50, filter=None):
         acct = self.get_account_number()
         encoded_acct = urllib.parse.quote(acct, safe="")

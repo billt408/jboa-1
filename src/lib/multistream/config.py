@@ -558,6 +558,49 @@ OPTION_SELL_DYNAMIC_MIN_SAMPLES = max(
     2, int(os.getenv("OPTION_SELL_DYNAMIC_MIN_SAMPLES", "3"))
 )
 
+# Optional OptionSeller upgrades — all master toggles strictly False (disabled) by default
+OPTION_SELL_EOD_FLATTEN_ENABLED = os.getenv(
+    "OPTION_SELL_EOD_FLATTEN_ENABLED", "false"
+).strip().lower() in {"1", "true", "yes"}
+OPTION_SELL_EOD_FLATTEN_TIME_ET = (
+    os.getenv("OPTION_SELL_EOD_FLATTEN_TIME_ET", "15:45").strip() or "15:45"
+)
+OPTION_SELL_EOD_FLATTEN_FORCE_MARKET = os.getenv(
+    "OPTION_SELL_EOD_FLATTEN_FORCE_MARKET", "true"
+).strip().lower() in {"1", "true", "yes"}
+OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT = max(
+    0.0, float(os.getenv("OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT", "0.0"))
+)
+
+OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED = os.getenv(
+    "OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED", "false"
+).strip().lower() in {"1", "true", "yes"}
+OPTION_SELL_STALE_LIMIT_TTL_SECONDS = max(
+    5, int(os.getenv("OPTION_SELL_STALE_LIMIT_TTL_SECONDS", "30"))
+)
+OPTION_SELL_STALE_LIMIT_MAX_REPLACES = min(
+    10, max(0, int(os.getenv("OPTION_SELL_STALE_LIMIT_MAX_REPLACES", "2")))
+)
+OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET = os.getenv(
+    "OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET", "true"
+).strip().lower() in {"1", "true", "yes"}
+
+OPTION_SELL_STAGNANT_EXIT_ENABLED = os.getenv(
+    "OPTION_SELL_STAGNANT_EXIT_ENABLED", "false"
+).strip().lower() in {"1", "true", "yes"}
+OPTION_SELL_STAGNANT_EXIT_MINUTES = max(
+    5, int(os.getenv("OPTION_SELL_STAGNANT_EXIT_MINUTES", "60"))
+)
+OPTION_SELL_STAGNANT_EXIT_MIN_PNL_PCT = float(
+    os.getenv("OPTION_SELL_STAGNANT_EXIT_MIN_PNL_PCT", "-3.0")
+)
+OPTION_SELL_STAGNANT_EXIT_MAX_PNL_PCT = float(
+    os.getenv("OPTION_SELL_STAGNANT_EXIT_MAX_PNL_PCT", "3.0")
+)
+OPTION_SELL_STAGNANT_EXIT_REQUIRE_NONPOSITIVE_VELOCITY = os.getenv(
+    "OPTION_SELL_STAGNANT_EXIT_REQUIRE_NONPOSITIVE_VELOCITY", "true"
+).strip().lower() in {"1", "true", "yes"}
+
 
 # ---------------------------------------------------------------------------
 # Chart Capture, Broker Routing, Dashboard & General Feature Defaults
@@ -796,6 +839,19 @@ def _build_redacted_ini_snapshot_payload(cfg=None, ini_path=None):
         "dynamic_breakeven_activation_pct": round(float(OPTION_SELL_DYNAMIC_BREAKEVEN_ACTIVATION_PCT), 2),
         "dynamic_vol_adapt_enabled": bool(OPTION_SELL_DYNAMIC_VOL_ADAPT_ENABLED),
         "dynamic_min_samples": int(OPTION_SELL_DYNAMIC_MIN_SAMPLES),
+        "eod_flatten_enabled": bool(OPTION_SELL_EOD_FLATTEN_ENABLED),
+        "eod_flatten_time_et": str(OPTION_SELL_EOD_FLATTEN_TIME_ET),
+        "eod_flatten_force_market": bool(OPTION_SELL_EOD_FLATTEN_FORCE_MARKET),
+        "eod_flatten_min_profit_hold_pct": round(float(OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT), 2),
+        "stale_limit_cancel_replace_enabled": bool(OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED),
+        "stale_limit_ttl_seconds": int(OPTION_SELL_STALE_LIMIT_TTL_SECONDS),
+        "stale_limit_max_replaces": int(OPTION_SELL_STALE_LIMIT_MAX_REPLACES),
+        "stale_limit_fallback_market": bool(OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET),
+        "stagnant_exit_enabled": bool(OPTION_SELL_STAGNANT_EXIT_ENABLED),
+        "stagnant_exit_minutes": int(OPTION_SELL_STAGNANT_EXIT_MINUTES),
+        "stagnant_exit_min_pnl_pct": round(float(OPTION_SELL_STAGNANT_EXIT_MIN_PNL_PCT), 2),
+        "stagnant_exit_max_pnl_pct": round(float(OPTION_SELL_STAGNANT_EXIT_MAX_PNL_PCT), 2),
+        "stagnant_exit_require_nonpositive_velocity": bool(OPTION_SELL_STAGNANT_EXIT_REQUIRE_NONPOSITIVE_VELOCITY),
         "nasdaq_must_be_positive": bool(NASDAQ_MUST_BE_POSITIVE),
         "rsi_30d_enabled": bool(RSI_30D_ENABLED),
         "rsi_30d_min": round(float(RSI_30D_MIN), 2),
@@ -980,6 +1036,19 @@ def _capture_active_trade_parms_snapshot():
         "dynamic_breakeven_activation_pct": round(float(OPTION_SELL_DYNAMIC_BREAKEVEN_ACTIVATION_PCT), 2),
         "dynamic_vol_adapt_enabled": bool(OPTION_SELL_DYNAMIC_VOL_ADAPT_ENABLED),
         "dynamic_min_samples": int(OPTION_SELL_DYNAMIC_MIN_SAMPLES),
+        "eod_flatten_enabled": bool(OPTION_SELL_EOD_FLATTEN_ENABLED),
+        "eod_flatten_time_et": str(OPTION_SELL_EOD_FLATTEN_TIME_ET),
+        "eod_flatten_force_market": bool(OPTION_SELL_EOD_FLATTEN_FORCE_MARKET),
+        "eod_flatten_min_profit_hold_pct": round(float(OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT), 2),
+        "stale_limit_cancel_replace_enabled": bool(OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED),
+        "stale_limit_ttl_seconds": int(OPTION_SELL_STALE_LIMIT_TTL_SECONDS),
+        "stale_limit_max_replaces": int(OPTION_SELL_STALE_LIMIT_MAX_REPLACES),
+        "stale_limit_fallback_market": bool(OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET),
+        "stagnant_exit_enabled": bool(OPTION_SELL_STAGNANT_EXIT_ENABLED),
+        "stagnant_exit_minutes": int(OPTION_SELL_STAGNANT_EXIT_MINUTES),
+        "stagnant_exit_min_pnl_pct": round(float(OPTION_SELL_STAGNANT_EXIT_MIN_PNL_PCT), 2),
+        "stagnant_exit_max_pnl_pct": round(float(OPTION_SELL_STAGNANT_EXIT_MAX_PNL_PCT), 2),
+        "stagnant_exit_require_nonpositive_velocity": bool(OPTION_SELL_STAGNANT_EXIT_REQUIRE_NONPOSITIVE_VELOCITY),
         "nasdaq_must_be_positive": bool(NASDAQ_MUST_BE_POSITIVE),
         "rsi_30d_enabled": bool(RSI_30D_ENABLED),
         "rsi_30d_min": round(float(RSI_30D_MIN), 2),
@@ -1607,6 +1676,13 @@ def _apply_ini_feature_settings(cfg):
     global OPTION_SELL_DYNAMIC_RULES_MODE, OPTION_SELL_DYNAMIC_RATCHET_TIERS
     global OPTION_SELL_DYNAMIC_RATCHET_TIERS_RAW, OPTION_SELL_DYNAMIC_BREAKEVEN_ACTIVATION_PCT
     global OPTION_SELL_DYNAMIC_VOL_ADAPT_ENABLED, OPTION_SELL_DYNAMIC_MIN_SAMPLES
+    global OPTION_SELL_EOD_FLATTEN_ENABLED, OPTION_SELL_EOD_FLATTEN_TIME_ET
+    global OPTION_SELL_EOD_FLATTEN_FORCE_MARKET, OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT
+    global OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED, OPTION_SELL_STALE_LIMIT_TTL_SECONDS
+    global OPTION_SELL_STALE_LIMIT_MAX_REPLACES, OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET
+    global OPTION_SELL_STAGNANT_EXIT_ENABLED, OPTION_SELL_STAGNANT_EXIT_MINUTES
+    global OPTION_SELL_STAGNANT_EXIT_MIN_PNL_PCT, OPTION_SELL_STAGNANT_EXIT_MAX_PNL_PCT
+    global OPTION_SELL_STAGNANT_EXIT_REQUIRE_NONPOSITIVE_VELOCITY
     global CHART_CAPTURE_ENABLED, CHART_CAPTURE_DIR, CHART_CAPTURE_HISTORY_BARS
     global CHART_CAPTURE_WIDTH, CHART_CAPTURE_HEIGHT
     global CHART_CAPTURE_ONLY_UPDATED, CHART_CAPTURE_WRITE_LATEST, CHART_CAPTURE_STALE_AFTER_SECONDS
@@ -2647,6 +2723,113 @@ def _apply_ini_feature_settings(cfg):
         3,
         minimum=2,
     )
+    OPTION_SELL_EOD_FLATTEN_ENABLED = _ini_bool(
+        cfg,
+        "option_seller",
+        "eod_flatten_enabled",
+        "OPTION_SELL_EOD_FLATTEN_ENABLED",
+        False,
+    )
+    raw_eod_time = _ini_str(
+        cfg,
+        "option_seller",
+        "eod_flatten_time_et",
+        "OPTION_SELL_EOD_FLATTEN_TIME_ET",
+        "15:45",
+    ).strip()
+    if not raw_eod_time or _parse_et_clock_minutes(raw_eod_time) is None:
+        logging.warning(
+            "INVALID_OPTION_SELL_EOD_FLATTEN_TIME_ET value=%r (expected HH:MM); falling back to 15:45",
+            raw_eod_time,
+        )
+        raw_eod_time = "15:45"
+    OPTION_SELL_EOD_FLATTEN_TIME_ET = raw_eod_time
+    OPTION_SELL_EOD_FLATTEN_FORCE_MARKET = _ini_bool(
+        cfg,
+        "option_seller",
+        "eod_flatten_force_market",
+        "OPTION_SELL_EOD_FLATTEN_FORCE_MARKET",
+        True,
+    )
+    OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT = max(
+        0.0,
+        _ini_float(
+            cfg,
+            "option_seller",
+            "eod_flatten_min_profit_hold_pct",
+            "OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT",
+            0.0,
+        ),
+    )
+    OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED = _ini_bool(
+        cfg,
+        "option_seller",
+        "stale_limit_cancel_replace_enabled",
+        "OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED",
+        False,
+    )
+    OPTION_SELL_STALE_LIMIT_TTL_SECONDS = _ini_int(
+        cfg,
+        "option_seller",
+        "stale_limit_ttl_seconds",
+        "OPTION_SELL_STALE_LIMIT_TTL_SECONDS",
+        30,
+        minimum=5,
+    )
+    OPTION_SELL_STALE_LIMIT_MAX_REPLACES = min(
+        10,
+        _ini_int(
+            cfg,
+            "option_seller",
+            "stale_limit_max_replaces",
+            "OPTION_SELL_STALE_LIMIT_MAX_REPLACES",
+            2,
+            minimum=0,
+        ),
+    )
+    OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET = _ini_bool(
+        cfg,
+        "option_seller",
+        "stale_limit_fallback_market",
+        "OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET",
+        True,
+    )
+    OPTION_SELL_STAGNANT_EXIT_ENABLED = _ini_bool(
+        cfg,
+        "option_seller",
+        "stagnant_exit_enabled",
+        "OPTION_SELL_STAGNANT_EXIT_ENABLED",
+        False,
+    )
+    OPTION_SELL_STAGNANT_EXIT_MINUTES = _ini_int(
+        cfg,
+        "option_seller",
+        "stagnant_exit_minutes",
+        "OPTION_SELL_STAGNANT_EXIT_MINUTES",
+        60,
+        minimum=5,
+    )
+    OPTION_SELL_STAGNANT_EXIT_MIN_PNL_PCT = _ini_float(
+        cfg,
+        "option_seller",
+        "stagnant_exit_min_pnl_pct",
+        "OPTION_SELL_STAGNANT_EXIT_MIN_PNL_PCT",
+        -3.0,
+    )
+    OPTION_SELL_STAGNANT_EXIT_MAX_PNL_PCT = _ini_float(
+        cfg,
+        "option_seller",
+        "stagnant_exit_max_pnl_pct",
+        "OPTION_SELL_STAGNANT_EXIT_MAX_PNL_PCT",
+        3.0,
+    )
+    OPTION_SELL_STAGNANT_EXIT_REQUIRE_NONPOSITIVE_VELOCITY = _ini_bool(
+        cfg,
+        "option_seller",
+        "stagnant_exit_require_nonpositive_velocity",
+        "OPTION_SELL_STAGNANT_EXIT_REQUIRE_NONPOSITIVE_VELOCITY",
+        True,
+    )
     CHART_CAPTURE_ENABLED = _ini_bool(
         cfg, "chart_capture", "enabled", "CHART_CAPTURE_ENABLED", True
     )
@@ -2847,6 +3030,7 @@ def _apply_ini_feature_settings(cfg):
         "buy_min_oi=%d buy_min_vol=%d buy_stepdown=%s buy_win_et=%s..%s sell_full=%s "
         "limit_disc=%.2f%% sl_disc=%.2f%% pt_enabled=%s pt=%.1f%% tp_req_profit=%s tp_min_pnl=%.2f%% ts_enabled=%s ts=%.1f%%/%.1f%% "
         "sl_enabled=%s sl_pct=%.2f%% sl_mins=%d sl_hard=%.2f%% open_capture=%s dyn_rules=%s dyn_tiers=%s dyn_be=%.1f%% dyn_vol=%s "
+        "eod_flatten=%s(%s,mkt=%s,hold>=%.1f%%) stale_lmt=%s(ttl=%ds,max=%d,mkt=%s) stagnant=%s(%dm,[%.1f%%..%.1f%%],vel<=0=%s) "
         "chart_capture=%s chart_dir=%s chart_bars=%d chart_size=%dx%d chart_stale=%ds "
         "ssl_enabled=%s ssl_mode=%s auth_active=%s auth_ttl=%dh idle_timeout=%dm strike_analyzer=%s findbest=%s analyze_day=%s",
         INSTANCE_OWNER or "unset",
@@ -2923,6 +3107,19 @@ def _apply_ini_feature_settings(cfg):
         OPTION_SELL_DYNAMIC_RATCHET_TIERS_RAW,
         OPTION_SELL_DYNAMIC_BREAKEVEN_ACTIVATION_PCT,
         OPTION_SELL_DYNAMIC_VOL_ADAPT_ENABLED,
+        OPTION_SELL_EOD_FLATTEN_ENABLED,
+        OPTION_SELL_EOD_FLATTEN_TIME_ET,
+        OPTION_SELL_EOD_FLATTEN_FORCE_MARKET,
+        OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT,
+        OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED,
+        OPTION_SELL_STALE_LIMIT_TTL_SECONDS,
+        OPTION_SELL_STALE_LIMIT_MAX_REPLACES,
+        OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET,
+        OPTION_SELL_STAGNANT_EXIT_ENABLED,
+        OPTION_SELL_STAGNANT_EXIT_MINUTES,
+        OPTION_SELL_STAGNANT_EXIT_MIN_PNL_PCT,
+        OPTION_SELL_STAGNANT_EXIT_MAX_PNL_PCT,
+        OPTION_SELL_STAGNANT_EXIT_REQUIRE_NONPOSITIVE_VELOCITY,
         CHART_CAPTURE_ENABLED,
         CHART_CAPTURE_DIR or "logs/charts",
         CHART_CAPTURE_HISTORY_BARS,
@@ -3353,6 +3550,10 @@ _SYNCED_CONFIG_NAMES: tuple[str, ...] = (
     "OPTION_SELL_DYNAMIC_RULES_MODE",
     "OPTION_SELL_DYNAMIC_VOL_ADAPT_ENABLED",
     "OPTION_SELL_ENABLED",
+    "OPTION_SELL_EOD_FLATTEN_ENABLED",
+    "OPTION_SELL_EOD_FLATTEN_FORCE_MARKET",
+    "OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT",
+    "OPTION_SELL_EOD_FLATTEN_TIME_ET",
     "OPTION_SELL_LIMIT_DISCOUNT_PCT",
     "OPTION_SELL_MIN_HOLD_MINUTES",
     "OPTION_SELL_OPEN_POSITION_CAPTURE_MODE",
@@ -3363,6 +3564,15 @@ _SYNCED_CONFIG_NAMES: tuple[str, ...] = (
     "OPTION_SELL_PROFIT_TARGET_PCT",
     "OPTION_SELL_QTY",
     "OPTION_SELL_REQUIRE_PROJECTION_ALIGNMENT",
+    "OPTION_SELL_STAGNANT_EXIT_ENABLED",
+    "OPTION_SELL_STAGNANT_EXIT_MAX_PNL_PCT",
+    "OPTION_SELL_STAGNANT_EXIT_MIN_PNL_PCT",
+    "OPTION_SELL_STAGNANT_EXIT_MINUTES",
+    "OPTION_SELL_STAGNANT_EXIT_REQUIRE_NONPOSITIVE_VELOCITY",
+    "OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED",
+    "OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET",
+    "OPTION_SELL_STALE_LIMIT_MAX_REPLACES",
+    "OPTION_SELL_STALE_LIMIT_TTL_SECONDS",
     "OPTION_SELL_STOP_LOSS_CONSECUTIVE_MINUTES",
     "OPTION_SELL_STOP_LOSS_ENABLED",
     "OPTION_SELL_STOP_LOSS_FORCE_MARKET",

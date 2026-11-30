@@ -211,6 +211,19 @@ flowchart LR
 | `dynamic_breakeven_activation_pct` | `OPTION_SELL_DYNAMIC_BREAKEVEN_ACTIVATION_PCT` | Float (`>= 0.0`) | `8.0` | Session peak P/L % required to arm the dynamic `+0.5%` breakeven floor (`0` disables). |
 | `dynamic_vol_adapt_enabled` | `OPTION_SELL_DYNAMIC_VOL_ADAPT_ENABLED` | Bool | `true` | Scales dynamic trailing stop drawdown & soft stop-loss by realized 1m P/L volatility ($\sigma$) and bid/ask spread % (multiplier clamped `0.75x–1.50x`). |
 | `dynamic_min_samples` | `OPTION_SELL_DYNAMIC_MIN_SAMPLES` | Int (min `2`) | `3` | Minimum 1m contract P/L samples required before applying realized volatility scaling. |
+| `eod_flatten_enabled` | `OPTION_SELL_EOD_FLATTEN_ENABLED` | Bool | `false` | Enables Tier 0 End-of-Day flatten to close open contracts before the US/Eastern bell and avoid overnight gap/theta risk (**disabled by default**). |
+| `eod_flatten_time_et` | `OPTION_SELL_EOD_FLATTEN_TIME_ET` | `HH:MM` | `15:45` | US/Eastern cutoff time to flatten open positions; auto-shifts earlier by the same pre-close margin on NYSE early-close sessions. |
+| `eod_flatten_force_market` | `OPTION_SELL_EOD_FLATTEN_FORCE_MARKET` | Bool | `true` | Forces `MARKET` sell orders for `eod_flatten` exits even when `order_type = limit`. |
+| `eod_flatten_min_profit_hold_pct` | `OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT` | Float (`>= 0.0`) | `0.0` | Optional runner exemption: hold open winners with `pnl_pct >=` this % overnight (`0.0` flattens all positions). |
+| `stale_limit_cancel_replace_enabled` | `OPTION_SELL_STALE_LIMIT_CANCEL_REPLACE_ENABLED` | Bool | `false` | Automatically monitors unfilled `LIMIT` sell orders, cancels stale orders after TTL, reprices at live bid or steps to market, and clears orphaned stale limits locking `qty_available = 0` (**disabled by default**). |
+| `stale_limit_ttl_seconds` | `OPTION_SELL_STALE_LIMIT_TTL_SECONDS` | Int (min `5`) | `30` | Seconds to wait before canceling and replacing an unfilled `LIMIT` sell order. |
+| `stale_limit_max_replaces` | `OPTION_SELL_STALE_LIMIT_MAX_REPLACES` | Int (`0–10`) | `2` | Maximum limit cancel-and-reprice attempts at live bid before optional market fallback. |
+| `stale_limit_fallback_market` | `OPTION_SELL_STALE_LIMIT_FALLBACK_MARKET` | Bool | `true` | Steps to a `MARKET` sell after `stale_limit_max_replaces` fail (or immediately on stale `stop_loss` / `eod_flatten` limits). |
+| `stagnant_exit_enabled` | `OPTION_SELL_STAGNANT_EXIT_ENABLED` | Bool | `false` | Enables Tier 5 theta / "dead money" time-stop for contracts stuck flat after prolonged holding (**disabled by default**). |
+| `stagnant_exit_minutes` | `OPTION_SELL_STAGNANT_EXIT_MINUTES` | Int (min `5`) | `60` | Minimum hold duration (minutes) before `stagnant_exit` can trigger. |
+| `stagnant_exit_min_pnl_pct` | `OPTION_SELL_STAGNANT_EXIT_MIN_PNL_PCT` | Float | `-3.0` | Lower P/L % bound of the stagnant/flat band (deeper losses stay governed by Tier 4 stop-loss). |
+| `stagnant_exit_max_pnl_pct` | `OPTION_SELL_STAGNANT_EXIT_MAX_PNL_PCT` | Float | `3.0` | Upper P/L % bound of the stagnant/flat band (stronger winners stay open for Tiers 1–3). |
+| `stagnant_exit_require_nonpositive_velocity` | `OPTION_SELL_STAGNANT_EXIT_REQUIRE_NONPOSITIVE_VELOCITY` | Bool | `true` | Only exits stagnant positions when underlying smoothed velocity $v \le 0$. |
 
 ### 2.9 Section `chart_capture`: 1-Minute PNG Chart Archiver
 
