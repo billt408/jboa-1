@@ -269,12 +269,19 @@ def _read_logged_trades(
                 continue
 
             file_recs = []
+            canceled_oids: set[str] = set()
             utc_votes = 0
             disp_votes = 0
             for raw in raw_lines:
                 line = raw.strip()
                 if not line:
                     continue
+                is_cancel_line = (
+                    "OPTION_BUY_LIMIT_CANCELED" in line
+                    or "OPTION_BUY_ORPHAN_LIMIT_CANCELED" in line
+                    or "OPTION_SELL_LIMIT_CANCELED" in line
+                    or "OPTION_SELL_ORPHAN_LIMIT_CANCELED" in line
+                )
                 if stream == "BUY":
                     is_target = "OPTION_BUY_SUBMITTED" in line or (
                         include_dry_run and "OPTION_BUY_DRY_RUN" in line
@@ -283,7 +290,7 @@ def _read_logged_trades(
                     is_target = "OPTION_SELL_SUBMITTED" in line or (
                         include_dry_run and "OPTION_SELL_DRY_RUN" in line
                     )
-                if not is_target and "minute=" not in line:
+                if not is_target and not is_cancel_line and "minute=" not in line:
                     continue
                 m = _OPTION_LOG_HEADER_RE.match(line)
                 if not m:
@@ -303,6 +310,12 @@ def _read_logged_trades(
                         kv_m[idx + 1].start() if idx + 1 < len(kv_m) else len(rest)
                     )
                     kv[k] = rest[v_start:v_end].strip()
+
+                if is_cancel_line:
+                    c_oid = str(kv.get("order_id") or "").strip()
+                    if c_oid and c_oid.lower() not in {"none", "n/a", "na"}:
+                        canceled_oids.add(c_oid)
+                    continue
 
                 naive, _ = _parse_option_log_timestamp(ts_full)
                 if naive is None:
@@ -331,6 +344,8 @@ def _read_logged_trades(
             for event, kv, naive, hint, is_dry in file_recs:
                 oid = str(kv.get("order_id") or "").strip()
                 if oid and oid.lower() not in {"none", "n/a", "na"}:
+                    if oid in canceled_oids:
+                        continue
                     if oid in seen_order_ids:
                         continue
                     seen_order_ids.add(oid)
@@ -377,6 +392,7 @@ def _read_logged_trades(
                             "dt_utc": exec_dt,
                             "price": unit_px,
                             "qty": qty_val,
+                            "order_id": oid or None,
                             "dry_run": is_dry,
                             "reason": kv.get("trigger") or event,
                         }
@@ -394,6 +410,7 @@ def _read_logged_trades(
                             "dt_utc": exec_dt,
                             "price": unit_px,
                             "qty": qty_val,
+                            "order_id": oid or None,
                             "dry_run": is_dry,
                             "reason": kv.get("kind") or kv.get("trigger") or event,
                         }

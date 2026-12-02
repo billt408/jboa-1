@@ -652,8 +652,9 @@ async function forceFinalize() {
         const data = await res.json();
         if (res.ok) {
             showToast(data.message || 'Flushed due minute summaries successfully.');
-            await fetchAllData();
+            await fetchAllData(true);
             await fetchMinuteSummaries();
+            refreshDetailBuySellMiniLog(true);
         } else {
             showToast('Failed to flush summaries', 'error');
         }
@@ -743,6 +744,7 @@ async function fetchAllData(manual = false) {
             latestData = kinRes;
             renderKinematics(kinRes);
             renderSymbolDeepDive();
+            refreshDetailBuySellMiniLog(Boolean(manual));
         }
 
         if (contractsOpen && optRes && optRes.status === 'ok') {
@@ -1683,22 +1685,38 @@ function renderSymbolDeepDive() {
         deepCached ? deepCached.points : [],
         symbolData.history_window || []
     );
+    const mergedCancelEvents = _mergeCxTradeEvents(
+        deepCached ? deepCached.cancelEvents : [],
+        symbolData.cancel_events || []
+    );
+    const unfilledCanceledOids = new Set();
+    mergedCancelEvents.forEach(ev => {
+        if (!ev || !ev.order_id) return;
+        const fq = Number(ev.filled_qty || 0);
+        if (!ev.partial_fill && !(fq > 0)) {
+            unfilledCanceledOids.add(String(ev.order_id).trim());
+        }
+    });
     const mergedBuyEvents = _mergeCxTradeEvents(
         deepCached ? deepCached.buyEvents : [],
         symbolData.buy_events || []
-    );
+    ).filter(ev => !(ev && ev.order_id && unfilledCanceledOids.has(String(ev.order_id).trim())));
     const mergedSellEvents = _mergeCxTradeEvents(
         deepCached ? deepCached.sellEvents : [],
         symbolData.sell_events || []
-    );
+    ).filter(ev => !(ev && ev.order_id && unfilledCanceledOids.has(String(ev.order_id).trim())));
 
     renderCrossoverChart(
         document.getElementById('detailCrossoverChart'),
         mergedHistory,
         safeNum(symbolData.projected_price_next),
         mergedBuyEvents,
-        mergedSellEvents
+        mergedSellEvents,
+        false,
+        mergedCancelEvents
     );
+
+    syncDetailBuySellMiniLogWithChart(sym, mergedHistory);
 
     // Diagnosis sentence
     const rv = safeNum(symbolData.rsi_velocity);
@@ -1791,6 +1809,227 @@ function renderSymbolDeepDive() {
             tvBanner.classList.remove('hidden');
         } else {
             tvBanner.classList.add('hidden');
+        }
+    }
+}
+
+const DETAIL_MINI_LOG_LIMIT = 5;
+const DETAIL_MINI_LOG_POLL_MS = 5000;
+let _detailMiniLogSymbol = '';
+let _detailMiniLogReqSeq = 0;
+let _detailMiniLogInFlight = false;
+let _detailMiniLogLastFetchMs = 0;
+let _detailMiniLogLastBarKey = '';
+let _detailMiniLogFollowupTimer = null;
+
+function _formatDetailMiniLogTime(entry) {
+    const epMs = entry && typeof entry.timestamp_epoch_ms === 'number' && Number.isFinite(entry.timestamp_epoch_ms) && entry.timestamp_epoch_ms > 0
+        ? entry.timestamp_epoch_ms
+        : null;
+    if (epMs === null) {
+        const fb = (entry && (entry.timestamp_short || entry.timestamp)) || '--';
+        return { shortLabel: fb, title: (entry && entry.timestamp) || fb };
+    }
+    const clock = fmtTzClock(epMs, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const entryDate = fmtTzDateShort(epMs);
+    const todayDate = fmtTzDateShort(Date.now());
+    const shortLabel = (entryDate && todayDate && entryDate !== todayDate)
+        ? `${entryDate} ${fmtTzClock(epMs, { hour: '2-digit', minute: '2-digit' })}`
+        : clock;
+    return {
+        shortLabel,
+        title: `${entryDate ? entryDate + ' ' : ''}${clock} ${displayTzAbbr}`,
+    };
+}
+
+function renderDetailBuySellMiniLog(sym, entries, counts = null, statusMessage = null) {
+    const titleEl = document.getElementById('detailBuySellMiniTitle');
+    const metaEl = document.getElementById('detailBuySellMiniMeta');
+    const listEl = document.getElementById('detailBuySellMiniList');
+    if (!listEl) return;
+
+    const cleanSym = String(sym || '').trim().toUpperCase();
+    if (titleEl) {
+        titleEl.textContent = cleanSym ? `Recent Buy/Sell Log · ${cleanSym}` : 'Recent Buy/Sell Log';
+    }
+
+    if (statusMessage) {
+        if (metaEl) metaEl.textContent = '...';
+        const msgHtml = `<tr><td colspan="8" class="px-3 py-3 text-center text-slate-500">${escSvg(statusMessage)}</td></tr>`;
+        if (listEl.dataset.lastHtml !== msgHtml) {
+            listEl.innerHTML = msgHtml;
+            listEl.dataset.lastHtml = msgHtml;
+        }
+        return;
+    }
+
+    const rows = Array.isArray(entries) ? entries.slice(0, DETAIL_MINI_LOG_LIMIT) : [];
+    const totalMatched = counts && typeof counts.matched === 'number' ? counts.matched : rows.length;
+    if (metaEl) {
+        if (rows.length === 0) {
+            metaEl.textContent = '0 entries';
+            metaEl.title = `No buy/sell analysis entries recorded yet for ${cleanSym || 'selected symbol'}`;
+        } else {
+            metaEl.textContent = totalMatched > rows.length ? `Latest ${rows.length} of ${totalMatched}` : `Latest ${rows.length}`;
+            metaEl.title = `Showing newest ${rows.length} of ${totalMatched} buy/sell log entries for ${cleanSym} (${displayTzAbbr})`;
+        }
+    }
+
+    if (rows.length === 0) {
+        const emptyHtml = `<tr><td colspan="8" class="px-3 py-3 text-center text-slate-500">No buy/sell log entries for <span class="text-slate-300 font-semibold">${escSvg(cleanSym || '--')}</span> yet.</td></tr>`;
+        if (listEl.dataset.lastHtml !== emptyHtml) {
+            listEl.innerHTML = emptyHtml;
+            listEl.dataset.lastHtml = emptyHtml;
+        }
+        return;
+    }
+
+    const safeSymAttr = escSvg(cleanSym);
+    const nextHtml = rows.map((e) => {
+        const isBuy = e.stream === 'BUY';
+        const streamCls = isBuy
+            ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+            : 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+        const dec = String(e.decision || e.event || 'INFO');
+        const decUpper = dec.toUpperCase();
+        let decCls = 'bg-slate-800 text-slate-300 border-slate-700';
+        if (decUpper.includes('QUALIFIED_SUBMITTED') || decUpper.includes('QUALIFIED_DRY_RUN') || decUpper.includes('SUBMITTED') || decUpper.includes('DRY_RUN')) {
+            decCls = 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
+        } else if (decUpper.includes('REJECTED') || decUpper.includes('FAILED')) {
+            decCls = 'bg-rose-500/15 text-rose-300 border-rose-500/40';
+        } else if (decUpper.includes('HOLD') || decUpper.includes('WATCH') || decUpper.includes('SKIPPED') || decUpper.includes('CANCELED')) {
+            decCls = 'bg-amber-500/15 text-amber-300 border-amber-500/40';
+        }
+
+        const timeFmt = _formatDetailMiniLogTime(e);
+        const rsiVal = e.rsi && e.rsi !== 'n/a' ? String(e.rsi) : '--';
+        const rsi30Val = e.rsi_30d && e.rsi_30d !== 'n/a' ? String(e.rsi_30d) : '--';
+        const vVal = e.v && e.v !== 'n/a' ? String(e.v) : '--';
+        const aVal = e.a && e.a !== 'n/a' ? String(e.a) : '--';
+        const vCls = vVal.startsWith('+') ? 'text-emerald-300' : (vVal.startsWith('-') ? 'text-rose-300' : 'text-slate-400');
+        const pdVal = e.projected_delta && e.projected_delta !== 'n/a' ? String(e.projected_delta) : '--';
+        const pdCls = pdVal.startsWith('+') ? 'text-emerald-300' : (pdVal.startsWith('-') ? 'text-rose-300' : 'text-slate-400');
+        const pnlVal = e.pnl_pct && e.pnl_pct !== 'n/a' ? String(e.pnl_pct) : '--';
+        const pnlCls = pnlVal.startsWith('+') ? 'text-emerald-400' : (pnlVal.startsWith('-') ? 'text-rose-400' : 'text-slate-400');
+        const contractTag = e.contract && e.contract !== 'n/a' && e.contract !== 'none' && e.contract !== cleanSym
+            ? `<span class="text-indigo-300 mr-1.5">[${escSvg(e.contract)}]</span>`
+            : '';
+        const sellPnlTag = (!isBuy && pnlVal !== '--')
+            ? `<span class="font-semibold ${pnlCls} mr-1.5">(${escSvg(pnlVal)})</span>`
+            : '';
+
+        const reasonText = String(e.reason || e.raw_message || e.event || '').trim();
+        const tooltipParts = [
+            `${timeFmt.title} · ${isBuy ? 'BUY' : 'SELL'} · ${dec}`,
+            e.contract && e.contract !== 'n/a' && e.contract !== 'none' ? `Contract: ${e.contract}` : '',
+            e.provider && e.provider !== 'none' ? `Provider: ${e.provider}` : '',
+            rsiVal !== '--' ? `RSI: ${rsiVal}${rsi30Val !== '--' ? ` | 30D: ${rsi30Val}` : ''}` : '',
+            vVal !== '--' ? `v=${vVal} a=${aVal}` : '',
+            pdVal !== '--' ? `Proj Δ: ${pdVal}` : '',
+            pnlVal !== '--' ? `P/L: ${pnlVal}` : '',
+            reasonText ? `Reason: ${reasonText}` : '',
+        ].filter(Boolean);
+
+        return `
+            <tr onclick="openOptionLogsPanel('${safeSymAttr}')" title="${escSvg(tooltipParts.join('\n'))}" class="hover:bg-slate-900/70 cursor-pointer transition align-top">
+                <td class="px-3 py-1.5 text-slate-300 whitespace-nowrap">${escSvg(timeFmt.shortLabel)}</td>
+                <td class="px-2 py-1.5 whitespace-nowrap"><span class="px-1.5 py-0.5 rounded border text-[9.5px] font-bold ${streamCls}">${isBuy ? 'BUY' : 'SELL'}</span></td>
+                <td class="px-2 py-1.5 whitespace-nowrap"><span class="inline-block px-1.5 py-0.5 rounded border text-[9.5px] font-semibold ${decCls}">${escSvg(dec)}</span></td>
+                <td class="px-2 py-1.5 text-right text-slate-200 whitespace-nowrap">${escSvg(rsiVal)}</td>
+                <td class="px-2 py-1.5 text-right font-semibold ${_rsi30ColorClass(e.rsi_30d)} whitespace-nowrap rsi30-col">${escSvg(rsi30Val)}</td>
+                <td class="px-2 py-1.5 text-right whitespace-nowrap"><span class="${vCls}">${escSvg(vVal)}</span> <span class="text-slate-500">/</span> <span class="text-slate-300">${escSvg(aVal)}</span></td>
+                <td class="px-2 py-1.5 text-right font-semibold ${pdCls} whitespace-nowrap">${escSvg(pdVal)}</td>
+                <td class="px-3 py-1.5 text-slate-300 break-words">${contractTag}${sellPnlTag}${escSvg(reasonText || '--')}</td>
+            </tr>
+        `;
+    }).join('');
+
+    if (listEl.dataset.lastHtml !== nextHtml) {
+        listEl.innerHTML = nextHtml;
+        listEl.dataset.lastHtml = nextHtml;
+    }
+}
+
+function syncDetailBuySellMiniLogWithChart(sym, mergedHistory) {
+    const cleanSym = String(sym || '').trim().toUpperCase();
+    if (!cleanSym) return;
+    const lastPt = Array.isArray(mergedHistory) && mergedHistory.length > 0
+        ? mergedHistory[mergedHistory.length - 1]
+        : null;
+    const barKey = lastPt ? `${mergedHistory.length}|${lastPt.ts || lastPt.minute || ''}` : '';
+
+    if (cleanSym !== _detailMiniLogSymbol) {
+        _detailMiniLogLastBarKey = barKey;
+        if (_detailMiniLogFollowupTimer) {
+            clearTimeout(_detailMiniLogFollowupTimer);
+            _detailMiniLogFollowupTimer = null;
+        }
+        refreshDetailBuySellMiniLog(true, cleanSym);
+        return;
+    }
+
+    if (barKey && barKey !== _detailMiniLogLastBarKey) {
+        _detailMiniLogLastBarKey = barKey;
+        refreshDetailBuySellMiniLog(true, cleanSym);
+        // Follow up briefly after minute finalization so buy/sell log writes that complete
+        // right after the bar summary appear immediately alongside the updated chart.
+        if (_detailMiniLogFollowupTimer) clearTimeout(_detailMiniLogFollowupTimer);
+        _detailMiniLogFollowupTimer = setTimeout(() => {
+            _detailMiniLogFollowupTimer = null;
+            if (String(selectedSymbol || '').trim().toUpperCase() === cleanSym) {
+                refreshDetailBuySellMiniLog(true, cleanSym);
+            }
+        }, 2500);
+    }
+}
+
+async function refreshDetailBuySellMiniLog(force = false, symOverride = null) {
+    if (_idleRedirecting) return;
+    const sym = String(symOverride || selectedSymbol || '').trim().toUpperCase();
+    if (!sym) {
+        renderDetailBuySellMiniLog('', [], null, 'Select a symbol to inspect logs.');
+        return;
+    }
+
+    const symChanged = sym !== _detailMiniLogSymbol;
+    if (symChanged) {
+        _detailMiniLogSymbol = sym;
+        _detailMiniLogInFlight = false;
+        _detailMiniLogLastFetchMs = 0;
+        renderDetailBuySellMiniLog(sym, [], null, `Loading ${sym} buy/sell logs...`);
+    }
+
+    const now = Date.now();
+    if (!force && !symChanged) {
+        if (_detailMiniLogInFlight || (now - _detailMiniLogLastFetchMs) < DETAIL_MINI_LOG_POLL_MS) {
+            return;
+        }
+    }
+
+    const seq = ++_detailMiniLogReqSeq;
+    _detailMiniLogInFlight = true;
+    try {
+        const params = new URLSearchParams();
+        params.set('exact_symbol', sym);
+        params.set('limit', String(DETAIL_MINI_LOG_LIMIT));
+        params.set('limit_per_file', '50000');
+        params.set('_ts', String(Date.now()));
+        const res = await _fetchWithTimeout(`/api/option-logs?${params.toString()}`, { cache: 'no-store' }, 10000);
+        if (_idleRedirecting || seq !== _detailMiniLogReqSeq) return;
+        if (String(selectedSymbol || '').trim().toUpperCase() !== sym) return;
+        if (!res || !res.ok) return;
+        const data = await res.json();
+        if (_idleRedirecting || seq !== _detailMiniLogReqSeq) return;
+        if (String(selectedSymbol || '').trim().toUpperCase() !== sym) return;
+        if (data && data.status === 'ok') {
+            _detailMiniLogLastFetchMs = Date.now();
+            renderDetailBuySellMiniLog(sym, data.entries || [], data.counts || null);
+        }
+    } catch (_) {
+        // Keep last rendered entries visible on transient poll errors
+    } finally {
+        if (seq === _detailMiniLogReqSeq) {
+            _detailMiniLogInFlight = false;
         }
     }
 }

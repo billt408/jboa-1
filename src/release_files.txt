@@ -7,6 +7,105 @@
 #   [vX.Y.Z] YYYY-MM-DD
 #   relative/path/to/file
 
+[v0.1.68] 2026-12-02
+multiStreamRSI.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/trade_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.67] 2026-12-02
+multiStreamRSI.py
+lib/multistream/engine/coordinator.py
+lib/multistream/trackers/history_tracker.py
+lib/multistream/trackers/history_backfill.py
+lib/multistream/execution/buyer.py
+lib/multistream/execution/seller.py
+lib/multistream/analytics/kinematics_snapshot.py
+lib/multistream/chart_renderer.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/charts.js
+lib/multistream/templates/static/app.js
+lib/findthewinners/loaders.py
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.66] 2026-12-01
+multiStreamRSI.py
+lib/multistream/engine/coordinator.py
+lib/multistream/execution/buyer.py
+docs/OPTION_BUYER_GUIDE.md
+docs/CHANGELOG.md
+
+[v0.1.65] 2026-12-01
+multiStreamRSI.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/app.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.64] 2026-12-01
+multiStreamRSI.py
+lib/multistream/analytics/option_logs.py
+lib/multistream/execution/contract_selector.py
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.63] 2026-12-01
+multiStreamRSI.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/app.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.62] 2026-12-01
+multiStreamRSI.py
+lib/multistream/analytics/option_logs.py
+lib/multistream/web/admin_server.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/app.js
+docs/FRONTEND_DASHBOARD.md
+docs/CONFIGURATION_AND_API_REFERENCE.md
+docs/CHANGELOG.md
+
+[v0.1.61] 2026-11-30
+multiStreamRSI.py
+lib/getOptionsContracts.py
+lib/parms.ini
+lib/multistream/http_pool.py
+lib/multistream/config.py
+lib/multistream/parms_snapshots.py
+lib/multistream/engine/coordinator.py
+lib/multistream/brokers/tastytrade.py
+lib/multistream/execution/chain_collector.py
+lib/multistream/execution/buyer.py
+lib/multistream/execution/seller.py
+lib/multistream/execution/position_monitor.py
+lib/multistream/web/admin_server.py
+docs/CONFIGURATION_AND_API_REFERENCE.md
+docs/TRADING_ALGORITHMS_AND_RISK.md
+docs/CHANGELOG.md
+
+[v0.1.60] 2026-11-30
+multiStreamRSI.py
+lib/getOptionsContracts.py
+lib/parms.ini
+lib/multistream/http_pool.py
+lib/multistream/config.py
+lib/multistream/parms_snapshots.py
+lib/multistream/engine/providers.py
+lib/multistream/engine/coordinator.py
+lib/multistream/brokers/tastytrade.py
+lib/multistream/execution/chain_collector.py
+lib/multistream/execution/buyer.py
+lib/multistream/execution/seller.py
+lib/multistream/execution/position_monitor.py
+lib/multistream/web/admin_server.py
+docs/CONFIGURATION_AND_API_REFERENCE.md
+docs/OPTION_SELLER_AND_STOP_LOSS_GUIDE.md
+docs/TRADING_ALGORITHMS_AND_RISK.md
+docs/CHANGELOG.md
+
 [v0.1.59] 2026-11-30
 compare_parms.py
 multiStreamRSI.py

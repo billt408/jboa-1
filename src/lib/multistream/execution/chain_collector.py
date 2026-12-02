@@ -268,28 +268,36 @@ class RsiOptionChainCollector:
                 label = signal.upper()
                 event_time = entry.get("timestamp") or finalized_iso
                 try:
-                    if chain_prov == "tastytrade":
-                        if not isinstance(self.option_client, TastytradeClient):
-                            raise RuntimeError(
-                                "optionchainprovider=tastytrade requires a TastytradeClient (no fallbacks)"
+                    async def _do_fetch_chain():
+                        if chain_prov == "tastytrade":
+                            if not isinstance(self.option_client, TastytradeClient):
+                                raise RuntimeError(
+                                    "optionchainprovider=tastytrade requires a TastytradeClient (no fallbacks)"
+                                )
+                            return await asyncio.to_thread(
+                                get_pruned_option_chain_tastytrade,
+                                symbol,
+                                self.option_client,
+                                right="CALL",
+                                spot_hint=entry.get("close"),
+                                include_greeks=_cfg.OPTION_CHAIN_INCLUDE_GREEKS,
+                                prefer_spot_hint=True,
+                                return_dict=True,
                             )
-                        raw_chain_res = await asyncio.to_thread(
-                            get_pruned_option_chain_tastytrade,
-                            symbol,
-                            self.option_client,
-                            right="CALL",
-                            spot_hint=entry.get("close"),
-                            include_greeks=_cfg.OPTION_CHAIN_INCLUDE_GREEKS,
-                            prefer_spot_hint=False,
-                        )
-                    else:
-                        raw_chain_res = await asyncio.to_thread(
+                        return await asyncio.to_thread(
                             get_pruned_option_chain,
                             symbol,
                             self.credentials["alpaca_key"],
                             self.credentials["alpaca_secret"],
                             self.option_client,
+                            spot_hint=entry.get("close"),
+                            max_strikes=_cfg.OPTION_CHAIN_MAX_STRIKES,
+                            return_dict=True,
                         )
+
+                    raw_chain_res = await self.coordinator.coalesce_option_chain_fetch(
+                        symbol, "CALL", _do_fetch_chain
+                    )
                     contract, clean_payload = _unpack_pruned_option_chain_result(
                         raw_chain_res
                     )
@@ -321,48 +329,11 @@ class RsiOptionChainCollector:
 
                 self._last_collected_monotonic[(symbol, signal)] = time.monotonic()
 
-                try:
-                    path = await asyncio.to_thread(
-                        self.write_option_chain_payload,
-                        provider,
-                        symbol,
-                        rsi,
-                        signal,
-                        event_time,
-                        clean_payload,
-                    )
-                except Exception as exc:
-                    self._stats["errors"] += 1
-                    self.logger.error(
-                        "OPTION_CHAIN_WRITE_FAILED provider=%s signal=%s symbol=%s rsi=%.4f error_type=%s detail=%s",
-                        provider,
-                        label,
-                        symbol,
-                        rsi,
-                        type(exc).__name__,
-                        exc,
-                    )
-                    continue
-
                 parsed_sym, _, _ = OptionBuyer._extract_contract_details(
                     contract, clean_payload
                 )
-                if contract is None or not parsed_sym:
-                    err_detail = (
-                        _extract_option_chain_error_message(contract, clean_payload)
-                        or "empty_chain"
-                    )
-                    self.logger.warning(
-                        "OPTION_CHAIN_NO_CONTRACT provider=%s chain_provider=%s signal=%s symbol=%s rsi=%.4f detail=%s file=%s",
-                        provider,
-                        chain_prov,
-                        label,
-                        symbol,
-                        rsi,
-                        err_detail,
-                        path.name,
-                    )
-                else:
+                if contract is not None and parsed_sym:
+                    # Publish to coordinator memory immediately so OptionBuyer can use it without waiting on disk I/O
                     self.coordinator.record_option_contract(
                         symbol=symbol,
                         contract=contract,
@@ -376,16 +347,69 @@ class RsiOptionChainCollector:
                     self._stats["last_symbol"] = symbol
                     self._stats["last_provider"] = provider
                     collected_count += 1
-                    self.logger.info(
-                        "OPTION_CHAIN_CONTRACT provider=%s chain_provider=%s signal=%s symbol=%s rsi=%.4f contract=%s file=%s",
-                        provider,
-                        chain_prov,
-                        label,
-                        symbol,
-                        rsi,
-                        parsed_sym,
-                        path.name,
-                    )
+
+                async def _write_and_log_chain(
+                    _prov=provider,
+                    _cprov=chain_prov,
+                    _sym=symbol,
+                    _rsi=rsi,
+                    _sig=signal,
+                    _lbl=label,
+                    _evt=event_time,
+                    _payload=clean_payload,
+                    _contract=contract,
+                    _psym=parsed_sym,
+                ):
+                    try:
+                        path = await asyncio.to_thread(
+                            self.write_option_chain_payload,
+                            _prov,
+                            _sym,
+                            _rsi,
+                            _sig,
+                            _evt,
+                            _payload,
+                        )
+                    except Exception as exc:
+                        self._stats["errors"] += 1
+                        self.logger.error(
+                            "OPTION_CHAIN_WRITE_FAILED provider=%s signal=%s symbol=%s rsi=%.4f error_type=%s detail=%s",
+                            _prov,
+                            _lbl,
+                            _sym,
+                            _rsi,
+                            type(exc).__name__,
+                            exc,
+                        )
+                        return
+                    if _contract is None or not _psym:
+                        err_detail = (
+                            _extract_option_chain_error_message(_contract, _payload)
+                            or "empty_chain"
+                        )
+                        self.logger.warning(
+                            "OPTION_CHAIN_NO_CONTRACT provider=%s chain_provider=%s signal=%s symbol=%s rsi=%.4f detail=%s file=%s",
+                            _prov,
+                            _cprov,
+                            _lbl,
+                            _sym,
+                            _rsi,
+                            err_detail,
+                            path.name,
+                        )
+                    else:
+                        self.logger.info(
+                            "OPTION_CHAIN_CONTRACT provider=%s chain_provider=%s signal=%s symbol=%s rsi=%.4f contract=%s file=%s",
+                            _prov,
+                            _cprov,
+                            _lbl,
+                            _sym,
+                            _rsi,
+                            _psym,
+                            path.name,
+                        )
+
+                asyncio.create_task(_write_and_log_chain())
 
                 if _cfg.OPTION_CHAIN_PACING_SECONDS > 0 and idx < len(candidates) - 1:
                     await asyncio.sleep(_cfg.OPTION_CHAIN_PACING_SECONDS)

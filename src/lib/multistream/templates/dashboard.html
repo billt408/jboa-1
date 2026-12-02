@@ -460,6 +460,10 @@
                                             <svg viewBox="0 0 16 16" class="w-3 h-3 inline-block"><polygon points="8,1 10.1,5.6 15,6.2 11.4,9.6 12.3,14.5 8,12.1 3.7,14.5 4.6,9.6 1,6.2 5.9,5.6" fill="#f59e0b" stroke="#020617" stroke-width="0.8"/></svg>
                                             Executed Sell
                                         </span>
+                                        <span class="inline-flex items-center gap-1 text-slate-300" title="Canceled, expired, or rejected order (position closed / not filled)">
+                                            <svg viewBox="0 0 16 16" class="w-3 h-3 inline-block"><polygon points="8,1 10.1,5.6 15,6.2 11.4,9.6 12.3,14.5 8,12.1 3.7,14.5 4.6,9.6 1,6.2 5.9,5.6" fill="#94a3b8" stroke="#020617" stroke-width="0.8"/></svg>
+                                            Canceled
+                                        </span>
                                     </span>
                                 </div>
                             </div>
@@ -479,6 +483,42 @@
                                 </div>
                                 <span id="cxRangeSummary" class="text-[10px] text-slate-400 ml-auto truncate max-w-full"></span>
                             </div>
+                        </div>
+                    </div>
+
+                    <!-- Full-Width Live Buy/Sell Log Subpanel (Latest 5 entries, synced with chart) -->
+                    <div id="detailBuySellMiniCard" class="rounded-xl border border-slate-800/80 bg-slate-950/70 overflow-hidden">
+                        <div class="px-3.5 py-2 border-b border-slate-800/80 bg-slate-950/90 flex flex-wrap items-center justify-between gap-2">
+                            <div class="flex items-center gap-2 min-w-0">
+                                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"></span>
+                                <span id="detailBuySellMiniTitle" class="text-[11px] font-bold uppercase tracking-wider text-slate-300 truncate">Recent Buy/Sell Log</span>
+                                <span class="text-[9.5px] mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/25 font-semibold">1m Synced</span>
+                            </div>
+                            <div class="flex items-center gap-2.5 shrink-0 text-[10px] mono">
+                                <span id="detailBuySellMiniMeta" class="text-slate-400">Latest 5</span>
+                                <button type="button" onclick="refreshDetailBuySellMiniLog(true)" class="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-indigo-300 hover:text-white border border-slate-800 transition" title="Refresh recent buy/sell log entries">&#8635; Refresh</button>
+                            </div>
+                        </div>
+                        <div class="overflow-x-auto">
+                            <table class="w-full text-left text-[11px] mono">
+                                <thead class="bg-slate-950/60 text-[10px] text-slate-400 border-b border-slate-800/70">
+                                    <tr>
+                                        <th class="px-3 py-1.5 whitespace-nowrap">Time</th>
+                                        <th class="px-2 py-1.5 whitespace-nowrap">Side</th>
+                                        <th class="px-2 py-1.5 whitespace-nowrap">Decision</th>
+                                        <th class="px-2 py-1.5 text-right whitespace-nowrap">RSI</th>
+                                        <th class="px-2 py-1.5 text-right whitespace-nowrap rsi30-col">30D</th>
+                                        <th class="px-2 py-1.5 text-right whitespace-nowrap">v / a</th>
+                                        <th class="px-2 py-1.5 text-right whitespace-nowrap" title="Next-step kinematic projected delta (v + 0.5a)">Proj &Delta;</th>
+                                        <th class="px-3 py-1.5 w-full">Reason</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="detailBuySellMiniList" class="divide-y divide-slate-800/50">
+                                    <tr>
+                                        <td colspan="8" class="px-3 py-3 text-center text-slate-500">Loading recent buy/sell logs...</td>
+                                    </tr>
+                                </tbody>
+                            </table>
                         </div>
                     </div>
 
@@ -802,9 +842,9 @@
 
     <!-- Option Buyer / Seller Contracts Drill-Down Modal -->
     <div id="optionDrilldownModal" onclick="if(event.target===this) closeOptionDrilldown()" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 hidden flex items-center justify-center p-3 sm:p-5">
-        <div class="bg-slate-900 border border-slate-800 rounded-2xl max-w-6xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl max-w-[96vw] xl:max-w-[1440px] w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
             <!-- Modal Header -->
-            <div class="px-5 py-3.5 bg-slate-950/80 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div class="px-5 py-3 bg-slate-950/80 border-b border-slate-800 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
                 <div class="flex flex-wrap items-center gap-3">
                     <div>
                         <h3 class="text-sm font-bold text-white flex flex-wrap items-center gap-2">
@@ -829,7 +869,7 @@
                     </div>
                 </div>
 
-                <div class="flex flex-wrap items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[280px]">
                     <span id="optProviderBadge" class="text-[10px] mono px-2 py-0.5 rounded bg-slate-900 text-indigo-300 border border-indigo-500/40 uppercase">broker</span>
                     <span id="optBackfillBadge" class="text-[10px] mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">backfill: idle</span>
                     <button id="btnOptSyncAlpaca" onclick="refreshOptionHistoryFromAlpaca()" class="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/40 text-[11px] font-semibold transition">
@@ -841,7 +881,7 @@
                     <button id="btnOptDrilldownFindBest" type="button" onclick="openFindBestFromDrilldown()" class="hidden px-2.5 py-1 rounded-lg bg-amber-600/20 hover:bg-amber-600/40 text-amber-300 hover:text-white border border-amber-500/40 text-[11px] font-semibold mono transition whitespace-nowrap" title="Analyze option chain data &amp; dynamic rules for this open or closed contract to find peak exit and tune parms.ini">
                         Find Best
                     </button>
-                    <button onclick="closeOptionDrilldown()" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
+                    <button onclick="closeOptionDrilldown()" class="ml-auto shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
                 </div>
             </div>
 
@@ -873,7 +913,7 @@
             <!-- Main Two-Column Content -->
             <div class="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
                 <!-- Left: Contract Selector List -->
-                <div class="w-full lg:w-80 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-800 bg-slate-950/30 flex flex-col max-h-56 lg:max-h-full">
+                <div class="w-full lg:w-64 xl:w-72 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-800 bg-slate-950/30 flex flex-col max-h-56 lg:max-h-full">
                     <div class="px-3.5 py-2 border-b border-slate-800/70 text-[10px] font-bold uppercase tracking-wider text-slate-400 flex justify-between items-center">
                         <span id="optListHeaderLabel">Select Open Contract</span>
                         <span id="optListHeaderHint" class="font-normal text-slate-500">Click to chart</span>

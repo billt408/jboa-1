@@ -10,6 +10,8 @@ import asyncio
 import json
 import logging
 import math
+import threading
+import time
 from datetime import datetime, timedelta
 
 from lib.multistream import config as _cfg
@@ -89,6 +91,8 @@ class MinuteCoordinator:
         emit=None,
         early_finalize_on_complete=None,
         early_finalize_min_delay=None,
+        early_finalize_quorum_pct=None,
+        early_finalize_primary_only=None,
     ):
         delay_val = _cfg.SUMMARY_DELAY_SECONDS if delay is None else float(delay)
         if not math.isfinite(delay_val) or not 0 <= delay_val <= 3600:
@@ -106,6 +110,19 @@ class MinuteCoordinator:
         if not math.isfinite(early_min_val) or early_min_val < 0:
             early_min_val = 0.0
         early_min_val = min(early_min_val, delay_val)
+        quorum_val = (
+            _cfg.EARLY_FINALIZE_QUORUM_PCT
+            if early_finalize_quorum_pct is None
+            else float(early_finalize_quorum_pct)
+        )
+        if not math.isfinite(quorum_val):
+            quorum_val = 80.0
+        quorum_val = max(1.0, min(100.0, quorum_val))
+        primary_only_flag = (
+            _cfg.EARLY_FINALIZE_PRIMARY_ONLY
+            if early_finalize_primary_only is None
+            else bool(early_finalize_primary_only)
+        )
         self.providers = tuple(dict.fromkeys(providers))
         self.symbols = tuple(dict.fromkeys(symbols))
         if not self.providers or not self.symbols:
@@ -113,6 +130,8 @@ class MinuteCoordinator:
         self.delay = timedelta(seconds=delay_val)
         self.early_finalize_on_complete = bool(early_flag)
         self.early_finalize_min_delay = timedelta(seconds=early_min_val)
+        self.early_finalize_quorum_pct = float(quorum_val)
+        self.early_finalize_primary_only = bool(primary_only_flag)
         self.early_finalized_count = 0
         self.last_finalize_latency_seconds = None
         self.started_at = as_utc(start or datetime.now(UTC))
@@ -134,10 +153,16 @@ class MinuteCoordinator:
         self.late_counts = {provider: 0 for provider in self.providers}
         self.last_live_received_any = None
         self.last_live_received_by_symbol = {}
+        self._last_live_by_provider_symbol = {}
         self.kinematics_history = {}
         self.option_chain_cache = {}
         self.option_buy_events = {}
         self.option_sell_events = {}
+        self.option_cancel_events = {}
+        self._inflight_chain_fetches = {}
+        self._shared_positions_thread_lock = threading.Lock()
+        self._shared_positions_cache = None
+        self._shared_positions_async_lock = None
         self.option_history = OptionContractHistoryTracker()
         self.option_history.attach_coordinator(self)
         self.daily_rsi30_tracker = DailyRsi30Tracker()
@@ -146,7 +171,10 @@ class MinuteCoordinator:
         )
         self.event_loop = None
         self.minute_finalized_event = None
+        self._finalize_wake_event = None
         self.minute_finalized_listeners = []
+        self._custom_emit = emit is not None
+        self._emit_lock = threading.Lock()
         logger = None if emit is not None else _create_summary_logger()
         self.emit = emit or (
             lambda record: logger.info(
@@ -175,6 +203,71 @@ class MinuteCoordinator:
         self.event_loop = loop
         if self.minute_finalized_event is None:
             self.minute_finalized_event = asyncio.Event()
+        if self._finalize_wake_event is None:
+            self._finalize_wake_event = asyncio.Event()
+
+    def _wake_finalizer(self):
+        evt = self._finalize_wake_event
+        if evt is None:
+            return
+        try:
+            running = asyncio.get_running_loop()
+            if running is self.event_loop:
+                evt.set()
+                return
+        except RuntimeError:
+            pass
+        if self.event_loop is not None and not self.event_loop.is_closed():
+            self.event_loop.call_soon_threadsafe(evt.set)
+
+    def update_shared_positions(self, positions, fetched_mono=None):
+        """Store a fresh broker positions snapshot shared across PositionMonitor, Buyer, and Seller."""
+        mono = time.monotonic() if fetched_mono is None else float(fetched_mono)
+        snap = list(positions or [])
+        with self._shared_positions_thread_lock:
+            self._shared_positions_cache = (mono, snap)
+
+    def invalidate_shared_positions(self):
+        """Invalidate the shared positions cache immediately after any order submission."""
+        with self._shared_positions_thread_lock:
+            self._shared_positions_cache = None
+
+    async def get_shared_positions(self, client, max_age_seconds=1.5):
+        """Return a fresh cached positions list or coalesce a single get_all_positions() call."""
+        max_age = max(0.0, float(max_age_seconds or 0.0))
+        if max_age > 0.0:
+            with self._shared_positions_thread_lock:
+                cached = self._shared_positions_cache
+            if cached is not None and (time.monotonic() - cached[0]) <= max_age:
+                return list(cached[1])
+        if self._shared_positions_async_lock is None:
+            self._shared_positions_async_lock = asyncio.Lock()
+        async with self._shared_positions_async_lock:
+            if max_age > 0.0:
+                with self._shared_positions_thread_lock:
+                    cached = self._shared_positions_cache
+                if cached is not None and (time.monotonic() - cached[0]) <= max_age:
+                    return list(cached[1])
+            positions = list(await asyncio.to_thread(client.get_all_positions) or [])
+            self.update_shared_positions(positions)
+            return list(positions)
+
+    async def coalesce_option_chain_fetch(self, symbol, right, fetch_coro_factory):
+        """Coalesce concurrent in-flight option chain fetches for the same (symbol, right)."""
+        key = (
+            str(symbol or "").strip().upper(),
+            str(right or "CALL").strip().upper(),
+        )
+        existing = self._inflight_chain_fetches.get(key)
+        if existing is not None and not existing.done():
+            return await asyncio.shield(existing)
+        task = asyncio.create_task(fetch_coro_factory())
+        self._inflight_chain_fetches[key] = task
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if self._inflight_chain_fetches.get(key) is task:
+                self._inflight_chain_fetches.pop(key, None)
 
     def subscribe_minute_finalized(self):
         """Return a dedicated asyncio.Event signaled on each minute finalization."""
@@ -381,6 +474,153 @@ class MinuteCoordinator:
             del events[:-2000]
         return event
 
+    def record_option_cancel_event(
+        self,
+        symbol,
+        canceled_at,
+        contract,
+        side="buy",
+        qty=1,
+        filled_qty=0,
+        order_id=None,
+        trigger_minute=None,
+        reason=None,
+        status="canceled",
+        dry_run=False,
+    ):
+        """Record a canceled/expired/rejected option order and remove unfilled entries from buy/sell events."""
+        sym = str(symbol or "").strip().upper()
+        if not sym:
+            return None
+        if isinstance(canceled_at, str):
+            try:
+                cancel_dt = as_utc(
+                    datetime.fromisoformat(canceled_at.strip().replace("Z", "+00:00"))
+                )
+            except ValueError:
+                cancel_dt = datetime.now(UTC)
+        else:
+            cancel_dt = as_utc(canceled_at or datetime.now(UTC))
+        min_dt = minute_utc(cancel_dt)
+
+        side_l = str(side or "buy").strip().lower()
+        if side_l not in {"buy", "sell"}:
+            side_l = "buy"
+        con_u = str(contract).strip().upper() if contract is not None else None
+        oid = str(order_id).strip() if order_id is not None and str(order_id).strip() else None
+        try:
+            f_qty = float(filled_qty or 0.0)
+        except (TypeError, ValueError):
+            f_qty = 0.0
+        is_partial = f_qty > 1e-9
+
+        trig_iso = None
+        if isinstance(trigger_minute, datetime):
+            trig_iso = minute_utc(trigger_minute).isoformat()
+        elif isinstance(trigger_minute, str) and trigger_minute.strip():
+            try:
+                trig_dt = datetime.fromisoformat(
+                    trigger_minute.strip().replace("Z", "+00:00")
+                )
+                trig_iso = (
+                    minute_utc(trig_dt).isoformat()
+                    if trig_dt.tzinfo is not None
+                    else trigger_minute.strip()
+                )
+            except ValueError:
+                trig_iso = trigger_minute.strip()
+
+        # Remove unfilled canceled order from option_buy_events / option_sell_events
+        # (or update qty if partially filled before cancel) so downstream code & charts
+        # never treat an unfilled canceled order as an executed/open trade.
+        source_map = self.option_buy_events if side_l == "buy" else self.option_sell_events
+        src_events = source_map.get(sym)
+        if isinstance(src_events, list) and src_events:
+            matched_idx = None
+            if oid:
+                for idx in range(len(src_events) - 1, -1, -1):
+                    if str(src_events[idx].get("order_id") or "").strip() == oid:
+                        matched_idx = idx
+                        break
+            elif con_u:
+                for idx in range(len(src_events) - 1, -1, -1):
+                    ev_c = str(src_events[idx].get("contract") or "").strip().upper()
+                    if ev_c != con_u:
+                        continue
+                    raw_ts = src_events[idx].get("executed_at_utc") or src_events[idx].get("minute_utc")
+                    try:
+                        ev_dt = as_utc(datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00")))
+                        if abs((cancel_dt - ev_dt).total_seconds()) <= 300.0:
+                            matched_idx = idx
+                            break
+                    except Exception:
+                        continue
+            if matched_idx is not None:
+                matched_ev = src_events[matched_idx]
+                if not trig_iso and matched_ev.get("trigger_minute_utc"):
+                    trig_iso = matched_ev.get("trigger_minute_utc")
+                if not is_partial:
+                    src_events.pop(matched_idx)
+                else:
+                    clean_fq = (
+                        int(round(f_qty))
+                        if abs(f_qty - round(f_qty)) < 1e-9
+                        else round(f_qty, 4)
+                    )
+                    matched_ev["qty"] = clean_fq
+
+        clean_qty = (
+            int(round(qty))
+            if isinstance(qty, (int, float)) and abs(qty - round(qty)) < 1e-9
+            else (qty or 1)
+        )
+        clean_filled = (
+            int(round(f_qty))
+            if abs(f_qty - round(f_qty)) < 1e-9
+            else round(f_qty, 4)
+        )
+        event = {
+            "symbol": sym,
+            "side": side_l,
+            "minute_utc": min_dt.isoformat(),
+            "executed_at_utc": cancel_dt.isoformat(),
+            "canceled_at_utc": cancel_dt.isoformat(),
+            "trigger_minute_utc": trig_iso,
+            "contract": con_u,
+            "qty": clean_qty,
+            "filled_qty": clean_filled,
+            "partial_fill": bool(is_partial),
+            "order_id": oid,
+            "reason": reason or f"limit_{str(status or 'canceled').lower()}",
+            "status": str(status or "canceled").strip().lower(),
+            "dry_run": bool(dry_run),
+        }
+        events = self.option_cancel_events.setdefault(sym, [])
+        replaced = False
+        for idx, existing in enumerate(events):
+            if oid and existing.get("order_id") == oid:
+                events[idx] = event
+                replaced = True
+                break
+            if (
+                not oid
+                and not existing.get("order_id")
+                and existing.get("minute_utc") == event.get("minute_utc")
+                and existing.get("contract") == event.get("contract")
+                and existing.get("side") == side_l
+            ):
+                events[idx] = event
+                replaced = True
+                break
+        if not replaced:
+            events.append(event)
+            events.sort(
+                key=lambda e: str(e.get("canceled_at_utc") or e.get("executed_at_utc") or e.get("minute_utc") or "")
+            )
+        if len(events) > 2000:
+            del events[:-2000]
+        return event
+
     def latest_option_contract(self, symbol, max_age_seconds=None):
         """Return cached collect_option_chain entry for symbol if fresh enough."""
         sym = str(symbol).strip().upper()
@@ -396,6 +636,13 @@ class MinuteCoordinator:
             except Exception:
                 return None
         return entry
+
+    def invalidate_option_contract(self, symbol):
+        """Remove any cached option-chain snapshot for symbol so retries fetch fresh quotes."""
+        sym = str(symbol or "").strip().upper()
+        if not sym:
+            return False
+        return self.option_chain_cache.pop(sym, None) is not None
 
     def set_connected(self, provider, connected, at=None):
         if self.connected[provider] == connected:
@@ -479,6 +726,14 @@ class MinuteCoordinator:
         )
         self.last_live_received_any = received_at
         self.last_live_received_by_symbol[symbol] = received_at
+        self._last_live_by_provider_symbol[(provider, symbol)] = received_at
+        if (
+            self.early_finalize_on_complete
+            and self._finalize_wake_event is not None
+            and received_at >= self.next_minute + MINUTE + self.early_finalize_min_delay
+            and self._can_finalize_early(self.next_minute, received_at)
+        ):
+            self._wake_finalizer()
         return True
 
     def seed_history(self, provider, symbol, bars):
@@ -970,8 +1225,8 @@ class MinuteCoordinator:
     def _can_finalize_early(self, minute, now):
         """Return True when early finalization is enabled, the minimum settling
         floor after minute close has elapsed, at least one active connected
-        provider applies to this minute, and every connected provider has a
-        completed candidate for every configured symbol.
+        provider applies to this minute, and connected providers have reached
+        the configured ``early_finalize_quorum_pct`` of closed symbols.
 
         For bar/webhook feeds (Alpaca, TradingView, Yahoo, etc.) a candidate
         with kind in {'bar', 'webhook'} proves closure. For streaming tick
@@ -990,21 +1245,74 @@ class MinuteCoordinator:
         ]
         if not required_providers:
             return False
+        if len(required_providers) > 1:
+            prio_order = tuple(_cfg.PROVIDER_PRIORITY or ())
+            prio_rank = {str(p).upper(): idx for idx, p in enumerate(prio_order)}
+            fallback_rank = len(prio_rank) + 10
+            required_providers.sort(
+                key=lambda p: (prio_rank.get(str(p).upper(), fallback_rank), self.providers.index(p))
+            )
+            if self.early_finalize_primary_only:
+                required_providers = [required_providers[0]]
         next_min = minute + MINUTE
+        quorum_pct = max(1.0, min(100.0, float(self.early_finalize_quorum_pct)))
         for provider in required_providers:
+            if quorum_pct >= 100.0:
+                for symbol in self.symbols:
+                    cand = self.pending.get((provider, symbol, minute))
+                    if cand is None:
+                        return False
+                    if cand.kind in {"bar", "webhook"}:
+                        continue
+                    if (provider, symbol, next_min) not in self.pending:
+                        return False
+                continue
+
+            active_syms = []
             for symbol in self.symbols:
+                last_seen = self._last_live_by_provider_symbol.get((provider, symbol))
+                if (
+                    (last_seen is not None and (now - last_seen).total_seconds() <= 600.0)
+                    or (provider, symbol, minute) in self.pending
+                    or (provider, symbol, next_min) in self.pending
+                ):
+                    active_syms.append(symbol)
+            if not active_syms:
+                active_syms = list(self.symbols)
+
+            closed_count = 0
+            for symbol in active_syms:
                 cand = self.pending.get((provider, symbol, minute))
                 if cand is None:
-                    return False
-                if cand.kind in {"bar", "webhook"}:
                     continue
-                if (provider, symbol, next_min) not in self.pending:
-                    return False
+                if cand.kind in {"bar", "webhook"} or (
+                    provider,
+                    symbol,
+                    next_min,
+                ) in self.pending:
+                    closed_count += 1
+            needed = max(1, math.ceil(len(active_syms) * (quorum_pct / 100.0)))
+            if closed_count < needed:
+                return False
         return True
+
+    def _flush_emitted_records(self, records):
+        with self._emit_lock:
+            for rec in records:
+                try:
+                    self.emit(rec)
+                except Exception as exc:
+                    logging.warning(
+                        "MINUTE_SUMMARY_EMIT_WARN error_type=%s detail=%s",
+                        type(exc).__name__,
+                        exc,
+                    )
 
     def finalize_due(self, now=None):
         now = as_utc(now or datetime.now(UTC))
         emitted = 0
+        pending_records = []
+        finalized_minutes = []
         while True:
             minute = self.next_minute
             due_by_deadline = now >= minute + MINUTE + self.delay
@@ -1112,7 +1420,7 @@ class MinuteCoordinator:
                     "symbols": symbols_data,
                     "kinematics_summary": kinematics_summary,
                 }
-                self.emit(record)
+                pending_records.append(record)
                 self.late_counts[provider] = 0
                 emitted += 1
             if due_by_early:
@@ -1121,8 +1429,7 @@ class MinuteCoordinator:
                 max(0.0, (now - (minute + MINUTE)).total_seconds()), 2
             )
             self.last_finalized = minute
-            if hasattr(self, "option_history") and self.option_history is not None:
-                self.option_history.refresh_stock_prices_for_minute(minute)
+            finalized_minutes.append(minute)
             self.next_minute = next_session_minute(minute + MINUTE)
             # Discard pending records already at or before the just-finalized minute.
             next_day = self.next_minute.astimezone(MARKET_TZ).date()
@@ -1137,12 +1444,33 @@ class MinuteCoordinator:
                     (a, b) for a, b in self.outages[provider] if b is None or b > minute
                 ]
         if emitted > 0:
+            # Wake OptionBuyer, OptionSeller, and RsiOptionChainCollector FIRST before disk JSONL writes
             self.notify_minute_finalized()
+            if hasattr(self, "option_history") and self.option_history is not None:
+                for fm in finalized_minutes:
+                    self.option_history.refresh_stock_prices_for_minute(fm)
+            if self._custom_emit:
+                for rec in pending_records:
+                    self.emit(rec)
+            else:
+                dispatched_async = False
+                try:
+                    loop = asyncio.get_running_loop()
+                    loop.create_task(
+                        asyncio.to_thread(self._flush_emitted_records, pending_records)
+                    )
+                    dispatched_async = True
+                except RuntimeError:
+                    pass
+                if not dispatched_async:
+                    self._flush_emitted_records(pending_records)
         return emitted
 
     async def run(self):
         self.attach_event_loop(asyncio.get_running_loop())
         while True:
+            if self._finalize_wake_event is not None:
+                self._finalize_wake_event.clear()
             try:
                 self.finalize_due()
             except asyncio.CancelledError:
@@ -1153,5 +1481,23 @@ class MinuteCoordinator:
                     type(exc).__name__,
                     exc,
                 )
-            await asyncio.sleep(0.25)
+            now = datetime.now(UTC)
+            minute = self.next_minute
+            deadline = minute + MINUTE + self.delay
+            early_at = minute + MINUTE + self.early_finalize_min_delay
+            target = (
+                early_at
+                if (self.early_finalize_on_complete and now < early_at)
+                else deadline
+            )
+            wait_s = max(0.02, min(0.5, (target - now).total_seconds()))
+            if self._finalize_wake_event is not None:
+                try:
+                    await asyncio.wait_for(
+                        self._finalize_wake_event.wait(), timeout=wait_s
+                    )
+                except asyncio.TimeoutError:
+                    pass
+            else:
+                await asyncio.sleep(wait_s)
 

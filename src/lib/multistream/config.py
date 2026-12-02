@@ -192,6 +192,13 @@ EARLY_FINALIZE_ON_COMPLETE = os.getenv(
 EARLY_FINALIZE_MIN_DELAY_SECONDS = float(
     os.getenv("EARLY_FINALIZE_MIN_DELAY_SECONDS", "2.0")
 )
+EARLY_FINALIZE_QUORUM_PCT = min(
+    100.0,
+    max(1.0, float(os.getenv("EARLY_FINALIZE_QUORUM_PCT", "80.0"))),
+)
+EARLY_FINALIZE_PRIMARY_ONLY = os.getenv(
+    "EARLY_FINALIZE_PRIMARY_ONLY", "true"
+).strip().lower() not in {"0", "false", "no", "off"}
 SUMMARY_TO_CONSOLE = os.getenv("SUMMARY_TO_CONSOLE", "true").lower() in {
     "1",
     "true",
@@ -229,6 +236,10 @@ OPTION_HISTORY_PRE_ENTRY_MINUTES = max(
 )
 OPTION_POSITION_POLL_SECONDS = max(
     5, min(60, int(os.getenv("OPTION_POSITION_POLL_SECONDS", "15")))
+)
+_raw_open_poll = int(os.getenv("OPTION_OPEN_POSITION_POLL_SECONDS", "5"))
+OPTION_OPEN_POSITION_POLL_SECONDS = (
+    0 if _raw_open_poll <= 0 else max(2, min(60, _raw_open_poll))
 )
 
 
@@ -285,6 +296,9 @@ OPTION_CHAIN_429_BACKOFF_SECONDS = max(
 OPTION_CHAIN_INCLUDE_GREEKS = os.getenv(
     "OPTION_CHAIN_INCLUDE_GREEKS", "true"
 ).strip().lower() in {"1", "true", "yes"}
+OPTION_CHAIN_MAX_STRIKES = max(
+    10, min(80, int(os.getenv("OPTION_CHAIN_MAX_STRIKES", "24")))
+)
 OPTION_BUY_FETCH_IF_MISSING = os.getenv(
     "OPTION_BUY_FETCH_IF_MISSING", "true"
 ).strip().lower() in {"1", "true", "yes"}
@@ -591,6 +605,9 @@ OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT = max(
 OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS = max(
     0, int(os.getenv("OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS", "0"))
 )
+OPTION_SELL_FAST_PNL_EXIT_ENABLED = os.getenv(
+    "OPTION_SELL_FAST_PNL_EXIT_ENABLED", "true"
+).strip().lower() in {"1", "true", "yes"}
 
 OPTION_SELL_STAGNANT_EXIT_ENABLED = os.getenv(
     "OPTION_SELL_STAGNANT_EXIT_ENABLED", "false"
@@ -880,15 +897,18 @@ def _apply_ini_feature_settings(cfg):
     global OPTION_CHAIN_PROVIDER, OPTION_TRANSACTION_PROVIDER
     global OPTION_CHAIN_RSI_COOLDOWN_SECONDS, OPTION_CHAIN_PACING_SECONDS
     global OPTION_CHAIN_429_BACKOFF_SECONDS, OPTION_CHAIN_INCLUDE_GREEKS
+    global OPTION_CHAIN_MAX_STRIKES
     global TASTYTRADE_TRANSACTION_ENV, TASTYTRADE_ACCOUNT_NUMBER
     global TASTYTRADE_PROD_ACCOUNT_NUMBER, TASTYTRADE_SANDBOX_ACCOUNT_NUMBER
     global KINEMATICS_SMOOTH_METHOD, KINEMATICS_SMOOTH_PERIOD
     global KINEMATICS_RSI_OVERBOUGHT, KINEMATICS_RSI_OVERSOLD
     global HISTORY_MAX_BARS, KINEMATICS_HISTORY_MAX_BARS
     global OPTION_HISTORY_MAX_BARS, OPTION_HISTORY_PRE_ENTRY_MINUTES
-    global OPTION_POSITION_POLL_SECONDS
+    global OPTION_POSITION_POLL_SECONDS, OPTION_OPEN_POSITION_POLL_SECONDS
     global RSI_WARMUP_SESSIONS, RSI_SESSION_MODE, FEED
-    global SUMMARY_DELAY_SECONDS, EARLY_FINALIZE_ON_COMPLETE, EARLY_FINALIZE_MIN_DELAY_SECONDS
+    global SUMMARY_DELAY_SECONDS, EARLY_FINALIZE_ON_COMPLETE
+    global EARLY_FINALIZE_MIN_DELAY_SECONDS, EARLY_FINALIZE_QUORUM_PCT
+    global EARLY_FINALIZE_PRIMARY_ONLY
     global OPTION_CHAIN_RSI_LOW, OPTION_CHAIN_RSI_HIGH
     global ALPACA_PAPER, OPTION_BUY_ENABLED, OPTION_BUY_DRY_RUN
     global OPTION_BUY_QTY, OPTION_BUY_ORDER_TYPE, OPTION_BUY_COOLDOWN_MINUTES
@@ -925,7 +945,7 @@ def _apply_ini_feature_settings(cfg):
     global OPTION_SELL_DYNAMIC_VOL_ADAPT_ENABLED, OPTION_SELL_DYNAMIC_MIN_SAMPLES
     global OPTION_SELL_EOD_FLATTEN_ENABLED, OPTION_SELL_EOD_FLATTEN_TIME_ET
     global OPTION_SELL_EOD_FLATTEN_FORCE_MARKET, OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT
-    global OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS
+    global OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS, OPTION_SELL_FAST_PNL_EXIT_ENABLED
     global OPTION_SELL_STAGNANT_EXIT_ENABLED, OPTION_SELL_STAGNANT_EXIT_MINUTES
     global OPTION_SELL_STAGNANT_EXIT_MIN_PNL_PCT, OPTION_SELL_STAGNANT_EXIT_MAX_PNL_PCT
     global OPTION_SELL_STAGNANT_EXIT_REQUIRE_NONPOSITIVE_VELOCITY
@@ -1126,6 +1146,17 @@ def _apply_ini_feature_settings(cfg):
         "OPTION_CHAIN_INCLUDE_GREEKS",
         True,
     )
+    OPTION_CHAIN_MAX_STRIKES = min(
+        80,
+        _ini_int(
+            cfg,
+            "option_trading",
+            "chain_max_strikes",
+            "OPTION_CHAIN_MAX_STRIKES",
+            24,
+            minimum=10,
+        ),
+    )
 
     tt_env = (
         _ini_str(
@@ -1276,6 +1307,17 @@ def _apply_ini_feature_settings(cfg):
                 minimum=5,
             ),
         )
+    raw_open_poll_s = _ini_int(
+        cfg,
+        "option_trading",
+        "open_position_poll_seconds",
+        "OPTION_OPEN_POSITION_POLL_SECONDS",
+        5,
+        minimum=0,
+    )
+    OPTION_OPEN_POSITION_POLL_SECONDS = (
+        0 if raw_open_poll_s <= 0 else max(2, min(60, raw_open_poll_s))
+    )
     RSI_WARMUP_SESSIONS = _ini_int(
         cfg, "kinematics", "rsi_warmup_sessions", "RSI_WARMUP_SESSIONS", 5, minimum=0
     )
@@ -1367,6 +1409,61 @@ def _apply_ini_feature_settings(cfg):
             f"[kinematics] early_finalize_min_delay_seconds must be >= 0; got {early_min!r}"
         )
     EARLY_FINALIZE_MIN_DELAY_SECONDS = min(float(early_min), SUMMARY_DELAY_SECONDS)
+    if cfg.has_option("kinematics", "early_finalize_quorum_pct"):
+        early_quorum = _ini_float(
+            cfg,
+            "kinematics",
+            "early_finalize_quorum_pct",
+            "EARLY_FINALIZE_QUORUM_PCT",
+            80.0,
+        )
+    elif cfg.has_option("general", "early_finalize_quorum_pct"):
+        early_quorum = _ini_float(
+            cfg,
+            "general",
+            "early_finalize_quorum_pct",
+            "EARLY_FINALIZE_QUORUM_PCT",
+            80.0,
+        )
+    else:
+        early_quorum = _ini_float(
+            cfg,
+            "kinematics",
+            "early_finalize_quorum_pct",
+            "EARLY_FINALIZE_QUORUM_PCT",
+            80.0,
+        )
+    if not math.isfinite(early_quorum) or not 1.0 <= early_quorum <= 100.0:
+        raise ValueError(
+            f"[kinematics] early_finalize_quorum_pct must be between 1 and 100; got {early_quorum!r}"
+        )
+    EARLY_FINALIZE_QUORUM_PCT = float(early_quorum)
+
+    if cfg.has_option("kinematics", "early_finalize_primary_only"):
+        early_primary = _ini_bool(
+            cfg,
+            "kinematics",
+            "early_finalize_primary_only",
+            "EARLY_FINALIZE_PRIMARY_ONLY",
+            True,
+        )
+    elif cfg.has_option("general", "early_finalize_primary_only"):
+        early_primary = _ini_bool(
+            cfg,
+            "general",
+            "early_finalize_primary_only",
+            "EARLY_FINALIZE_PRIMARY_ONLY",
+            True,
+        )
+    else:
+        early_primary = _ini_bool(
+            cfg,
+            "kinematics",
+            "early_finalize_primary_only",
+            "EARLY_FINALIZE_PRIMARY_ONLY",
+            True,
+        )
+    EARLY_FINALIZE_PRIMARY_ONLY = bool(early_primary)
 
     if cfg.has_option("alpaca_api", "feed"):
         alpaca_feed_raw = (
@@ -2023,6 +2120,13 @@ def _apply_ini_feature_settings(cfg):
         0,
         minimum=0,
     )
+    OPTION_SELL_FAST_PNL_EXIT_ENABLED = _ini_bool(
+        cfg,
+        "option_seller",
+        "fast_pnl_exit_enabled",
+        "OPTION_SELL_FAST_PNL_EXIT_ENABLED",
+        True,
+    )
     OPTION_SELL_STAGNANT_EXIT_ENABLED = _ini_bool(
         cfg,
         "option_seller",
@@ -2250,16 +2354,16 @@ def _apply_ini_feature_settings(cfg):
 
     logging.info(
         "FEATURE_CONFIG owner=%s tz=%s(%s) options_only=%s nasdaq_pos=%s(%s) rsi_30d=%s(min>%.1f) rsi_session=%s warmup_sessions=%d alpaca_feed=%s "
-        "opt_chain=%s opt_tx=%s tt_tx_env=%s chain_cd=%ds chain_pace=%.2fs chain_greeks=%s "
+        "opt_chain=%s opt_tx=%s tt_tx_env=%s chain_cd=%ds chain_pace=%.2fs chain_greeks=%s chain_max_strikes=%d "
         "dashboard=%s:%d webhook=%s:%d "
-        "smooth=%s(%d) rsi_ob=%.1f rsi_os=%.1f history_max_bars=%d summary_delay=%.1fs early_finalize=%s(min=%.1fs) opt_hist_bars=%d opt_pre_min=%d opt_poll_s=%ds "
+        "smooth=%s(%d) rsi_ob=%.1f rsi_os=%.1f history_max_bars=%d summary_delay=%.1fs early_finalize=%s(min=%.1fs,quorum=%.0f%%) opt_hist_bars=%d opt_pre_min=%d opt_poll_s=%ds(open=%ds) "
         "buy_enabled=%s buy_dry_run=%s sell_enabled=%s sell_dry_run=%s "
         "paper=%s sell_paper=%s rsi_low=%.1f rsi_high=%.1f buy_lookback=%dm bounce_rsi<=%.1f buy_qty=%d "
         "max_single_trade=$%.2f invest_buf=%.1f%% buy_entry_mode=%s buy_sel_mode=%s buy_delta=%.2f[%.2f..%.2f] "
         "buy_min_oi=%d buy_min_vol=%d buy_stepdown=%s buy_win_et=%s..%s buy_lmt_cancel=%ds sell_full=%s "
         "limit_disc=%.2f%% sl_disc=%.2f%% pt_enabled=%s pt=%.1f%% tp_req_profit=%s tp_min_pnl=%.2f%% ts_enabled=%s ts=%.1f%%/%.1f%% "
         "sl_enabled=%s sl_pct=%.2f%% sl_mins=%d sl_hard=%.2f%% open_capture=%s dyn_rules=%s dyn_tiers=%s dyn_be=%.1f%% dyn_vol=%s "
-        "eod_flatten=%s(%s,mkt=%s,hold>=%.1f%%) sell_lmt_cancel=%ds stagnant=%s(%dm,[%.1f%%..%.1f%%],vel<=0=%s) "
+        "eod_flatten=%s(%s,mkt=%s,hold>=%.1f%%) sell_lmt_cancel=%ds fast_pnl_exit=%s stagnant=%s(%dm,[%.1f%%..%.1f%%],vel<=0=%s) "
         "chart_capture=%s chart_dir=%s chart_bars=%d chart_size=%dx%d chart_stale=%ds "
         "ssl_enabled=%s ssl_mode=%s auth_active=%s auth_ttl=%dh idle_timeout=%dm strike_analyzer=%s findbest=%s analyze_day=%s",
         INSTANCE_OWNER or "unset",
@@ -2279,6 +2383,7 @@ def _apply_ini_feature_settings(cfg):
         OPTION_CHAIN_RSI_COOLDOWN_SECONDS,
         OPTION_CHAIN_PACING_SECONDS,
         OPTION_CHAIN_INCLUDE_GREEKS,
+        OPTION_CHAIN_MAX_STRIKES,
         DASHBOARD_HOST,
         DASHBOARD_PORT,
         WEBHOOK_HOST,
@@ -2291,9 +2396,12 @@ def _apply_ini_feature_settings(cfg):
         SUMMARY_DELAY_SECONDS,
         EARLY_FINALIZE_ON_COMPLETE,
         EARLY_FINALIZE_MIN_DELAY_SECONDS,
+        EARLY_FINALIZE_QUORUM_PCT,
+        EARLY_FINALIZE_PRIMARY_ONLY,
         OPTION_HISTORY_MAX_BARS,
         OPTION_HISTORY_PRE_ENTRY_MINUTES,
         OPTION_POSITION_POLL_SECONDS,
+        OPTION_OPEN_POSITION_POLL_SECONDS,
         OPTION_BUY_ENABLED,
         OPTION_BUY_DRY_RUN,
         OPTION_SELL_ENABLED,
@@ -2342,6 +2450,7 @@ def _apply_ini_feature_settings(cfg):
         OPTION_SELL_EOD_FLATTEN_FORCE_MARKET,
         OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT,
         OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS,
+        OPTION_SELL_FAST_PNL_EXIT_ENABLED,
         OPTION_SELL_STAGNANT_EXIT_ENABLED,
         OPTION_SELL_STAGNANT_EXIT_MINUTES,
         OPTION_SELL_STAGNANT_EXIT_MIN_PNL_PCT,
@@ -2713,6 +2822,8 @@ _SYNCED_CONFIG_NAMES: tuple[str, ...] = (
     "DISPLAY_TZ_IANA",
     "EARLY_FINALIZE_MIN_DELAY_SECONDS",
     "EARLY_FINALIZE_ON_COMPLETE",
+    "EARLY_FINALIZE_PRIMARY_ONLY",
+    "EARLY_FINALIZE_QUORUM_PCT",
     "FEED",
     "FINDBEST_ENABLED",
     "HISTORY_MAX_BARS",
@@ -2759,6 +2870,7 @@ _SYNCED_CONFIG_NAMES: tuple[str, ...] = (
     "OPTION_BUY_REQUIRE_RIGHT_MATCH",
     "OPTION_CHAIN_429_BACKOFF_SECONDS",
     "OPTION_CHAIN_INCLUDE_GREEKS",
+    "OPTION_CHAIN_MAX_STRIKES",
     "OPTION_CHAIN_PACING_SECONDS",
     "OPTION_CHAIN_PROVIDER",
     "OPTION_CHAIN_RSI_COOLDOWN_SECONDS",
@@ -2766,6 +2878,7 @@ _SYNCED_CONFIG_NAMES: tuple[str, ...] = (
     "OPTION_CHAIN_RSI_LOW",
     "OPTION_HISTORY_MAX_BARS",
     "OPTION_HISTORY_PRE_ENTRY_MINUTES",
+    "OPTION_OPEN_POSITION_POLL_SECONDS",
     "OPTION_POSITION_POLL_SECONDS",
     "OPTION_SELL_ALLOWED_FORECASTS",
     "OPTION_SELL_CLOSE_FULL_POSITION",
@@ -2782,6 +2895,7 @@ _SYNCED_CONFIG_NAMES: tuple[str, ...] = (
     "OPTION_SELL_EOD_FLATTEN_FORCE_MARKET",
     "OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT",
     "OPTION_SELL_EOD_FLATTEN_TIME_ET",
+    "OPTION_SELL_FAST_PNL_EXIT_ENABLED",
     "OPTION_SELL_LIMIT_DISCOUNT_PCT",
     "OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS",
     "OPTION_SELL_MIN_HOLD_MINUTES",

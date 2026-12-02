@@ -189,7 +189,10 @@ function applyCxHover(idx) {
         const sellPart = col.sellNote
             ? `<span class="text-amber-300 font-semibold">&#9733; SELL: ${escSvg(col.sellNote)}</span>`
             : '';
-        hud.innerHTML = `<div class="flex flex-wrap items-center gap-x-3 gap-y-0.5">${timeBadge}${closePart}${smoothPart}${vaPart}${rsiPart}${rsi30Part}${sigPart}${buyPart}${sellPart}</div>`;
+        const cancelPart = col.cancelNote
+            ? `<span class="text-slate-300 font-semibold">&#9733; CANCELED: ${escSvg(col.cancelNote)}</span>`
+            : '';
+        hud.innerHTML = `<div class="flex flex-wrap items-center gap-x-3 gap-y-0.5">${timeBadge}${closePart}${smoothPart}${vaPart}${rsiPart}${rsi30Part}${sigPart}${buyPart}${sellPart}${cancelPart}</div>`;
     }
 }
 
@@ -300,6 +303,7 @@ async function ensureDeepHistoryForSymbol(sym, totalHint = 0) {
             points: Array.isArray(data.history) ? data.history : [],
             buyEvents: Array.isArray(data.buy_events) ? data.buy_events : [],
             sellEvents: Array.isArray(data.sell_events) ? data.sell_events : [],
+            cancelEvents: Array.isArray(data.cancel_events) ? data.cancel_events : [],
             totalBars: Number(data.total_bars || 0),
             provider: data.provider || null,
             fetchedAtMs: Date.now(),
@@ -419,7 +423,7 @@ function _updateCxToolbarControls(totalBars, visibleCount, maxOffset, offsetFrom
 function _rerenderActiveCxChart() {
     const p = window._cxActiveRenderParams;
     if (!p || !p.container) return;
-    renderCrossoverChart(p.container, p.allPoints, p.projectedNext, p.buyEvents, p.sellEvents, true);
+    renderCrossoverChart(p.container, p.allPoints, p.projectedNext, p.buyEvents, p.sellEvents, true, p.cancelEvents);
 }
 
 function setCxWindowBars(bars) {
@@ -514,9 +518,9 @@ function snapCxToLive() {
     window.addEventListener('pointercancel', finishDrag);
 })();
 
-function renderCrossoverChart(container, allPoints, projectedNext, buyEvents = [], sellEvents = [], fromInteraction = false) {
+function renderCrossoverChart(container, allPoints, projectedNext, buyEvents = [], sellEvents = [], fromInteraction = false, cancelEvents = []) {
     if (!container) return;
-    window._cxActiveRenderParams = { container, allPoints, projectedNext, buyEvents, sellEvents };
+    window._cxActiveRenderParams = { container, allPoints, projectedNext, buyEvents, sellEvents, cancelEvents };
     if (!fromInteraction && ((window._cxDragState && window._cxDragState.active) || window._cxRangeDragging)) {
         return;
     }
@@ -669,7 +673,7 @@ function renderCrossoverChart(container, allPoints, projectedNext, buyEvents = [
     const lastBarMinIdx = barMinIndices[n - 1] ?? null;
 
     const resolveEventPlacement = (ev) => {
-        const evMin = toMinIdx(ev.minute_utc || ev.executed_at_utc);
+        const evMin = toMinIdx(ev.canceled_at_utc || ev.minute_utc || ev.executed_at_utc);
         const trigMin = toMinIdx(ev.trigger_minute_utc);
         for (const cand of [evMin, trigMin]) {
             if (cand !== null) {
@@ -708,6 +712,7 @@ function renderCrossoverChart(container, allPoints, projectedNext, buyEvents = [
 
     const buyNoteByCol = {};
     const sellNoteByCol = {};
+    const cancelNoteByCol = {};
     const placedBuys = [];
     const buyCols = new Set();
     (Array.isArray(buyEvents) ? buyEvents : []).forEach(ev => {
@@ -726,27 +731,55 @@ function renderCrossoverChart(container, allPoints, projectedNext, buyEvents = [
         sellCols.add(pl.colIdx);
         placedSells.push({ ev, ...pl });
     });
+    const placedCancels = [];
+    const cancelCols = new Set();
+    (Array.isArray(cancelEvents) ? cancelEvents : []).forEach(ev => {
+        if (!ev || ev.dry_run) return;
+        const pl = resolveEventPlacement(ev);
+        if (!pl) return;
+        cancelCols.add(pl.colIdx);
+        placedCancels.push({ ev, ...pl });
+    });
 
-    const buildTradeStarSvg = (placedList, colorHex, sideLabel, noteMap, isSell) => {
+    const getColOffset = (colIdx, kind) => {
+        const kinds = [];
+        if (buyCols.has(colIdx)) kinds.push('buy');
+        if (sellCols.has(colIdx)) kinds.push('sell');
+        if (cancelCols.has(colIdx)) kinds.push('cancel');
+        if (kinds.length <= 1) return { dx: 0, dy: 0 };
+        const pos = kinds.indexOf(kind);
+        const center = (kinds.length - 1) / 2;
+        const step = pos - center;
+        return { dx: step * 2.2, dy: step * 5.0 };
+    };
+
+    const buildTradeStarSvg = (placedList, colorHex, sideLabel, noteMap, kind) => {
         return placedList.map(({ ev, colIdx, bx, by }) => {
-            const execDate = ev.executed_at_utc ? new Date(ev.executed_at_utc) : null;
+            const rawTs = ev.canceled_at_utc || ev.executed_at_utc;
+            const execDate = rawTs ? new Date(rawTs) : null;
             const execLabel = (execDate && !Number.isNaN(execDate.getTime()))
                 ? `${fmtTzClock(execDate, { hour: '2-digit', minute: '2-digit', second: '2-digit' })} ${displayTzAbbr}`
                 : (ev.minute_utc || '');
-            const reasonTag = ev.reason ? ` (${String(ev.reason).slice(0, 32)})` : '';
-            const summary = `${ev.contract || ev.symbol || ''} x${ev.qty || 1} @ ${execLabel}${reasonTag}`;
+            const reasonTag = ev.reason ? ` (${String(ev.reason).slice(0, 36)})` : '';
+            const sideTag = kind === 'cancel' && ev.side ? `${String(ev.side).toUpperCase()} ` : '';
+            const summary = `${sideTag}${ev.contract || ev.symbol || ''} x${ev.qty || 1} @ ${execLabel}${reasonTag}`;
             noteMap[colIdx] = noteMap[colIdx] ? `${noteMap[colIdx]} | ${summary}` : summary;
-            const tip = `${sideLabel} EXECUTED: ${summary}${ev.order_id ? ' · Order ' + ev.order_id : ''}`;
-            const sharesCol = buyCols.has(colIdx) && sellCols.has(colIdx);
-            const drawX = sharesCol ? bx + (isSell ? 1.8 : -1.8) : bx;
-            const drawY = Math.max(12, Math.min(64, sharesCol ? by + (isSell ? 4.5 : -4.5) : by));
+            const statusHeading = kind === 'cancel'
+                ? `${sideTag || ''}ORDER CANCELED`
+                : `${sideLabel} EXECUTED`;
+            const tip = `${statusHeading}: ${summary}${ev.order_id ? ' · Order ' + ev.order_id : ''}`;
+            const { dx, dy } = getColOffset(colIdx, kind);
+            const drawX = bx + dx;
+            const drawY = Math.max(12, Math.min(64, by + dy));
             const starPts = svgStarPoints(drawX, drawY, 6.5, 2.8);
-            return `<g><line x1="${drawX.toFixed(1)}" y1="10" x2="${drawX.toFixed(1)}" y2="212" stroke="${colorHex}" stroke-opacity="0.42" stroke-dasharray="2,2" stroke-width="1.2" /><polygon points="${starPts}" fill="${colorHex}" stroke="#020617" stroke-width="1"><title>${escSvg(tip)}</title></polygon></g>`;
+            const lineOp = kind === 'cancel' ? '0.52' : '0.42';
+            return `<g><line x1="${drawX.toFixed(1)}" y1="10" x2="${drawX.toFixed(1)}" y2="212" stroke="${colorHex}" stroke-opacity="${lineOp}" stroke-dasharray="2,2" stroke-width="1.2" /><polygon points="${starPts}" fill="${colorHex}" stroke="#020617" stroke-width="1"><title>${escSvg(tip)}</title></polygon></g>`;
         }).join('');
     };
 
-    const buyMarkers = buildTradeStarSvg(placedBuys, '#ef4444', 'BUY', buyNoteByCol, false);
-    const sellMarkers = buildTradeStarSvg(placedSells, '#f59e0b', 'SELL', sellNoteByCol, true);
+    const buyMarkers = buildTradeStarSvg(placedBuys, '#ef4444', 'BUY', buyNoteByCol, 'buy');
+    const sellMarkers = buildTradeStarSvg(placedSells, '#f59e0b', 'SELL', sellNoteByCol, 'sell');
+    const cancelMarkers = buildTradeStarSvg(placedCancels, '#94a3b8', 'CANCELED', cancelNoteByCol, 'cancel');
 
     const cols = points.map((p, i) => {
         const cVal = safeNum(p.close);
@@ -776,6 +809,7 @@ function renderCrossoverChart(container, allPoints, projectedNext, buyEvents = [
             crossover: p.crossover_signal || 'none',
             buyNote: buyNoteByCol[i] || null,
             sellNote: sellNoteByCol[i] || null,
+            cancelNote: cancelNoteByCol[i] || null,
         };
     });
     if (effProjectedNext !== null) {
@@ -799,6 +833,7 @@ function renderCrossoverChart(container, allPoints, projectedNext, buyEvents = [
             crossover: 'projection',
             buyNote: buyNoteByCol[n] || null,
             sellNote: sellNoteByCol[n] || null,
+            cancelNote: cancelNoteByCol[n] || null,
         });
     }
     const canPan = maxOffset > 0;
@@ -839,6 +874,7 @@ function renderCrossoverChart(container, allPoints, projectedNext, buyEvents = [
             ${crossMarkers}
 
             ${rsiCoords.length >= 2 ? `<polyline fill="none" stroke="#c084fc" stroke-width="1.6" points="${rsiPts}" /><circle cx="${rsiCoords[rsiCoords.length - 1].x.toFixed(1)}" cy="${rsiCoords[rsiCoords.length - 1].y.toFixed(1)}" r="2.6" fill="#c084fc" stroke="#0f172a" stroke-width="0.9" />` : (rsiCoords.length === 1 ? `<circle cx="${rsiCoords[0].x.toFixed(1)}" cy="${rsiCoords[0].y.toFixed(1)}" r="3.0" fill="#c084fc" stroke="#0f172a" stroke-width="1" />` : '')}
+            ${cancelMarkers}
             ${buyMarkers}
             ${sellMarkers}
 

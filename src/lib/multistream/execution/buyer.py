@@ -75,6 +75,13 @@ __all__ = [
 _LOGGER_FACTORY = None
 _PROVIDER_REGISTRY = {}
 
+try:
+    _ALPACA_CHAIN_SIG_PARAMS = frozenset(
+        inspect.signature(get_pruned_option_chain).parameters.keys()
+    )
+except (TypeError, ValueError):
+    _ALPACA_CHAIN_SIG_PARAMS = frozenset()
+
 
 def set_buyer_runtime(*, logger_factory=None, provider_registry=None) -> None:
     """Register runtime logger factory and provider registry from multiStreamRSI.py."""
@@ -247,6 +254,7 @@ class OptionBuyer:
         self.last_buy_by_symbol = {}
         self.attempted_minutes = set()
         self._active_limit_monitors = {}
+        self._orphan_scan_running = False
 
     @staticmethod
     def _infer_occ_right(contract_symbol):
@@ -955,9 +963,57 @@ class OptionBuyer:
                 canceled += 1
                 self.limit_order_cancels += 1
                 filled_qty = PositionMonitor._num(ord_obj, "filled_qty", 0.0) or 0.0
+                orig_qty = PositionMonitor._num(ord_obj, "qty", None)
+                rem_qty = (
+                    max(1, int(round(orig_qty - float(filled_qty))))
+                    if (orig_qty is not None and orig_qty > float(filled_qty))
+                    else max(1, int(round(orig_qty or 1)))
+                )
                 und = self._infer_occ_underlying(sym) or sym
+                cancel_dt = datetime.now(UTC)
                 if float(filled_qty) <= 1e-9:
                     self.last_buy_by_symbol.pop(und, None)
+                    if hasattr(self.coordinator, "invalidate_option_contract"):
+                        self.coordinator.invalidate_option_contract(und)
+                if hasattr(self.coordinator, "invalidate_shared_positions"):
+                    self.coordinator.invalidate_shared_positions()
+                pm_router = (
+                    (_get_provider_registry().get("POSITIONS_MONITOR") or {}).get(
+                        "router"
+                    )
+                )
+                if pm_router is not None and hasattr(
+                    pm_router, "notify_trade_activity"
+                ):
+                    pm_router.notify_trade_activity()
+                if hasattr(self.coordinator, "record_option_cancel_event"):
+                    self.coordinator.record_option_cancel_event(
+                        symbol=und,
+                        canceled_at=cancel_dt,
+                        contract=sym,
+                        side="buy",
+                        qty=rem_qty,
+                        filled_qty=filled_qty,
+                        order_id=oid,
+                        reason=f"orphan_limit_canceled(age={age_sec:.0f}s,ttl={ttl}s)",
+                        status="canceled",
+                        dry_run=False,
+                    )
+                if hasattr(self.coordinator, "option_history") and hasattr(
+                    self.coordinator.option_history, "record_order_canceled"
+                ):
+                    self.coordinator.option_history.record_order_canceled(
+                        contract=sym,
+                        underlying=und,
+                        side="buy",
+                        order_id=oid,
+                        canceled_at=cancel_dt,
+                        order_qty=orig_qty,
+                        filled_qty=filled_qty,
+                        reason=f"orphan_limit_canceled(age={age_sec:.0f}s,ttl={ttl}s)",
+                        status="canceled",
+                        dry_run=False,
+                    )
                 self.logger.warning(
                     "OPTION_BUY_ORPHAN_LIMIT_CANCELED symbol=%s contract=%s order_id=%s age_sec=%.1f ttl=%ds",
                     und,
@@ -1018,6 +1074,44 @@ class OptionBuyer:
                 return
             st_str = self._order_status_str(ord_state)
             if st_str in terminal_statuses:
+                if st_str in {"canceled", "cancelled", "expired", "rejected"}:
+                    ext_filled = PositionMonitor._num(ord_state, "filled_qty", 0.0) or 0.0
+                    ext_rem = self._order_remaining_qty(ord_state, order_qty)
+                    cancel_dt = datetime.now(UTC)
+                    if float(ext_filled) <= 1e-9:
+                        self.last_buy_by_symbol.pop(underlying, None)
+                        if hasattr(self.coordinator, "invalidate_option_contract"):
+                            self.coordinator.invalidate_option_contract(underlying)
+                    if hasattr(self.coordinator, "invalidate_shared_positions"):
+                        self.coordinator.invalidate_shared_positions()
+                    if hasattr(self.coordinator, "record_option_cancel_event"):
+                        self.coordinator.record_option_cancel_event(
+                            symbol=underlying,
+                            canceled_at=cancel_dt,
+                            contract=contract_symbol,
+                            side="buy",
+                            qty=max(1, int(round(ext_rem))) if ext_rem > 0 else order_qty,
+                            filled_qty=ext_filled,
+                            order_id=order_id,
+                            reason=f"order_{st_str}",
+                            status=st_str,
+                            dry_run=False,
+                        )
+                    if hasattr(self.coordinator, "option_history") and hasattr(
+                        self.coordinator.option_history, "record_order_canceled"
+                    ):
+                        self.coordinator.option_history.record_order_canceled(
+                            contract=contract_symbol,
+                            underlying=underlying,
+                            side="buy",
+                            order_id=order_id,
+                            canceled_at=cancel_dt,
+                            order_qty=order_qty,
+                            filled_qty=ext_filled,
+                            reason=f"order_{st_str}",
+                            status=st_str,
+                            dry_run=False,
+                        )
                 return
             rem_raw = self._order_remaining_qty(ord_state, order_qty)
             if rem_raw <= 1e-9:
@@ -1059,15 +1153,58 @@ class OptionBuyer:
                     return
 
             self.limit_order_cancels += 1
+            cancel_dt = datetime.now(UTC)
+            rem_int = max(1, int(round(post_rem)))
             if float(post_filled) <= 1e-9:
                 self.last_buy_by_symbol.pop(underlying, None)
+                if hasattr(self.coordinator, "invalidate_option_contract"):
+                    self.coordinator.invalidate_option_contract(underlying)
+            if hasattr(self.coordinator, "invalidate_shared_positions"):
+                self.coordinator.invalidate_shared_positions()
+            pm_router = (
+                (_get_provider_registry().get("POSITIONS_MONITOR") or {}).get(
+                    "router"
+                )
+            )
+            if pm_router is not None and hasattr(
+                pm_router, "notify_trade_activity"
+            ):
+                pm_router.notify_trade_activity()
+            if hasattr(self.coordinator, "record_option_cancel_event"):
+                self.coordinator.record_option_cancel_event(
+                    symbol=underlying,
+                    canceled_at=cancel_dt,
+                    contract=contract_symbol,
+                    side="buy",
+                    qty=rem_int,
+                    filled_qty=post_filled,
+                    order_id=order_id,
+                    reason=f"limit_canceled(ttl={ttl}s,status={post_st})",
+                    status=post_st,
+                    dry_run=False,
+                )
+            if hasattr(self.coordinator, "option_history") and hasattr(
+                self.coordinator.option_history, "record_order_canceled"
+            ):
+                self.coordinator.option_history.record_order_canceled(
+                    contract=contract_symbol,
+                    underlying=underlying,
+                    side="buy",
+                    order_id=order_id,
+                    canceled_at=cancel_dt,
+                    order_qty=order_qty,
+                    filled_qty=post_filled,
+                    reason=f"limit_canceled(ttl={ttl}s,status={post_st})",
+                    status=post_st,
+                    dry_run=False,
+                )
             self.logger.info(
                 "OPTION_BUY_LIMIT_CANCELED symbol=%s contract=%s order_id=%s ttl=%ds remaining_qty=%s status=%s",
                 underlying,
                 contract_symbol,
                 order_id,
                 ttl,
-                max(1, int(round(post_rem))),
+                rem_int,
                 post_st,
             )
             logging.info(
@@ -1076,7 +1213,7 @@ class OptionBuyer:
                 contract_symbol,
                 order_id,
                 ttl,
-                max(1, int(round(post_rem))),
+                rem_int,
                 post_st,
             )
         except asyncio.CancelledError:
@@ -1146,6 +1283,37 @@ class OptionBuyer:
         )
         return path
 
+    def _schedule_orphan_limit_buy_cleanup(self, now_dt=None):
+        """Run orphan limit-buy cancel scan in a non-blocking background task."""
+        if (
+            int(_cfg.OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS or 0) <= 0
+            or _cfg.OPTION_BUY_DRY_RUN
+            or self.client is None
+            or self._orphan_scan_running
+        ):
+            return
+        ref_now = now_dt or datetime.now(UTC)
+
+        async def _runner():
+            self._orphan_scan_running = True
+            try:
+                await asyncio.to_thread(
+                    self._cancel_orphan_limit_buy_orders_sync, ref_now
+                )
+            except Exception as orphan_exc:
+                self.logger.warning(
+                    "OPTION_BUY_ORPHAN_CLEANUP_ERROR error_type=%s detail=%s",
+                    type(orphan_exc).__name__,
+                    orphan_exc,
+                )
+            finally:
+                self._orphan_scan_running = False
+
+        try:
+            asyncio.get_running_loop().create_task(_runner())
+        except RuntimeError:
+            pass
+
     async def evaluate_and_buy(self, target_minute=None):
         """Evaluate all configured symbols on the 1-minute boundary and submit
         qualifying option orders using contracts returned by optionchainprovider."""
@@ -1162,35 +1330,39 @@ class OptionBuyer:
         self.last_eval_minute_utc = now.isoformat()
         self.last_status = "evaluating"
 
-        # Ensure NASDAQ day-open & current-minute price are refreshed before evaluating buys
+        # Refresh NASDAQ market gate synchronously ONLY when nasdaq_must_be_positive is enabled;
+        # otherwise refresh in the background so entries never wait on an unused QQQ quote.
         nq_tracker = getattr(self.coordinator, "nasdaq_tracker", None)
         if nq_tracker is not None:
-            try:
-                await nq_tracker.refresh_for_minute(target_minute)
-            except Exception as exc:
-                self.logger.warning(
-                    "OPTION_BUY_NASDAQ_REFRESH_ERROR symbol=%s error_type=%s detail=%s",
-                    getattr(nq_tracker, "symbol", _cfg.NASDAQ_SYMBOL),
-                    type(exc).__name__,
-                    exc,
-                )
+            if _cfg.NASDAQ_MUST_BE_POSITIVE:
+                try:
+                    await nq_tracker.refresh_for_minute(target_minute)
+                except Exception as exc:
+                    self.logger.warning(
+                        "OPTION_BUY_NASDAQ_REFRESH_ERROR symbol=%s error_type=%s detail=%s",
+                        getattr(nq_tracker, "symbol", _cfg.NASDAQ_SYMBOL),
+                        type(exc).__name__,
+                        exc,
+                    )
+            else:
+                async def _bg_nq_refresh(_trk=nq_tracker, _tm=target_minute):
+                    try:
+                        await _trk.refresh_for_minute(_tm)
+                    except Exception as exc:
+                        self.logger.warning(
+                            "OPTION_BUY_NASDAQ_REFRESH_ERROR symbol=%s error_type=%s detail=%s",
+                            getattr(_trk, "symbol", _cfg.NASDAQ_SYMBOL),
+                            type(exc).__name__,
+                            exc,
+                        )
+
+                try:
+                    asyncio.get_running_loop().create_task(_bg_nq_refresh())
+                except RuntimeError:
+                    pass
 
         if len(self.attempted_minutes) > 1000:
             self.attempted_minutes.clear()
-
-        if (
-            int(_cfg.OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS or 0) > 0
-            and not _cfg.OPTION_BUY_DRY_RUN
-            and self.client is not None
-        ):
-            try:
-                await asyncio.to_thread(self._cancel_orphan_limit_buy_orders_sync, now)
-            except Exception as orphan_exc:
-                self.logger.warning(
-                    "OPTION_BUY_ORPHAN_CLEANUP_ERROR error_type=%s detail=%s",
-                    type(orphan_exc).__name__,
-                    orphan_exc,
-                )
 
         positions_loaded = False
         loaded_positions = []
@@ -1206,9 +1378,17 @@ class OptionBuyer:
             nonlocal positions_loaded, loaded_positions, open_contracts, open_underlyings, open_option_count
             if positions_loaded:
                 return
-            positions = list(
-                await asyncio.to_thread(self.client.get_all_positions) or []
-            )
+            if hasattr(self.coordinator, "get_shared_positions"):
+                positions = list(
+                    await self.coordinator.get_shared_positions(
+                        self.client, max_age_seconds=1.5
+                    )
+                    or []
+                )
+            else:
+                positions = list(
+                    await asyncio.to_thread(self.client.get_all_positions) or []
+                )
             loaded_positions = positions
             for pos in positions:
                 if PositionMonitor._is_option(pos):
@@ -1226,6 +1406,9 @@ class OptionBuyer:
                             open_underlyings.add(und)
             positions_loaded = True
 
+        prefetched_raw_account = None
+        prefetched_raw_account_loaded = False
+
         async def ensure_account_snapshot():
             nonlocal account_snapshot_cache, account_snapshot_loaded
             if account_snapshot_loaded:
@@ -1241,16 +1424,198 @@ class OptionBuyer:
                     account_snapshot_loaded = True
                     return account_snapshot_cache
             if self.client is not None:
-                acct_obj = await asyncio.to_thread(self.client.get_account)
-                account_snapshot_cache = extract_account_snapshot(
-                    acct_obj,
-                    positions=loaded_positions,
-                    provider=self.transaction_provider,
-                    coordinator=self.coordinator,
-                    now_utc=now,
-                )
+                if prefetched_raw_account_loaded:
+                    acct_obj = prefetched_raw_account
+                else:
+                    acct_obj = await asyncio.to_thread(self.client.get_account)
+                if acct_obj is not None:
+                    account_snapshot_cache = extract_account_snapshot(
+                        acct_obj,
+                        positions=loaded_positions,
+                        provider=self.transaction_provider,
+                        coordinator=self.coordinator,
+                        now_utc=now,
+                    )
             account_snapshot_loaded = True
             return account_snapshot_cache
+
+        chain_prov = str(self.option_chain_provider or "alpaca").strip().lower()
+        tt_chain_client_shared = (
+            (
+                self.option_chain_client
+                if isinstance(self.option_chain_client, TastytradeClient)
+                else _build_tastytrade_quote_client(self.credentials)
+            )
+            if chain_prov == "tastytrade"
+            else None
+        )
+
+        async def _fetch_chain_for_symbol(sym_arg, right_arg, spot_arg):
+            async def _do_fetch():
+                if chain_prov == "tastytrade":
+                    return await asyncio.to_thread(
+                        get_pruned_option_chain_tastytrade,
+                        sym_arg,
+                        tt_chain_client_shared,
+                        right=right_arg,
+                        spot_hint=spot_arg,
+                        include_greeks=_cfg.OPTION_CHAIN_INCLUDE_GREEKS,
+                        prefer_spot_hint=True,
+                        return_dict=True,
+                    )
+                _alp_kwargs = {}
+                if "option_type" in _ALPACA_CHAIN_SIG_PARAMS:
+                    _alp_kwargs["option_type"] = str(right_arg or "CALL").strip().lower()
+                if "spot_hint" in _ALPACA_CHAIN_SIG_PARAMS:
+                    _alp_kwargs["spot_hint"] = spot_arg
+                if "max_strikes" in _ALPACA_CHAIN_SIG_PARAMS:
+                    _alp_kwargs["max_strikes"] = _cfg.OPTION_CHAIN_MAX_STRIKES
+                if "return_dict" in _ALPACA_CHAIN_SIG_PARAMS:
+                    _alp_kwargs["return_dict"] = True
+                return await asyncio.to_thread(
+                    get_pruned_option_chain,
+                    sym_arg,
+                    self.credentials["alpaca_key"],
+                    self.credentials["alpaca_secret"],
+                    self.option_chain_client,
+                    **_alp_kwargs,
+                )
+
+            if hasattr(self.coordinator, "coalesce_option_chain_fetch"):
+                return await self.coordinator.coalesce_option_chain_fetch(
+                    sym_arg, right_arg, _do_fetch
+                )
+            return await _do_fetch()
+
+        # Phase 1 (Pure CPU <1ms): Pre-identify symbols passing in-memory gates so
+        # positions, account, and missing option chains can be prefetched concurrently.
+        prefetched_chain_results = {}
+        phase1_candidates = []
+        nq_gate_ok_global = True
+        if _cfg.NASDAQ_MUST_BE_POSITIVE:
+            if nq_tracker is not None:
+                nq_gate_ok_global, _, _ = nq_tracker.evaluate_buy_gate()
+            else:
+                nq_gate_ok_global = False
+
+        if nq_gate_ok_global:
+            for cand_sym in self.coordinator.symbols:
+                if (cand_sym, minute_key) in self.attempted_minutes:
+                    continue
+                cand_prov, cand_entry = self._select_kinematics_entry(cand_sym)
+                if not cand_entry:
+                    continue
+                cand_hist = (
+                    self.coordinator.kinematics_history.get((cand_prov, cand_sym))
+                    if cand_prov is not None
+                    else None
+                )
+                cand_ok, cand_right, _ = self._evaluate_kinematics(
+                    cand_entry, recent_history=cand_hist
+                )
+                if not cand_ok:
+                    continue
+                if _cfg.RSI_30D_ENABLED:
+                    r30_v = cand_entry.get("rsi_30d")
+                    if r30_v is None and hasattr(self.coordinator, "_compute_rsi_30d"):
+                        r30_v = self.coordinator._compute_rsi_30d(
+                            cand_sym, cand_entry.get("close")
+                        )
+                    r30_f = _opt_safe_float(r30_v, None)
+                    if r30_f is None or r30_f <= float(_cfg.RSI_30D_MIN):
+                        continue
+                cand_last_buy = self.last_buy_by_symbol.get(cand_sym)
+                if (
+                    cand_last_buy is not None
+                    and _cfg.OPTION_BUY_COOLDOWN_MINUTES > 0
+                    and (now - cand_last_buy).total_seconds()
+                    < _cfg.OPTION_BUY_COOLDOWN_MINUTES * 60
+                ):
+                    continue
+                phase1_candidates.append((cand_sym, cand_right, cand_entry))
+
+        # Phase 2: Concurrently prefetch positions, stale account object, and missing chains
+        if phase1_candidates:
+            gather_coros = [ensure_open_positions()]
+            gather_tags = [("positions", None)]
+
+            need_acct_fetch = False
+            if self.client is not None and (
+                _cfg.OPTION_BUY_MAX_SINGLE_TRADE_DOLLARS > 0
+                or _cfg.OPTION_BUY_INVEST_BUFFER_WITHHOLD_PCT > 0
+            ):
+                pm_router = (
+                    (_get_provider_registry().get("POSITIONS_MONITOR") or {}).get("router")
+                )
+                pm_snap = getattr(pm_router, "account_snapshot", None) if pm_router else None
+                pm_fresh = False
+                if isinstance(pm_snap, dict) and pm_snap.get("updated_utc"):
+                    upd_dt = _opt_parse_utc(pm_snap.get("updated_utc"))
+                    if upd_dt is not None and (now - upd_dt).total_seconds() <= 60.0:
+                        pm_fresh = True
+                if not pm_fresh:
+                    need_acct_fetch = True
+            if need_acct_fetch:
+                gather_coros.append(asyncio.to_thread(self.client.get_account))
+                gather_tags.append(("account", None))
+
+            has_chain_creds = (
+                (tt_chain_client_shared is not None)
+                if chain_prov == "tastytrade"
+                else bool(
+                    self.credentials.get("alpaca_key")
+                    and self.credentials.get("alpaca_secret")
+                )
+            )
+            if _cfg.OPTION_BUY_FETCH_IF_MISSING and has_chain_creds:
+                # Avoid wasting chain fetches on underlyings already known held in recent cache
+                recent_held_underlyings = set()
+                if not _cfg.OPTION_BUY_ALLOW_DUPLICATE_UNDERLYING:
+                    pos_cache = getattr(self.coordinator, "_shared_positions_cache", None)
+                    if pos_cache is not None and (time.monotonic() - pos_cache[0]) <= 15.0:
+                        for p_item in pos_cache[1] or []:
+                            if PositionMonitor._is_option(p_item):
+                                raw_ps = (
+                                    p_item.get("symbol")
+                                    if isinstance(p_item, dict)
+                                    else getattr(p_item, "symbol", "")
+                                )
+                                und_p = self._infer_occ_underlying(
+                                    str(raw_ps or "").strip().upper()
+                                )
+                                if und_p:
+                                    recent_held_underlyings.add(und_p)
+                seen_prefetch_keys = set()
+                for cand_sym, cand_right, cand_entry in phase1_candidates:
+                    if cand_sym in recent_held_underlyings:
+                        continue
+                    cached_c = self.coordinator.latest_option_contract(
+                        cand_sym, max_age_seconds=_cfg.OPTION_BUY_MAX_AGE_SECONDS
+                    )
+                    if cached_c is not None and cached_c.get("contract") is not None:
+                        continue
+                    pk = (cand_sym, cand_right)
+                    if pk in seen_prefetch_keys:
+                        continue
+                    seen_prefetch_keys.add(pk)
+                    gather_coros.append(
+                        _fetch_chain_for_symbol(
+                            cand_sym, cand_right, cand_entry.get("close")
+                        )
+                    )
+                    gather_tags.append(("chain", pk))
+
+            gather_results = await asyncio.gather(*gather_coros, return_exceptions=True)
+            for (tag_kind, tag_key), res_val in zip(gather_tags, gather_results):
+                if tag_kind == "account":
+                    if not isinstance(res_val, Exception):
+                        prefetched_raw_account = res_val
+                        prefetched_raw_account_loaded = True
+                elif tag_kind == "chain":
+                    if isinstance(res_val, Exception):
+                        prefetched_chain_results[tag_key] = (False, res_val)
+                    else:
+                        prefetched_chain_results[tag_key] = (True, res_val)
 
         cap_logged = False
         for symbol in self.coordinator.symbols:
@@ -1493,14 +1858,8 @@ class OptionBuyer:
             contract_source = cached.get("source") if cached else None
 
             if contract is None and _cfg.OPTION_BUY_FETCH_IF_MISSING:
-                chain_prov = str(self.option_chain_provider or "alpaca").strip().lower()
                 if chain_prov == "tastytrade":
-                    tt_chain_client = (
-                        self.option_chain_client
-                        if isinstance(self.option_chain_client, TastytradeClient)
-                        else _build_tastytrade_quote_client(self.credentials)
-                    )
-                    if tt_chain_client is None:
+                    if tt_chain_client_shared is None:
                         self._log_buy_analysis(
                             minute_key,
                             symbol,
@@ -1531,35 +1890,15 @@ class OptionBuyer:
                     )
                     continue
                 try:
-                    if chain_prov == "tastytrade":
-                        raw_chain_res = await asyncio.to_thread(
-                            get_pruned_option_chain_tastytrade,
-                            symbol,
-                            tt_chain_client,
-                            right=desired_right,
-                            spot_hint=entry.get("close"),
-                            include_greeks=_cfg.OPTION_CHAIN_INCLUDE_GREEKS,
-                            prefer_spot_hint=False,
-                        )
+                    pk = (symbol, desired_right)
+                    if pk in prefetched_chain_results:
+                        pf_ok, pf_val = prefetched_chain_results.pop(pk)
+                        if not pf_ok:
+                            raise pf_val
+                        raw_chain_res = pf_val
                     else:
-                        try:
-                            _alp_sig_params = inspect.signature(
-                                get_pruned_option_chain
-                            ).parameters
-                        except (TypeError, ValueError):
-                            _alp_sig_params = {}
-                        _alp_kwargs = {}
-                        if "option_type" in _alp_sig_params:
-                            _alp_kwargs["option_type"] = str(
-                                desired_right or "CALL"
-                            ).strip().lower()
-                        raw_chain_res = await asyncio.to_thread(
-                            get_pruned_option_chain,
-                            symbol,
-                            self.credentials["alpaca_key"],
-                            self.credentials["alpaca_secret"],
-                            self.option_chain_client,
-                            **_alp_kwargs,
+                        raw_chain_res = await _fetch_chain_for_symbol(
+                            symbol, desired_right, entry.get("close")
                         )
                     contract, clean_payload = _unpack_pruned_option_chain_result(
                         raw_chain_res
@@ -1579,13 +1918,34 @@ class OptionBuyer:
                             source=src_tag,
                         )
                         contract_source = src_tag
-                    await asyncio.to_thread(
-                        self._write_fallback_option_chain,
-                        symbol,
-                        entry.get("rsi"),
-                        signal_label,
-                        clean_payload,
-                    )
+
+                    # Persist option chain snapshot asynchronously so disk I/O never delays order submission
+                    async def _bg_write_chain(
+                        _sym=symbol,
+                        _rsi=entry.get("rsi"),
+                        _sig=signal_label,
+                        _payload=clean_payload,
+                    ):
+                        try:
+                            await asyncio.to_thread(
+                                self._write_fallback_option_chain,
+                                _sym,
+                                _rsi,
+                                _sig,
+                                _payload,
+                            )
+                        except Exception as w_exc:
+                            self.logger.warning(
+                                "OPTION_BUY_CHAIN_WRITE_FAILED symbol=%s error_type=%s detail=%s",
+                                _sym,
+                                type(w_exc).__name__,
+                                w_exc,
+                            )
+
+                    try:
+                        asyncio.get_running_loop().create_task(_bg_write_chain())
+                    except RuntimeError:
+                        pass
                 except Exception as exc:
                     self._log_buy_analysis(
                         minute_key,
@@ -1802,14 +2162,63 @@ class OptionBuyer:
                 contract_bid = None
             if contract_ask is not None and contract_ask <= 0:
                 contract_ask = None
-            if contract_bid is None or contract_ask is None:
-                live_bid, live_ask = await asyncio.to_thread(
-                    self._fetch_option_quote, contract_symbol
-                )
-                if contract_bid is None and live_bid is not None and live_bid > 0:
-                    contract_bid = live_bid
-                if contract_ask is None and live_ask is not None and live_ask > 0:
-                    contract_ask = live_ask
+            need_live_quote = (
+                _cfg.OPTION_BUY_ORDER_TYPE == "limit"
+                or contract_bid is None
+                or contract_ask is None
+            )
+            if need_live_quote:
+                snap_bid, snap_ask = contract_bid, contract_ask
+                try:
+                    live_bid, live_ask = await asyncio.to_thread(
+                        self._fetch_option_quote, contract_symbol
+                    )
+                except Exception as q_exc:
+                    logging.warning(
+                        "OPTION_BUY_LIVE_QUOTE_ERROR provider=%s symbol=%s contract=%s error_type=%s detail=%s",
+                        self.transaction_provider,
+                        symbol,
+                        contract_symbol,
+                        type(q_exc).__name__,
+                        q_exc,
+                    )
+                    live_bid, live_ask = None, None
+                if live_bid is not None and live_bid <= 0:
+                    live_bid = None
+                if live_ask is not None and live_ask <= 0:
+                    live_ask = None
+                if _cfg.OPTION_BUY_ORDER_TYPE == "limit":
+                    # Always prefer a fresh two-sided execution-broker quote for LIMIT buys
+                    # so limit_price tracks the live broker order book rather than a cached chain snapshot.
+                    if live_bid is not None and live_ask is not None and live_ask >= live_bid:
+                        contract_bid = live_bid
+                        contract_ask = live_ask
+                        if snap_bid != live_bid or snap_ask != live_ask:
+                            logging.info(
+                                "OPTION_BUY_LIVE_QUOTE_REFRESH provider=%s symbol=%s contract=%s "
+                                "snap_bid=%s snap_ask=%s live_bid=%.2f live_ask=%.2f",
+                                self.transaction_provider,
+                                symbol,
+                                contract_symbol,
+                                _fmt_log_price(snap_bid),
+                                _fmt_log_price(snap_ask),
+                                live_bid,
+                                live_ask,
+                            )
+                    else:
+                        if live_bid is not None and (
+                            contract_ask is None or contract_ask >= live_bid
+                        ):
+                            contract_bid = live_bid
+                        if live_ask is not None and (
+                            contract_bid is None or live_ask >= contract_bid
+                        ):
+                            contract_ask = live_ask
+                else:
+                    if contract_bid is None and live_bid is not None:
+                        contract_bid = live_bid
+                    if contract_ask is None and live_ask is not None:
+                        contract_ask = live_ask
 
             if (
                 contract_bid is not None
@@ -2188,6 +2597,17 @@ class OptionBuyer:
 
                 self.orders_submitted += 1
                 buys_this_cycle += 1
+                if hasattr(self.coordinator, "invalidate_shared_positions"):
+                    self.coordinator.invalidate_shared_positions()
+                pm_router = (
+                    (_get_provider_registry().get("POSITIONS_MONITOR") or {}).get(
+                        "router"
+                    )
+                )
+                if pm_router is not None and hasattr(
+                    pm_router, "notify_trade_activity"
+                ):
+                    pm_router.notify_trade_activity()
                 committed_amt = (
                     actual_total_purchase
                     if actual_total_purchase is not None
@@ -2319,6 +2739,9 @@ class OptionBuyer:
                     exc,
                 )
 
+        # Schedule orphan limit-buy cleanup AFTER evaluating buys so it never delays entries
+        self._schedule_orphan_limit_buy_cleanup(now)
+
         if not str(self.last_status).startswith("order_error"):
             self.last_status = (
                 "watching_dry_run" if _cfg.OPTION_BUY_DRY_RUN else "watching_live"
@@ -2362,6 +2785,8 @@ class OptionBuyer:
             _cfg.OPTION_BUY_MAX_OPEN_CONTRACTS,
             sorted(_cfg.OPTION_BUY_ALLOWED_FORECASTS),
         )
+        # Non-blocking startup cleanup for any orphaned unfilled limit buys from a prior process
+        self._schedule_orphan_limit_buy_cleanup(datetime.now(UTC))
         wake_event = self.coordinator.subscribe_minute_finalized()
         last_processed_minute = self.coordinator.last_finalized
         try:

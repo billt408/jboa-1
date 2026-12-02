@@ -345,6 +345,7 @@ def _select_ex_ante_option_contract(
     max_spr = max(0.0, float(max_spread_pct or 0.0))
     min_oi = max(0, int(min_open_interest or 0))
     min_vol = max(0, int(min_volume or 0))
+    min_rejected_spread = None
 
     for c in ranked:
         if require_right_match and c["right"] is not None and c["right"] != right_norm:
@@ -358,6 +359,9 @@ def _select_ex_ante_option_contract(
             continue
         if max_spr > 0 and (c["spread_pct"] is None or c["spread_pct"] > max_spr):
             counts["spread"] += 1
+            if c["spread_pct"] is not None:
+                if min_rejected_spread is None or c["spread_pct"] < min_rejected_spread:
+                    min_rejected_spread = c["spread_pct"]
             continue
         if min_oi > 0 and (c["open_interest"] is None or c["open_interest"] < min_oi):
             counts["oi"] += 1
@@ -369,12 +373,17 @@ def _select_ex_ante_option_contract(
         pre_budget_pool.append(c)
 
     if not pre_budget_pool:
+        min_spr_tag = (
+            f",min_spr={min_rejected_spread:.2f}%>{max_spr:.2f}%"
+            if (counts["spread"] > 0 and min_rejected_spread is not None)
+            else ""
+        )
         return (
             None,
             {"mode": sel_mode, "counts": counts},
             (
                 f"no_candidate_matched(mode={sel_mode},total={counts['total']},"
-                f"bad_quote={counts['quote']},wide_spr={counts['spread']},"
+                f"bad_quote={counts['quote']},wide_spr={counts['spread']}{min_spr_tag},"
                 f"low_oi={counts['oi']},low_vol={counts['vol']},held={counts['held']})"
             ),
         )

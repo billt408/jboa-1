@@ -120,7 +120,9 @@ flowchart LR
 | `chain_429_backoff_seconds` | `OPTION_CHAIN_429_BACKOFF_SECONDS` | Float (min `5.0`) | `20.0` | Cooldown pause applied globally to option-chain fetches after receiving an HTTP `429 Too Many Requests`. |
 | `chain_include_greeks` | `OPTION_CHAIN_INCLUDE_GREEKS` | Bool | `true` | Requests/enriches Delta, Gamma, Theta, Vega, and IV on option chain snapshots (including DXLink `Greeks` subscription on Tastytrade). |
 | `pre_entry_lookback_minutes` | `OPTION_HISTORY_PRE_ENTRY_MINUTES` | Int (min `0`) | `390` | Minutes of historical option prices backfilled *prior* to contract entry for drilldown chart context (`390` = 1 full RTH day; legacy `[option_history]` fallback supported). |
-| `position_poll_seconds` | `OPTION_POSITION_POLL_SECONDS` | Int (clamped `5`–`60`) | `15` | Broker account position polling interval in `PositionMonitor` (legacy `[option_history]` fallback supported). |
+| `position_poll_seconds` | `OPTION_POSITION_POLL_SECONDS` | Int (clamped `5`–`60`) | `15` | Broker account position polling interval in `PositionMonitor` when flat or outside RTH (legacy `[option_history]` fallback supported). |
+| `open_position_poll_seconds` | `OPTION_OPEN_POSITION_POLL_SECONDS` | Int (`0` or clamped `2`–`60`) | `5` | Faster `PositionMonitor` polling interval used during RTH while holding ≥1 open position; feeds `OptionSeller.evaluate_fast_pnl_exits()` (`0` disables step-up and stays on `position_poll_seconds`). |
+| `chain_max_strikes` | `OPTION_CHAIN_MAX_STRIKES` | Int (clamped `10`–`80`) | `24` | Maximum strikes closest to spot fetched/enriched per option-chain snapshot (reduces quote & DXLink Greeks payload size for faster entries). |
 
 ### 2.6 Section `kinematics`: Smoothing, RSI Session Mode and Warmup
 
@@ -133,8 +135,10 @@ flowchart LR
 | `rsi_warmup_sessions` | `RSI_WARMUP_SESSIONS` | Int (min `0`) | `5` | Number of prior trading sessions fetched at startup to converge Wilder RSI(14) before emitting live minutes (`0` disables pre-warmup). |
 | `rsi_session` | `RSI_SESSION_MODE` | `extended` (`eth`,`ext`,`all`) \| `regular` (`rth`,`reg`) | `extended` | Controls whether RSI warmup & live updates include Extended Trading Hours (04:00–20:00 ET) or restrict strictly to Regular Trading Hours (09:30–16:00 ET). |
 | `summary_delay_seconds` | `SUMMARY_DELAY_SECONDS` | Float (`0`–`3600`) | `45.0` | Maximum safety-deadline delay (in seconds) after a 1-minute bar closes before `MinuteCoordinator` finalizes the minute and triggers `RsiOptionChainCollector`, `OptionBuyer`, and `OptionSeller` (also accepted in `[general]`). For streaming-only feeds (Alpaca/Tastytrade), `10`–`15`s is typical; keep `40`–`45`s if `YAHOOFINANCE` is enabled. |
-| `early_finalize_on_complete` | `EARLY_FINALIZE_ON_COMPLETE` | Bool | `false` | When `true`, finalizes the minute as soon as `early_finalize_min_delay_seconds` has elapsed **and** every currently connected provider has reported a completed candle for every tracked symbol (falling back to `summary_delay_seconds` if any symbol is missing or slow). |
+| `early_finalize_on_complete` | `EARLY_FINALIZE_ON_COMPLETE` | Bool | `false` | When `true`, finalizes the minute via event-driven wake as soon as `early_finalize_min_delay_seconds` has elapsed **and** every currently connected provider has reached `early_finalize_quorum_pct` of closed active symbols (falling back to `summary_delay_seconds` if quorum is not met). |
 | `early_finalize_min_delay_seconds` | `EARLY_FINALIZE_MIN_DELAY_SECONDS` | Float (`>= 0`, clamped to `<= summary_delay_seconds`) | `2.0` | Minimum settling delay after `:00` minute close before `early_finalize_on_complete` is permitted to fire (e.g., `2.0`–`3.0`s so late ticks/revisions settle cleanly). |
+| `early_finalize_quorum_pct` | `EARLY_FINALIZE_QUORUM_PCT` | Float (clamped `1.0`–`100.0`) | `80.0` | Percentage of active tracked symbols per connected provider required to have closed before `early_finalize_on_complete` fires (`100` restores strict all-symbols wait; `80` prevents a few quiet/illiquid tickers from stalling the entire portfolio until `summary_delay_seconds`). |
+| `early_finalize_primary_only` | `EARLY_FINALIZE_PRIMARY_ONLY` | Bool | `true` | When `true` and multiple market signal providers are connected, early finalization fires as soon as the **highest-priority** connected provider (per `[market_signal_providers] priority`) reaches `early_finalize_quorum_pct`, preventing a slower secondary/comparison feed from delaying live entries and exits (`false` waits for every connected provider). |
 
 ### 2.7 Section `option_buyer`: Entry Guardrails, Sizing and Pricing
 
@@ -217,6 +221,7 @@ flowchart LR
 | `eod_flatten_force_market` | `OPTION_SELL_EOD_FLATTEN_FORCE_MARKET` | Bool | `true` | Forces `MARKET` sell orders for `eod_flatten` exits even when `order_type = limit`. |
 | `eod_flatten_min_profit_hold_pct` | `OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT` | Float (`>= 0.0`) | `0.0` | Optional runner exemption: hold open winners with `pnl_pct >=` this % overnight (`0.0` flattens all positions). |
 | `limit_order_cancel_seconds` | `OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS` | Int (min `0`) | `0` | Automatically cancels unfilled `LIMIT` sell orders after `N` seconds (`0` = disabled; pure cancel without repricing or market fallback), clears orphaned stale open sell limits locking `qty_available`, and clears per-contract sell cooldown when canceled completely unfilled. |
+| `fast_pnl_exit_enabled` | `OPTION_SELL_FAST_PNL_EXIT_ENABLED` | Bool | `true` | Evaluates price/P/L-driven exits (**Tier 0 EOD Flatten**, **Tier 1 Fixed Profit Target**, **Tier 3 Trailing Stop / Dynamic Breakeven**, and **Tier 4a Hard Stop-Loss** respecting `min_hold_minutes`) immediately on every `PositionMonitor` poll instead of waiting for the next 1m candle barrier. RSI take-profit, soft consecutive-minute stop-loss streak, and stagnant exits stay strictly on finalized 1m bars. |
 | `stagnant_exit_enabled` | `OPTION_SELL_STAGNANT_EXIT_ENABLED` | Bool | `false` | Enables Tier 5 theta / "dead money" time-stop for contracts stuck flat after prolonged holding (**disabled by default**). |
 | `stagnant_exit_minutes` | `OPTION_SELL_STAGNANT_EXIT_MINUTES` | Int (min `5`) | `60` | Minimum hold duration (minutes) before `stagnant_exit` can trigger. |
 | `stagnant_exit_min_pnl_pct` | `OPTION_SELL_STAGNANT_EXIT_MIN_PNL_PCT` | Float | `-3.0` | Lower P/L % bound of the stagnant/flat band (deeper losses stay governed by Tier 4 stop-loss). |
@@ -341,6 +346,8 @@ chain_429_backoff_seconds = 20.0
 chain_include_greeks = true
 pre_entry_lookback_minutes = 390
 position_poll_seconds = 15
+open_position_poll_seconds = 5
+chain_max_strikes = 24
 
 [kinematics]
 smooth_method = hma
@@ -352,6 +359,8 @@ rsi_session = regular
 summary_delay_seconds = 45
 early_finalize_on_complete = false
 early_finalize_min_delay_seconds = 2.0
+early_finalize_quorum_pct = 80.0
+early_finalize_primary_only = true
 
 [option_buyer]
 enabled = true
@@ -514,7 +523,7 @@ When `[dashboard] auth_enabled = true` and a password is set:
 | `GET /api/minute-summaries` | L25945 | Yes | — | `200` last **30** parsed JSON records from `logs/minute-summary-<RUN_ID>.jsonl`; `500` on I/O error. |
 | `GET /api/option-history` | L25963 | Yes | — | `200` open/closed contract ledger, minute price series, and aggregate buyer/seller P/L summaries; `503` if tracker unavailable. |
 | `POST /api/option-history/refresh` | L26056 | Yes | — | `200` executes `OptionContractHistoryTracker.startup_backfill()` (20s timeout) and returns updated snapshot; `500`/`503` on failure. |
-| `GET /api/option-logs` | L29177 | Yes | `?stream=all\|buy\|sell&decision=all&q=<SYM>&start_ms=<UTC_MS>&stop_ms=<UTC_MS>&start=<ISO>&stop=<ISO>&limit=500&offset=0&limit_per_file=50000` (`limit` clamped `20`–`5000`) | `200` paginated Buy/Sell decision log entries (including `timestamp_epoch_ms`, `rsi_30d`, and `counts.has_more`/`counts.offset`/`counts.limit`) backed by an `mtime`/`size`-invalidated per-file parsed cache over `logs/option_buyer/` and `logs/option_seller/`, with full-history pill counts computed before slicing. |
+| `GET /api/option-logs` | L29177 | Yes | `?stream=all\|buy\|sell&decision=all&q=<SYM>&exact_symbol=<SYM>&start_ms=<UTC_MS>&stop_ms=<UTC_MS>&start=<ISO>&stop=<ISO>&limit=500&offset=0&limit_per_file=50000` (`limit` clamped `1`–`5000`) | `200` paginated Buy/Sell decision log entries (including `timestamp_epoch_ms`, `rsi_30d`, and `counts.has_more`/`counts.offset`/`counts.limit`) backed by an `mtime`/`size`-invalidated per-file parsed cache over `logs/option_buyer/` and `logs/option_seller/`, with full-history pill counts computed before slicing; optional `exact_symbol` matches the exact underlying ticker (or OCC contract root) for the Symbol Inspector's inline 5-entry live Buy/Sell Log subpanel. |
 | `GET /api/option-log-details` | — | Yes | `?symbol=<SYM>&contract=<OCC>&buy_ms=<UTC_MS>&sell_ms=<UTC_MS>&context=3` | `200` trade-scoped log slices returning the triggering BUY entry plus `±context` (default `3`) surrounding `option_buyer` entries (`buy_window`) and triggering SELL entry plus `±context` surrounding `option_seller` entries (`sell_window`), backing the **Buy/Sell Log Details** modal. |
 | `GET /api/strike-analysis` | L26029 | Yes | `?symbol=AAPL&limit=25&force=false` (`limit` `1`–`100`) | `200` multi-strike (`-2 ITM` to `+4 OTM`) forward-horizon performance table; `403` when `strike_analyzer_enabled = false`; `500` on error. |
 | `GET /api/findbest` | — | Yes | `?trade_id=<ID>&contract=<OCC>&underlying=<SYM>&is_open=<0\|1>&buy_utc=<ISO>&sell_utc=<ISO>&entry_price=<F>&exit_price=<F>&qty=<N>` | `200` Buy→Sell (closed) or Buy→Now (`is_open=1`, open) option chain & 1m contract valuation analysis (`combined`, `optionchains`, `history` views): total points, peak/MFE timestamp & P/L, profitable/losing counts & averages, profit target ladder, trailing stop replay grid, RSI/stop-loss/grace & chain liquidity diagnostics, `dynamic_rules` (Peak-Ratcheting + Vol/Spread-Adaptive snapshot plus causal bar-by-bar `replay` with `timestamp_utc`, `sim_exit_price`, `sim_pnl_pct`, `sim_pnl_dollars`, `delta_vs_actual_dollars`, `delta_vs_actual_pct`, and `trigger_reason`), and `parms.ini` tuning insights; `403` when `findbest = false`; `400` if timeframe/entry invalid. |

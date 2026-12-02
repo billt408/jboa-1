@@ -74,6 +74,7 @@ from lib.multistream.execution import (
     RsiOptionChainCollector,
     set_execution_runtime,
 )
+from lib.multistream.http_pool import get_http_transport_name
 from lib.multistream.indicators import (
     SessionRSI,
     set_default_logger_factory,
@@ -98,7 +99,7 @@ from lib.multistream.web import (
 
 # Semantic version: major.minor.build — increment build on every multiStreamRSI.py edit;
 # change major/minor only when explicitly requested.
-APP_VERSION = "0.1.59"
+APP_VERSION = "0.1.68"
 RUN_ID = datetime.now().strftime("%Y%m%d-%H%M%S-%f") + "-" + uuid4().hex[:8]
 set_app_version(APP_VERSION)
 if not _is_compiled_binary():
@@ -222,13 +223,16 @@ async def main():
     )
 
     logging.info(
-        "STARTUP providers=%s symbols=%s first_minute=%s delay_seconds=%s early_finalize=%s early_min_delay_s=%s",
+        "STARTUP providers=%s symbols=%s first_minute=%s delay_seconds=%s early_finalize=%s early_min_delay_s=%s early_quorum_pct=%.1f%% early_primary_only=%s http_transport=%s",
         _cfg.selected,
         symbols,
         coordinator.report_start.isoformat(),
         _cfg.SUMMARY_DELAY_SECONDS,
         _cfg.EARLY_FINALIZE_ON_COMPLETE,
         _cfg.EARLY_FINALIZE_MIN_DELAY_SECONDS,
+        _cfg.EARLY_FINALIZE_QUORUM_PCT,
+        _cfg.EARLY_FINALIZE_PRIMARY_ONLY,
+        get_http_transport_name(),
     )
 
     # 3. Initialize background providers (share one option-chain client so nested-chain & OAuth caches are reused)
@@ -316,6 +320,7 @@ async def main():
     option_seller = OptionSeller(keys, coordinator)
     if shared_option_chain_client is not None:
         option_seller._exit_chain_client = shared_option_chain_client
+    position_monitor.on_positions_callback = option_seller.schedule_fast_pnl_exits
     os_task = asyncio.create_task(
         run_provider_isolated(option_seller, coordinator),
         name="OPTION_SELLER",

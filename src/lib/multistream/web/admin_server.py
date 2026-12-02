@@ -740,7 +740,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 raw_limit = request.args.get("limit", "500")
                 parsed_limit = int(raw_limit)
                 limit = (
-                    500 if parsed_limit <= 0 else max(20, min(5000, parsed_limit))
+                    500 if parsed_limit <= 0 else max(1, min(5000, parsed_limit))
                 )
             except (TypeError, ValueError):
                 limit = 500
@@ -767,6 +767,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 or request.args.get("symbol")
                 or ""
             )
+            exact_symbol = request.args.get("exact_symbol") or ""
             start_epoch = _parse_option_log_bound_epoch(
                 raw_ms=request.args.get("start_ms"),
                 raw_iso=request.args.get("start"),
@@ -787,6 +788,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 start_epoch=start_epoch,
                 stop_epoch=stop_epoch,
                 offset=offset,
+                exact_symbol=exact_symbol,
             )
             return (
                 jsonify(
@@ -796,6 +798,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                         "stream": str(stream_filter).strip() or "all",
                         "decision": str(decision_filter).strip() or "all",
                         "q": str(search_query).strip(),
+                        "exact_symbol": str(exact_symbol).strip().upper(),
                         "start_ms": (
                             int(round(start_epoch * 1000.0))
                             if start_epoch is not None
@@ -1308,6 +1311,12 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 ),
                 "early_finalize_min_delay_seconds": float(
                     self.coordinator.early_finalize_min_delay.total_seconds()
+                ),
+                "early_finalize_quorum_pct": float(
+                    getattr(self.coordinator, "early_finalize_quorum_pct", 100.0)
+                ),
+                "early_finalize_primary_only": bool(
+                    getattr(self.coordinator, "early_finalize_primary_only", True)
                 ),
                 "early_finalized_count": int(self.coordinator.early_finalized_count),
                 "last_finalize_latency_seconds": self.coordinator.last_finalize_latency_seconds,

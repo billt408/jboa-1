@@ -274,11 +274,11 @@ def _preview_pending_candidate_point(
 # _hist_minute_utc lives in lib/multistream/trackers/history_tracker.py.
 
 _TRADE_LOG_EVENTS_LOCK = threading.Lock()
-_TRADE_LOG_EVENTS_CACHE = {"sig": None, "buy": {}, "sell": {}}
+_TRADE_LOG_EVENTS_CACHE = {"sig": None, "buy": {}, "sell": {}, "cancel": {}}
 
 
-def _read_logged_submitted_trade_events():
-    """Scan all option_buyer and option_seller logs for submitted non-dry-run trades (stat-cached)."""
+def _read_logged_submitted_trade_events(include_cancels=False):
+    """Scan all option_buyer and option_seller logs for submitted & canceled non-dry-run orders (stat-cached)."""
     all_files = []
     for subdir in ("option_buyer", "option_seller"):
         stream = "BUY" if subdir == "option_buyer" else "SELL"
@@ -297,13 +297,16 @@ def _read_logged_submitted_trade_events():
     sig = tuple(item[2] for item in all_files)
     with _TRADE_LOG_EVENTS_LOCK:
         if _TRADE_LOG_EVENTS_CACHE["sig"] == sig:
-            return (
-                {k: list(v) for k, v in _TRADE_LOG_EVENTS_CACHE["buy"].items()},
-                {k: list(v) for k, v in _TRADE_LOG_EVENTS_CACHE["sell"].items()},
-            )
+            b_copy = {k: list(v) for k, v in _TRADE_LOG_EVENTS_CACHE["buy"].items()}
+            s_copy = {k: list(v) for k, v in _TRADE_LOG_EVENTS_CACHE["sell"].items()}
+            if include_cancels:
+                c_copy = {k: list(v) for k, v in _TRADE_LOG_EVENTS_CACHE["cancel"].items()}
+                return b_copy, s_copy, c_copy
+            return b_copy, s_copy
 
     buy_by_sym = {}
     sell_by_sym = {}
+    cancel_by_sym = {}
     seq = 0
     for stream, path, _ in all_files:
         try:
@@ -325,6 +328,10 @@ def _read_logged_submitted_trade_events():
                 "OPTION_BUY_SUBMITTED" not in line
                 and "OPTION_SELL_SUBMITTED" not in line
                 and "QUALIFIED_SUBMITTED" not in line
+                and "OPTION_BUY_LIMIT_CANCELED" not in line
+                and "OPTION_BUY_ORPHAN_LIMIT_CANCELED" not in line
+                and "OPTION_SELL_LIMIT_CANCELED" not in line
+                and "OPTION_SELL_ORPHAN_LIMIT_CANCELED" not in line
             ):
                 continue
             if "DRY_RUN" in line:
@@ -372,7 +379,7 @@ def _read_logged_submitted_trade_events():
                     last_trig_by_contract[(stream, contract)] = (epoch, trig_iso)
                 continue
 
-            # OPTION_BUY_SUBMITTED / OPTION_SELL_SUBMITTED
+            # Parse key=value tokens from line
             kv_m = list(_OPTION_KV_KEY_RE.finditer(line))
             kv = {}
             for idx, km in enumerate(kv_m):
@@ -384,6 +391,57 @@ def _read_logged_submitted_trade_events():
             oid = kv.get("order_id")
             if oid in {"", "None", "none"}:
                 oid = None
+
+            if ev_name in {
+                "OPTION_BUY_LIMIT_CANCELED",
+                "OPTION_BUY_ORPHAN_LIMIT_CANCELED",
+                "OPTION_SELL_LIMIT_CANCELED",
+                "OPTION_SELL_ORPHAN_LIMIT_CANCELED",
+            }:
+                if stream == "BUY":
+                    c_und = str(kv.get("symbol") or sym or "").strip().upper()
+                    c_con = str(kv.get("contract") or contract or "").strip().upper()
+                else:
+                    c_und = str(kv.get("underlying") or sym or "").strip().upper()
+                    c_con = str(kv.get("contract") or kv.get("symbol") or contract or "").strip().upper()
+                if c_con in {"", "N/A", "NONE"}:
+                    c_con = None
+                if (not c_und or c_und in {"NONE", "N/A"}) and c_con:
+                    _, parsed_und, _, _, _ = _parse_occ_contract(c_con)
+                    c_und = parsed_und or c_con
+                if not c_und or c_und in {"NONE", "N/A"}:
+                    continue
+                rem_val = _opt_safe_float(kv.get("remaining_qty"), 1.0) or 1.0
+                clean_rem = int(round(rem_val)) if abs(rem_val - round(rem_val)) < 1e-6 else round(rem_val, 4)
+                st_str = str(kv.get("status") or "canceled").strip().lower()
+                ttl_s = kv.get("ttl")
+                age_s = kv.get("age_sec")
+                c_reason = (
+                    f"orphan_limit_canceled(age={age_s},ttl={ttl_s})"
+                    if "ORPHAN" in ev_name
+                    else f"limit_canceled(ttl={ttl_s},status={st_str})"
+                )
+                cancel_by_sym.setdefault(c_und, []).append(
+                    {
+                        "symbol": c_und,
+                        "side": "buy" if stream == "BUY" else "sell",
+                        "minute_utc": min_dt.isoformat(),
+                        "executed_at_utc": exec_dt.isoformat(),
+                        "canceled_at_utc": exec_dt.isoformat(),
+                        "trigger_minute_utc": trig_iso,
+                        "contract": c_con,
+                        "qty": clean_rem,
+                        "filled_qty": 0,
+                        "partial_fill": False,
+                        "order_id": oid,
+                        "reason": c_reason,
+                        "status": st_str,
+                        "dry_run": False,
+                    }
+                )
+                continue
+
+            # OPTION_BUY_SUBMITTED / OPTION_SELL_SUBMITTED
             qty_val = _opt_safe_float(kv.get("qty"), 1.0) or 1.0
             clean_qty = int(round(qty_val)) if abs(qty_val - round(qty_val)) < 1e-6 else round(qty_val, 4)
             rsi_val = _opt_safe_float(kv.get("rsi"), None)
@@ -408,32 +466,40 @@ def _read_logged_submitted_trade_events():
             target_map = buy_by_sym if stream == "BUY" else sell_by_sym
             target_map.setdefault(sym, []).append(ev_obj)
 
-    for sym_map in (buy_by_sym, sell_by_sym):
+    for sym_map in (buy_by_sym, sell_by_sym, cancel_by_sym):
         for s_k, evs in sym_map.items():
-            evs.sort(key=lambda e: str(e.get("executed_at_utc") or e.get("minute_utc") or ""))
+            evs.sort(key=lambda e: str(e.get("canceled_at_utc") or e.get("executed_at_utc") or e.get("minute_utc") or ""))
 
     with _TRADE_LOG_EVENTS_LOCK:
         _TRADE_LOG_EVENTS_CACHE["sig"] = sig
         _TRADE_LOG_EVENTS_CACHE["buy"] = {k: list(v) for k, v in buy_by_sym.items()}
         _TRADE_LOG_EVENTS_CACHE["sell"] = {k: list(v) for k, v in sell_by_sym.items()}
+        _TRADE_LOG_EVENTS_CACHE["cancel"] = {k: list(v) for k, v in cancel_by_sym.items()}
 
+    if include_cancels:
+        return buy_by_sym, sell_by_sym, cancel_by_sym
     return buy_by_sym, sell_by_sym
 
 
-def _gather_symbol_trade_events(coordinator, symbol):
+def _gather_symbol_trade_events(coordinator, symbol, include_cancels=False):
     """Merge live coordinator events, broker-backfilled option_history, and log events chronologically."""
     target_sym = str(symbol or "").strip().upper()
     if not target_sym:
-        return [], []
+        return ([], [], []) if include_cancels else ([], [])
 
-    log_buys, log_sells = _read_logged_submitted_trade_events()
+    log_buys, log_sells, log_cancels = _read_logged_submitted_trade_events(include_cancels=True)
     opt_hist = getattr(coordinator, "option_history", None)
 
     hist_buys = []
     hist_sells = []
+    hist_cancels = []
+    filled_oids = set()
     if opt_hist is not None:
         with opt_hist._lock:
             for fo in getattr(opt_hist, "filled_orders_history", []) or []:
+                fo_oid = str(fo.get("order_id") or "").strip()
+                if fo_oid and (float(fo.get("qty") or 0) > 0):
+                    filled_oids.add(fo_oid)
                 fo_sym = str(fo.get("symbol") or "").strip().upper()
                 fo_con = str(fo.get("contract") or "").strip().upper()
                 if fo_sym != target_sym and _parse_occ_contract(fo_con)[1] != target_sym:
@@ -454,6 +520,32 @@ def _gather_symbol_trade_events(coordinator, symbol):
                     hist_buys.append(ev_item)
                 elif fo.get("side") == "sell":
                     hist_sells.append(ev_item)
+
+            for co in getattr(opt_hist, "canceled_orders_history", []) or []:
+                if not isinstance(co, dict) or co.get("dry_run"):
+                    continue
+                co_sym = str(co.get("symbol") or "").strip().upper()
+                co_con = str(co.get("contract") or "").strip().upper()
+                if co_sym != target_sym and _parse_occ_contract(co_con)[1] != target_sym:
+                    continue
+                hist_cancels.append(
+                    {
+                        "symbol": target_sym,
+                        "side": str(co.get("side") or "buy").strip().lower(),
+                        "minute_utc": co.get("minute_utc"),
+                        "executed_at_utc": co.get("canceled_at_utc") or co.get("executed_at_utc") or co.get("minute_utc"),
+                        "canceled_at_utc": co.get("canceled_at_utc") or co.get("executed_at_utc") or co.get("minute_utc"),
+                        "trigger_minute_utc": co.get("trigger_minute_utc"),
+                        "contract": co_con or None,
+                        "qty": co.get("qty") or 1,
+                        "filled_qty": co.get("filled_qty") or 0,
+                        "partial_fill": bool(co.get("partial_fill")),
+                        "order_id": co.get("order_id"),
+                        "reason": co.get("reason") or f"broker_{co.get('status') or 'canceled'}",
+                        "status": str(co.get("status") or "canceled").strip().lower(),
+                        "dry_run": False,
+                    }
+                )
 
             for c in list(opt_hist.open_contracts.values()) + list(opt_hist.closed_contracts):
                 if c.get("dry_run"):
@@ -505,8 +597,13 @@ def _gather_symbol_trade_events(coordinator, symbol):
         for e in (getattr(coordinator, "option_sell_events", {}) or {}).get(target_sym, [])
         if isinstance(e, dict) and not e.get("dry_run")
     ]
+    live_cancels = [
+        dict(e)
+        for e in (getattr(coordinator, "option_cancel_events", {}) or {}).get(target_sym, [])
+        if isinstance(e, dict) and not e.get("dry_run")
+    ]
 
-    def _merge_stream(sources_low_to_high):
+    def _merge_stream(sources_low_to_high, is_cancel=False):
         merged = []
         by_oid = {}
         for src_list in sources_low_to_high:
@@ -515,7 +612,9 @@ def _gather_symbol_trade_events(coordinator, symbol):
                     continue
                 oid = str(ev.get("order_id") or "").strip() or None
                 con = str(ev.get("contract") or "").strip().upper() or None
-                ev_dt = _opt_parse_utc(ev.get("executed_at_utc") or ev.get("minute_utc"))
+                ev_dt = _opt_parse_utc(
+                    ev.get("canceled_at_utc") or ev.get("executed_at_utc") or ev.get("minute_utc")
+                )
                 if ev_dt is None:
                     continue
                 norm_ev = {
@@ -530,13 +629,23 @@ def _gather_symbol_trade_events(coordinator, symbol):
                     "rsi": ev.get("rsi"),
                     "dry_run": False,
                 }
+                if is_cancel:
+                    norm_ev["side"] = str(ev.get("side") or "buy").strip().lower()
+                    norm_ev["canceled_at_utc"] = ev_dt.isoformat()
+                    norm_ev["filled_qty"] = ev.get("filled_qty") or 0
+                    norm_ev["partial_fill"] = bool(ev.get("partial_fill") or (float(ev.get("filled_qty") or 0) > 1e-9))
+                    norm_ev["status"] = str(ev.get("status") or "canceled").strip().lower()
                 match_idx = None
                 if oid and oid in by_oid:
                     match_idx = by_oid[oid]
                 else:
                     for idx, cur in enumerate(merged):
+                        if is_cancel and cur.get("side") != norm_ev.get("side"):
+                            continue
                         cur_con = cur.get("contract")
-                        cur_dt = _opt_parse_utc(cur.get("executed_at_utc") or cur.get("minute_utc"))
+                        cur_dt = _opt_parse_utc(
+                            cur.get("canceled_at_utc") or cur.get("executed_at_utc") or cur.get("minute_utc")
+                        )
                         if cur_dt is None:
                             continue
                         same_con = (con == cur_con) or (not con) or (not cur_con)
@@ -552,17 +661,44 @@ def _gather_symbol_trade_events(coordinator, symbol):
                 else:
                     cur = merged[match_idx]
                     for k, v in norm_ev.items():
-                        if v is not None and (k in {"executed_at_utc", "minute_utc", "reason", "order_id"} or cur.get(k) is None):
+                        if v is not None and (
+                            k in {"executed_at_utc", "canceled_at_utc", "minute_utc", "reason", "order_id", "status"}
+                            or cur.get(k) is None
+                        ):
                             cur[k] = v
                     if oid:
                         by_oid[oid] = match_idx
         merged.sort(
-            key=lambda e: str(e.get("executed_at_utc") or e.get("minute_utc") or "")
+            key=lambda e: str(e.get("canceled_at_utc") or e.get("executed_at_utc") or e.get("minute_utc") or "")
         )
         return merged
 
-    buys = _merge_stream([log_buys.get(target_sym, []), hist_buys, live_buys])
-    sells = _merge_stream([log_sells.get(target_sym, []), hist_sells, live_sells])
+    cancels = _merge_stream(
+        [log_cancels.get(target_sym, []), hist_cancels, live_cancels], is_cancel=True
+    )
+    unfilled_canceled_oids = set()
+    for ce in cancels:
+        c_oid = str(ce.get("order_id") or "").strip()
+        if not c_oid:
+            continue
+        if c_oid in filled_oids:
+            ce["partial_fill"] = True
+            continue
+        if not ce.get("partial_fill") and float(ce.get("filled_qty") or 0) <= 1e-9:
+            unfilled_canceled_oids.add(c_oid)
+
+    buys = [
+        ev
+        for ev in _merge_stream([log_buys.get(target_sym, []), hist_buys, live_buys])
+        if not (ev.get("order_id") and str(ev.get("order_id")).strip() in unfilled_canceled_oids)
+    ]
+    sells = [
+        ev
+        for ev in _merge_stream([log_sells.get(target_sym, []), hist_sells, live_sells])
+        if not (ev.get("order_id") and str(ev.get("order_id")).strip() in unfilled_canceled_oids)
+    ]
+    if include_cancels:
+        return buys, sells, cancels
     return buys, sells
 
 
@@ -824,7 +960,9 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20):
                 }
             )
 
-        merged_buys, merged_sells = _gather_symbol_trade_events(coordinator, sym)
+        merged_buys, merged_sells, merged_cancels = _gather_symbol_trade_events(
+            coordinator, sym, include_cancels=True
+        )
         latest_ts = max(g["latest_timestamps"]) if g["latest_timestamps"] else None
         consolidated_symbols.append(
             {
@@ -860,6 +998,7 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20):
                 "history_total_bars": g["best_history_total_bars"],
                 "buy_events": merged_buys,
                 "sell_events": merged_sells,
+                "cancel_events": merged_cancels,
                 "provider_entries": sorted(
                     all_provider_entries,
                     key=lambda item: str(item.get("provider") or ""),
@@ -950,6 +1089,7 @@ def build_symbol_kinematics_history(coordinator, symbol, history_limit=None):
             "history": [],
             "buy_events": [],
             "sell_events": [],
+            "cancel_events": [],
         }
 
     latest_pending = {}
@@ -1025,7 +1165,9 @@ def build_symbol_kinematics_history(coordinator, symbol, history_limit=None):
         }
         for h in sliced
     ]
-    merged_buys, merged_sells = _gather_symbol_trade_events(coordinator, target_sym)
+    merged_buys, merged_sells, merged_cancels = _gather_symbol_trade_events(
+        coordinator, target_sym, include_cancels=True
+    )
     return {
         "symbol": target_sym,
         "provider": best_provider,
@@ -1035,6 +1177,7 @@ def build_symbol_kinematics_history(coordinator, symbol, history_limit=None):
         "history": history_payload,
         "buy_events": merged_buys,
         "sell_events": merged_sells,
+        "cancel_events": merged_cancels,
     }
 
 

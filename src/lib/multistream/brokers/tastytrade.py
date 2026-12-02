@@ -19,11 +19,13 @@ from types import SimpleNamespace
 
 import aiohttp
 
+from lib.multistream import config as _cfg
 from lib.multistream.config import (
     TASTYTRADE_PROD_BASE_URL,
     TASTYTRADE_SANDBOX_BASE_URL,
     TASTYTRADE_USER_AGENT,
 )
+from lib.multistream.http_pool import HttpStatusError, http_request_bytes
 from lib.multistream.occ_utils import (
     OPTION_CONTRACT_SYMBOL_RE,
     _from_tastytrade_occ,
@@ -181,6 +183,11 @@ class TastytradeClient:
         self._configured_account_number = explicit_acct
         self._account_number = explicit_acct
         self._tokens = {"prod": None, "sandbox": None}
+        self._token_refresh_locks = {
+            "prod": threading.Lock(),
+            "sandbox": threading.Lock(),
+        }
+        self._refreshing_envs = set()
         self._nested_chain_cache = {}
         self._quote_token_cache = None
         self._lock = threading.RLock()
@@ -197,6 +204,94 @@ class TastytradeClient:
     def _base_url(self, env):
         return self.prod_base_url if env == "prod" else self.sandbox_base_url
 
+    def _exchange_access_token_http(self, env):
+        """Perform HTTP POST /oauth/token outside self._lock and store the refreshed token."""
+        with self._lock:
+            cfg = dict(self._creds.get(env) or {})
+        secret = cfg.get("client_secret") or ""
+        refresh = cfg.get("refresh_token") or ""
+        cid = cfg.get("client_id") or ""
+        if not secret or not refresh:
+            raise RuntimeError(
+                f"Missing Tastytrade {env} OAuth credentials (client_secret/refresh_token)"
+            )
+
+        token_url = f"{self._base_url(env)}/oauth/token"
+        form_payload = {
+            "grant_type": "refresh_token",
+            "refresh_token": refresh,
+            "client_secret": secret,
+        }
+        if cid:
+            form_payload["client_id"] = cid
+        body_bytes = json.dumps(form_payload).encode("utf-8")
+        req_headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": TASTYTRADE_USER_AGENT,
+        }
+        try:
+            _, resp_bytes, _ = http_request_bytes(
+                "POST",
+                token_url,
+                headers=req_headers,
+                data=body_bytes,
+                timeout=15.0,
+            )
+            raw = json.loads(resp_bytes.decode("utf-8"))
+        except HttpStatusError as exc:
+            err_txt = exc.body_text(300)
+            hint = self._diagnose_token_exchange_error(env, err_txt)
+            raise RuntimeError(
+                f"Tastytrade {env} token exchange HTTP {exc.code}: {err_txt}{hint}"
+            ) from exc
+
+        access_token = raw.get("access_token")
+        if not access_token:
+            raise RuntimeError(
+                f"Tastytrade {env} token exchange returned no access_token"
+            )
+        expires_in = float(raw.get("expires_in") or 900)
+        now_mono = time.monotonic()
+        hard_ttl = max(60.0, expires_in - 60.0)
+        soft_ttl = max(30.0, min(hard_ttl - 30.0, expires_in * 0.80))
+        with self._lock:
+            self._tokens[env] = {
+                "access_token": access_token,
+                "expires_at": now_mono + hard_ttl,
+                "refresh_after": now_mono + soft_ttl,
+            }
+        return access_token
+
+    def _trigger_proactive_token_refresh(self, env):
+        """Spawn a non-blocking background thread to renew the OAuth token before expiry."""
+        with self._lock:
+            if env in self._refreshing_envs:
+                return
+            self._refreshing_envs.add(env)
+
+        def _bg_worker():
+            env_lock = self._token_refresh_locks.setdefault(env, threading.Lock())
+            try:
+                with env_lock:
+                    self._exchange_access_token_http(env)
+            except Exception as exc:
+                logging.warning(
+                    "TASTYTRADE_PROACTIVE_TOKEN_REFRESH_WARN env=%s error_type=%s detail=%s",
+                    env,
+                    type(exc).__name__,
+                    exc,
+                )
+            finally:
+                with self._lock:
+                    self._refreshing_envs.discard(env)
+
+        threading.Thread(
+            target=_bg_worker,
+            name=f"tt-oauth-refresh-{env}",
+            daemon=True,
+        ).start()
+
     def _get_access_token(self, env, force_refresh=False):
         with self._lock:
             cached = self._tokens.get(env)
@@ -207,57 +302,24 @@ class TastytradeClient:
                 and cached.get("access_token")
                 and now_mono < cached.get("expires_at", 0.0)
             ):
-                return cached["access_token"]
+                tok = cached["access_token"]
+                needs_proactive = now_mono >= cached.get("refresh_after", 0.0)
+                if needs_proactive:
+                    self._trigger_proactive_token_refresh(env)
+                return tok
 
-            cfg = self._creds.get(env) or {}
-            secret = cfg.get("client_secret") or ""
-            refresh = cfg.get("refresh_token") or ""
-            cid = cfg.get("client_id") or ""
-            if not secret or not refresh:
-                raise RuntimeError(
-                    f"Missing Tastytrade {env} OAuth credentials (client_secret/refresh_token)"
-                )
-
-            token_url = f"{self._base_url(env)}/oauth/token"
-            form_payload = {
-                "grant_type": "refresh_token",
-                "refresh_token": refresh,
-                "client_secret": secret,
-            }
-            if cid:
-                form_payload["client_id"] = cid
-            body_bytes = json.dumps(form_payload).encode("utf-8")
-            req = urllib.request.Request(
-                token_url,
-                data=body_bytes,
-                method="POST",
-                headers={
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                    "User-Agent": TASTYTRADE_USER_AGENT,
-                },
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=15.0) as resp:
-                    raw = json.loads(resp.read().decode("utf-8"))
-            except urllib.error.HTTPError as exc:
-                err_txt = exc.read().decode("utf-8", errors="replace")[:300]
-                hint = self._diagnose_token_exchange_error(env, err_txt)
-                raise RuntimeError(
-                    f"Tastytrade {env} token exchange HTTP {exc.code}: {err_txt}{hint}"
-                ) from exc
-
-            access_token = raw.get("access_token")
-            if not access_token:
-                raise RuntimeError(
-                    f"Tastytrade {env} token exchange returned no access_token"
-                )
-            expires_in = float(raw.get("expires_in") or 900)
-            self._tokens[env] = {
-                "access_token": access_token,
-                "expires_at": time.monotonic() + max(60.0, expires_in - 60.0),
-            }
-            return access_token
+        env_lock = self._token_refresh_locks.setdefault(env, threading.Lock())
+        with env_lock:
+            if not force_refresh:
+                with self._lock:
+                    cached = self._tokens.get(env)
+                    if (
+                        cached is not None
+                        and cached.get("access_token")
+                        and time.monotonic() < cached.get("expires_at", 0.0)
+                    ):
+                        return cached["access_token"]
+            return self._exchange_access_token_http(env)
 
     def _request_json(
         self,
@@ -293,18 +355,18 @@ class TastytradeClient:
             if data_bytes is not None:
                 headers["Content-Type"] = "application/json"
 
-            req = urllib.request.Request(
-                url,
-                data=data_bytes,
-                method=method_upper,
-                headers=headers,
-            )
             try:
-                with urllib.request.urlopen(req, timeout=20.0) as resp:
-                    raw_txt = resp.read().decode("utf-8")
-                    return json.loads(raw_txt) if raw_txt.strip() else {}
-            except urllib.error.HTTPError as exc:
-                err_body = exc.read().decode("utf-8", errors="replace")[:500]
+                _, resp_bytes, _ = http_request_bytes(
+                    method_upper,
+                    url,
+                    headers=headers,
+                    data=data_bytes,
+                    timeout=20.0,
+                )
+                raw_txt = resp_bytes.decode("utf-8")
+                return json.loads(raw_txt) if raw_txt.strip() else {}
+            except HttpStatusError as exc:
+                err_body = exc.body_text(500)
                 if exc.code == 401 and retry_on_401:
                     self._get_access_token(env, force_refresh=True)
                     return self._request_json(
@@ -321,11 +383,14 @@ class TastytradeClient:
                     and method_upper == "GET"
                     and attempt < attempts - 1
                 ):
-                    retry_after_hdr = (
-                        exc.headers.get("Retry-After")
-                        if getattr(exc, "headers", None) is not None
-                        else None
-                    )
+                    retry_after_hdr = None
+                    if isinstance(exc.headers, dict):
+                        for hk, hv in exc.headers.items():
+                            if str(hk).lower() == "retry-after":
+                                retry_after_hdr = hv
+                                break
+                    elif getattr(exc, "headers", None) is not None:
+                        retry_after_hdr = exc.headers.get("Retry-After")
                     sleep_s = None
                     if retry_after_hdr:
                         try:
@@ -1330,6 +1395,10 @@ class TastytradeClient:
                     qty_available=qty_f,
                     avg_entry_price=avg_e,
                     current_price=cur_price or 0.0,
+                    bid_price=getattr(q, "bid_price", None) if q is not None else None,
+                    ask_price=getattr(q, "ask_price", None) if q is not None else None,
+                    mid_price=getattr(q, "mid_price", None) if q is not None else None,
+                    mark_price=getattr(q, "mark_price", None) if q is not None else None,
                     lastday_price=entry["close_price"] or avg_e,
                     cost_basis=cost_basis,
                     market_value=mkt_val,
@@ -1611,12 +1680,13 @@ def get_pruned_option_chain_tastytrade(
     spot_hint=None,
     include_greeks=True,
     prefer_spot_hint=False,
+    max_strikes=None,
+    return_dict=False,
 ):
     """Fetch option chain from Tastytrade Prod matching getOptionsContracts semantics."""
     if not underlying_ticker or tt_client is None:
-        return None, json.dumps(
-            {"error": "missing_ticker_or_tastytrade_client"}, indent=2
-        )
+        err_dict = {"error": "missing_ticker_or_tastytrade_client"}
+        return None, (err_dict if return_dict else json.dumps(err_dict, indent=2))
     ticker = str(underlying_ticker).split(",")[0].strip().upper()
     target_right = str(right or "CALL").strip().upper()
     if target_right not in {"CALL", "PUT"}:
@@ -1730,10 +1800,16 @@ def get_pruned_option_chain_tastytrade(
         if stk_ask_price <= 0 and hint_val is not None and hint_val > 0:
             stk_ask_price = hint_val
 
+    eff_max_strikes = (
+        int(max_strikes)
+        if max_strikes is not None
+        else int(getattr(_cfg, "OPTION_CHAIN_MAX_STRIKES", 24) or 24)
+    )
+    eff_max_strikes = max(10, min(80, eff_max_strikes))
     if stk_ask_price > 0:
         target_entries = sorted(
             strike_entries, key=lambda pair: (abs(pair[1] - stk_ask_price), pair[1])
-        )[:80]
+        )[:eff_max_strikes]
         target_entries = sorted(target_entries, key=lambda pair: pair[1])
     else:
         sorted_all = sorted(strike_entries, key=lambda pair: pair[1])
@@ -1866,20 +1942,19 @@ def get_pruned_option_chain_tastytrade(
                     break
 
     now_utc = datetime.now(UTC)
-    payload_json = json.dumps(
-        {
-            "underlying": ticker,
-            "provider": "tastytrade",
-            "expiration_date": str(
-                chosen_exp.get("expiration-date") or expiration_date
-            ),
-            "option_type": target_right.lower(),
-            "timestamp": format_display_ts(now_utc, "%Y-%m-%d %H:%M:%S %Z"),
-            "utc_timestamp": now_utc.isoformat(),
-            "spot_ask_price": round(float(stk_ask_price), 4) if stk_ask_price > 0 else None,
-            "chain_snapshot": pruned_chain,
-        },
-        indent=2,
-    )
-    return selected_contract, payload_json
+    payload_dict = {
+        "underlying": ticker,
+        "provider": "tastytrade",
+        "expiration_date": str(
+            chosen_exp.get("expiration-date") or expiration_date
+        ),
+        "option_type": target_right.lower(),
+        "timestamp": format_display_ts(now_utc, "%Y-%m-%d %H:%M:%S %Z"),
+        "utc_timestamp": now_utc.isoformat(),
+        "spot_ask_price": round(float(stk_ask_price), 4) if stk_ask_price > 0 else None,
+        "chain_snapshot": pruned_chain,
+    }
+    if return_dict:
+        return selected_contract, payload_dict
+    return selected_contract, json.dumps(payload_dict, indent=2)
 

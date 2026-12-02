@@ -10,12 +10,16 @@ import json
 import logging
 import math
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+
+_OCC_SIMPLE_RE = re.compile(r"^[A-Z]{1,6}\d{6}[CP]\d{8}$")
+_OCC_DETAIL_RE = re.compile(r"^([A-Z]{1,6})(\d{2})(\d{2})(\d{2})([CP])(\d{8})$")
 
 from lib.multistream import config as _cfg
 from lib.multistream.brokers import (
@@ -26,6 +30,7 @@ from lib.multistream.config import (
     _normalize_dynamic_rules_mode,
     _provider_priority_score,
 )
+from lib.multistream.http_pool import http_request_bytes
 from lib.multistream.occ_utils import (
     _opt_safe_float,
     _parse_occ_contract,
@@ -37,6 +42,7 @@ from lib.multistream.time_utils import (
     _opt_parse_utc,
     as_utc,
     minute_utc,
+    regular_session,
 )
 from lib.multistream.execution.contract_selector import (
     _assign_chain_otm_ranks,
@@ -289,18 +295,16 @@ def _fetch_alpaca_portfolio_history(credentials, paper=None, timeout=8.0):
         else "https://api.alpaca.markets"
     )
     url = f"{base_url}/v2/account/portfolio/history?period=all&timeframe=1D"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "APCA-API-KEY-ID": api_key,
-            "APCA-API-SECRET-KEY": api_secret,
-            "Accept": "application/json",
-            "User-Agent": "JBOA-RSI/1.0",
-        },
-        method="GET",
+    headers = {
+        "APCA-API-KEY-ID": api_key,
+        "APCA-API-SECRET-KEY": api_secret,
+        "Accept": "application/json",
+        "User-Agent": "JBOA-RSI/1.0",
+    }
+    _, raw_bytes, _ = http_request_bytes(
+        "GET", url, headers=headers, timeout=float(timeout)
     )
-    with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
-        raw_body = resp.read().decode("utf-8", errors="replace")
+    raw_body = raw_bytes.decode("utf-8", errors="replace")
     data = json.loads(raw_body)
     if not isinstance(data, dict):
         return None
@@ -649,6 +653,10 @@ class PositionMonitor:
             5, min(60, int(_cfg.OPTION_POSITION_POLL_SECONDS or 15))
         )
         self.account_snapshot = None
+        self._last_account_obj = None
+        self._last_account_fetched_mono = 0.0
+        self._metadata_refresh_requested = False
+        self._portfolio_history_inflight = False
         self._day_equity_baselines = {}
         self._portfolio_history_cache = None
         self._portfolio_history_fetched_mono = 0.0
@@ -656,6 +664,53 @@ class PositionMonitor:
         self._market_clock_fetched_mono = 0.0
         self._last_logged_minute = None
         self._last_logged_sig = None
+        self.on_positions_callback = None
+        self._wake_event = None
+        self._event_loop = None
+
+    def notify_trade_activity(self):
+        """Wake the monitor loop early after a buy/sell order is submitted."""
+        self._metadata_refresh_requested = True
+        evt = self._wake_event
+        if evt is None:
+            return
+        try:
+            running = asyncio.get_running_loop()
+            if running is self._event_loop:
+                evt.set()
+                return
+        except RuntimeError:
+            pass
+        if self._event_loop is not None and not self._event_loop.is_closed():
+            self._event_loop.call_soon_threadsafe(evt.set)
+
+    def _refresh_portfolio_history_bg(self):
+        """Refresh Alpaca portfolio/history asynchronously so its 8s timeout never stalls fast polls."""
+        if self._portfolio_history_inflight:
+            return
+        self._portfolio_history_inflight = True
+
+        def _worker():
+            try:
+                pf_hist = _fetch_alpaca_portfolio_history(
+                    self.credentials, paper=_cfg.ALPACA_PAPER
+                )
+                if isinstance(pf_hist, dict):
+                    self._portfolio_history_cache = pf_hist
+            except Exception as pf_exc:
+                self.logger.warning(
+                    "ALPACA_PORTFOLIO_HISTORY_WARN error_type=%s detail=%s",
+                    type(pf_exc).__name__,
+                    pf_exc,
+                )
+            finally:
+                self._portfolio_history_inflight = False
+
+        threading.Thread(
+            target=_worker,
+            name="alpaca-portfolio-history",
+            daemon=True,
+        ).start()
 
     @staticmethod
     def _num(obj, attr, default=0.0):
@@ -686,14 +741,10 @@ class PositionMonitor:
             if isinstance(position, dict)
             else getattr(position, "symbol", "")
         ) or ""
-        import re
-
-        return bool(re.match(r"^[A-Z]{1,6}\d{6}[CP]\d{8}$", str(sym).strip().upper()))
+        return bool(_OCC_SIMPLE_RE.match(str(sym).strip().upper()))
 
     def _format_option(self, position):
         """Format an Alpaca option position into key=value log fields."""
-        import re
-
         sym = str(
             (
                 position.get("symbol")
@@ -709,7 +760,7 @@ class PositionMonitor:
         )
         side = str(getattr(raw_side, "value", raw_side) or "unknown").lower()
 
-        occ = re.match(r"^([A-Z]{1,6})(\d{2})(\d{2})(\d{2})([CP])(\d{8})$", sym.upper())
+        occ = _OCC_DETAIL_RE.match(sym.upper())
         if occ:
             underlying, yy, mm, dd, cp, strike_raw = occ.groups()
             contract_meta = (
@@ -731,49 +782,79 @@ class PositionMonitor:
         )
 
     def poll(self):
-        """Fetch account + positions and log the snapshot (blocking)."""
+        """Fetch positions + account and log the snapshot (blocking).
+
+        Positions are fetched FIRST so the shared coordinator cache and the
+        OptionSeller fast P/L exit callback receive fresh quotes immediately
+        without waiting for get_account(), portfolio history, or disk snapshots.
+        """
         self.last_status = "polling"
         t0 = time.monotonic()
-        account = self.client.get_account()
         positions = list(self.client.get_all_positions() or [])
+        poll_now_dt = datetime.now(timezone.utc)
         options = [p for p in positions if self._is_option(p)]
         equities = [p for p in positions if not self._is_option(p)]
 
-        poll_now_dt = datetime.now(timezone.utc)
+        if self.coordinator is not None and hasattr(
+            self.coordinator, "update_shared_positions"
+        ):
+            self.coordinator.update_shared_positions(positions)
+
+        if (
+            callable(self.on_positions_callback)
+            and positions
+            and (options or not _cfg.OPTIONS_ONLY)
+        ):
+            try:
+                self.on_positions_callback(positions, poll_now_dt)
+            except Exception as cb_exc:
+                self.logger.warning(
+                    "POSITION_MONITOR_FAST_CALLBACK_WARN error_type=%s detail=%s",
+                    type(cb_exc).__name__,
+                    cb_exc,
+                )
+
+        now_mono = time.monotonic()
+        self.poll_interval_seconds = max(
+            5, min(60, int(_cfg.OPTION_POSITION_POLL_SECONDS or 15))
+        )
+        open_cadence = int(_cfg.OPTION_OPEN_POSITION_POLL_SECONDS or 0)
+        fast_open_tick = (
+            open_cadence > 0
+            and open_cadence < self.poll_interval_seconds
+            and (bool(options) if _cfg.OPTIONS_ONLY else bool(positions))
+            and self._last_account_obj is not None
+            and not self._metadata_refresh_requested
+            and (now_mono - self._last_account_fetched_mono) < float(self.poll_interval_seconds)
+        )
+        if fast_open_tick:
+            account = self._last_account_obj
+        else:
+            account = self.client.get_account()
+            self._last_account_obj = account
+            self._last_account_fetched_mono = now_mono
+            self._metadata_refresh_requested = False
+
         self.position_count = len(positions)
         self.equity_count = len(equities)
         self.option_count = len(options)
         self.last_poll_utc = poll_now_dt.isoformat()
         self.poll_count += 1
-        self.poll_interval_seconds = max(
-            5, min(60, int(_cfg.OPTION_POSITION_POLL_SECONDS or 15))
-        )
 
         if self.coordinator is not None and hasattr(self.coordinator, "option_history"):
             self.coordinator.option_history.record_positions_snapshot(
                 positions, timestamp=self.last_poll_utc
             )
 
-        # Refresh Alpaca portfolio history (5m cache) and broker market clock (60s cache)
-        now_mono = time.monotonic()
-        if self.transaction_provider == "alpaca":
+        # Refresh Alpaca portfolio history (5m cache, non-blocking background thread)
+        # and broker market clock (60s cache, skipped on fast open-position ticks)
+        if self.transaction_provider == "alpaca" and not fast_open_tick:
             if (
                 self._portfolio_history_cache is None
                 or (now_mono - self._portfolio_history_fetched_mono) >= 300.0
             ):
                 self._portfolio_history_fetched_mono = now_mono
-                try:
-                    pf_hist = _fetch_alpaca_portfolio_history(
-                        self.credentials, paper=_cfg.ALPACA_PAPER
-                    )
-                    if isinstance(pf_hist, dict):
-                        self._portfolio_history_cache = pf_hist
-                except Exception as pf_exc:
-                    self.logger.warning(
-                        "ALPACA_PORTFOLIO_HISTORY_WARN error_type=%s detail=%s",
-                        type(pf_exc).__name__,
-                        pf_exc,
-                    )
+                self._refresh_portfolio_history_bg()
             if (
                 self._market_clock_cache is None
                 or (now_mono - self._market_clock_fetched_mono) >= 60.0
@@ -902,14 +983,23 @@ class PositionMonitor:
                 self.last_error_detail,
             )
             return
+        self._event_loop = asyncio.get_running_loop()
+        self._wake_event = asyncio.Event()
         poll_sec = max(5, min(60, int(_cfg.OPTION_POSITION_POLL_SECONDS or 15)))
-        self.logger.info("POSITION_MONITOR_START cadence=%ds", poll_sec)
-        logging.info(
-            "POSITION_MONITOR_START provider=POSITIONS cadence=%ds log=%s",
+        open_poll_sec = int(_cfg.OPTION_OPEN_POSITION_POLL_SECONDS or 0)
+        self.logger.info(
+            "POSITION_MONITOR_START cadence=%ds open_position_cadence=%ds",
             poll_sec,
+            open_poll_sec,
+        )
+        logging.info(
+            "POSITION_MONITOR_START provider=POSITIONS cadence=%ds open_position_cadence=%ds log=%s",
+            poll_sec,
+            open_poll_sec,
             self.logger.handlers[0].baseFilename if self.logger.handlers else "n/a",
         )
         while True:
+            self._wake_event.clear()
             try:
                 await asyncio.to_thread(self.poll)
             except asyncio.CancelledError:
@@ -922,10 +1012,28 @@ class PositionMonitor:
                     type(exc).__name__,
                     exc,
                 )
-            # Sleep until next minute-aligned slot (:02, :17, :32, :47 for 15s cadence).
             now = datetime.now(UTC)
-            target = self._next_poll_target_utc(now, _cfg.OPTION_POSITION_POLL_SECONDS)
-            await asyncio.sleep(max(1.0, (target - now).total_seconds()))
+            open_cadence = int(_cfg.OPTION_OPEN_POSITION_POLL_SECONDS or 0)
+            has_monitored_pos = (
+                self.option_count > 0
+                if _cfg.OPTIONS_ONLY
+                else self.position_count > 0
+            )
+            if (
+                open_cadence > 0
+                and has_monitored_pos
+                and regular_session(minute_utc(now))
+            ):
+                wait_s = max(2.0, min(60.0, float(open_cadence)))
+            else:
+                target = self._next_poll_target_utc(
+                    now, _cfg.OPTION_POSITION_POLL_SECONDS
+                )
+                wait_s = max(1.0, (target - now).total_seconds())
+            try:
+                await asyncio.wait_for(self._wake_event.wait(), timeout=wait_s)
+            except asyncio.TimeoutError:
+                pass
 
 
 # Backwards-compatible alias for external scripts importing legacy class name

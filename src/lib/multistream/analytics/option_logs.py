@@ -473,10 +473,23 @@ def _load_cached_option_log_file(path, stream: str, per_file_cap: int):
 
         file_is_utc = utc_votes > 0 and utc_votes > disp_votes
         normalized = []
+        last_analysis_epoch_by_sym = {}
         for parsed, hint in file_records:
             if hint is None and file_is_utc:
                 _normalize_option_log_record_tz(parsed, force_utc_source=True)
-            parsed["_epoch"] = parsed["_sort_key"][0]
+            row_epoch = parsed["_sort_key"][0]
+            ev_name = str(parsed.get("event") or "").upper()
+            rec_sym = str(parsed.get("symbol") or "").strip().upper()
+            if ev_name in {"OPTION_BUY_ANALYSIS", "OPTION_SELL_ANALYSIS"}:
+                if rec_sym and rec_sym not in {"NONE", "N/A"}:
+                    last_analysis_epoch_by_sym[rec_sym] = row_epoch
+            elif ev_name in {"OPTION_BUY_SKIPPED", "OPTION_SELL_SKIPPED"}:
+                prev_ep = last_analysis_epoch_by_sym.get(rec_sym)
+                if prev_ep is not None and abs(row_epoch - prev_ep) <= 2.5:
+                    # Paired raw OPTION_*_SKIPPED line immediately duplicates the
+                    # structured OPTION_*_ANALYSIS REJECTED row (which already has RSI/30D/v/a).
+                    continue
+            parsed["_epoch"] = row_epoch
             parsed["_line_seq"] = parsed["_seq"]
             parsed["_is_qualified"] = _option_log_is_qualified(parsed)
             parsed["_is_rejected"] = _option_log_is_rejected(parsed)
@@ -518,6 +531,7 @@ def read_option_analysis_logs(
     start_epoch: float = None,
     stop_epoch: float = None,
     offset: int = 0,
+    exact_symbol: str = "",
 ):
     """Read, filter, merge, and paginate Option Buyer & Option Seller log files (newest first)."""
     tx_tag = str(_cfg.OPTION_TRANSACTION_PROVIDER or "alpaca").strip().upper() or "ALPACA"
@@ -534,7 +548,7 @@ def read_option_analysis_logs(
         requested_limit = 500
     per_file_cap = max(1000, min(200000, int(limit_per_file or 50000)))
     # Keep single HTTP response bounded so browser rendering never freezes
-    page_limit = 500 if requested_limit <= 0 else max(20, min(5000, requested_limit))
+    page_limit = 500 if requested_limit <= 0 else max(1, min(5000, requested_limit))
     try:
         safe_offset = max(0, int(offset or 0))
     except (TypeError, ValueError):
@@ -549,6 +563,29 @@ def read_option_analysis_logs(
         norm_decision = "ALL"
 
     q_upper = str(search_query or "").strip().upper()
+    exact_sym_upper = str(exact_symbol or "").strip().upper()
+
+    def _matches_exact_symbol(rec_dict: dict, target_sym: str) -> bool:
+        rec_sym = str(rec_dict.get("symbol") or "").strip().upper()
+        if rec_sym == target_sym:
+            return True
+        # Handle OCC contract strings stored in symbol or contract (e.g., V261218C00300000 -> V)
+        tlen = len(target_sym)
+        if (
+            rec_sym.startswith(target_sym)
+            and len(rec_sym) > tlen
+            and rec_sym[tlen].isdigit()
+        ):
+            return True
+        if rec_sym in {"", "NONE", "N/A"}:
+            rec_ct = str(rec_dict.get("contract") or "").strip().upper()
+            if rec_ct == target_sym or (
+                rec_ct.startswith(target_sym)
+                and len(rec_ct) > tlen
+                and rec_ct[tlen].isdigit()
+            ):
+                return True
+        return False
 
     by_stream = {"BUY": [], "SELL": []}
     active_files = {"BUY": [], "SELL": []}
@@ -568,6 +605,8 @@ def read_option_analysis_logs(
                 if start_epoch is not None and (row_epoch <= 0.0 or row_epoch < start_epoch):
                     continue
                 if stop_epoch is not None and (row_epoch <= 0.0 or row_epoch > stop_epoch):
+                    continue
+                if exact_sym_upper and not _matches_exact_symbol(rec, exact_sym_upper):
                     continue
                 if q_upper and q_upper not in rec["_search_blob"]:
                     continue

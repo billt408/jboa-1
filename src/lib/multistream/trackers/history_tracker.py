@@ -71,6 +71,8 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
         self.closed_contracts = []
         self._closed_ids = set()
         self.filled_orders_history = []
+        self.canceled_orders_history = []
+        self._canceled_order_ids = set()
         self.backfill_status = "idle"
         self.backfill_last_utc = None
         self.backfill_error = None
@@ -1546,6 +1548,13 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
             return
 
         sell_order = None
+        canceled_buy_order = None
+        tracked_oid = None
+        with self._lock:
+            existing_open = self.open_contracts.get(sym)
+            if isinstance(existing_open, dict) and existing_open.get("order_id"):
+                tracked_oid = str(existing_open.get("order_id")).strip()
+
         for ord_obj in orders:
             side_val = str(
                 getattr(
@@ -1570,8 +1579,57 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
             if side_val == "sell" and ("fill" in st_val or f_qty > 0) and f_price > 0:
                 sell_order = ord_obj
                 break
+            if (
+                canceled_buy_order is None
+                and side_val == "buy"
+                and st_val in {"canceled", "cancelled", "expired", "rejected"}
+                and f_qty <= 1e-9
+            ):
+                ord_id_s = str(getattr(ord_obj, "id", "") or "").strip()
+                if not tracked_oid or not ord_id_s or ord_id_s == tracked_oid:
+                    canceled_buy_order = ord_obj
 
         if sell_order is None:
+            if canceled_buy_order is not None:
+                c_oid = getattr(canceled_buy_order, "id", None)
+                c_st = str(
+                    getattr(
+                        getattr(canceled_buy_order, "status", None),
+                        "value",
+                        getattr(canceled_buy_order, "status", "canceled"),
+                    )
+                    or "canceled"
+                ).lower()
+                c_qty = _opt_safe_float(getattr(canceled_buy_order, "qty", None), None)
+                c_at = _opt_parse_utc(
+                    getattr(canceled_buy_order, "canceled_at", None)
+                    or getattr(canceled_buy_order, "expired_at", None)
+                    or getattr(canceled_buy_order, "failed_at", None)
+                    or getattr(canceled_buy_order, "updated_at", None)
+                    or getattr(canceled_buy_order, "submitted_at", None)
+                ) or datetime.now(UTC)
+                self.record_order_canceled(
+                    contract=sym,
+                    side="buy",
+                    order_id=c_oid,
+                    canceled_at=c_at,
+                    order_qty=c_qty,
+                    filled_qty=0.0,
+                    reason=f"reconciled_{c_st}",
+                    status=c_st,
+                    notify_coordinator=True,
+                )
+            elif tracked_oid and tracked_oid in self._canceled_order_ids:
+                self.record_order_canceled(
+                    contract=sym,
+                    side="buy",
+                    order_id=tracked_oid,
+                    canceled_at=datetime.now(UTC),
+                    filled_qty=0.0,
+                    reason="reconciled_canceled",
+                    status="canceled",
+                    notify_coordinator=True,
+                )
             return
 
         f_qty = _opt_safe_float(getattr(sell_order, "filled_qty", None), None)
@@ -1849,6 +1907,232 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     return True
         return False
 
+    def record_order_canceled(
+        self,
+        contract,
+        underlying=None,
+        side="buy",
+        order_id=None,
+        canceled_at=None,
+        order_qty=None,
+        filled_qty=0.0,
+        reason=None,
+        status="canceled",
+        dry_run=False,
+        notify_coordinator=False,
+    ):
+        """Record a canceled/expired/rejected option order and ensure it is never treated as an open position."""
+        if dry_run:
+            return None
+        sym = str(contract or "").strip().upper()
+        if not sym:
+            return None
+        parsed_opt, parsed_und, right, strike, expiry = _parse_occ_contract(sym)
+        eff_und = str(underlying or parsed_und or sym).strip().upper()
+        side_l = str(side or "buy").strip().lower()
+        if side_l not in {"buy", "sell"}:
+            side_l = "buy"
+        oid_str = str(order_id).strip() if order_id is not None and str(order_id).strip() else None
+        cancel_dt = _opt_parse_utc(canceled_at) or datetime.now(UTC)
+        f_qty = _opt_safe_float(filled_qty, 0.0) or 0.0
+        o_qty = _opt_safe_float(order_qty, None)
+        rem_qty = (
+            max(1.0, o_qty - f_qty)
+            if (o_qty is not None and o_qty > f_qty)
+            else (o_qty if (o_qty is not None and o_qty > 0) else 1.0)
+        )
+        clean_rem = (
+            int(round(rem_qty))
+            if abs(rem_qty - round(rem_qty)) < 1e-6
+            else round(rem_qty, 4)
+        )
+        clean_fq = (
+            int(round(f_qty))
+            if abs(f_qty - round(f_qty)) < 1e-6
+            else round(f_qty, 4)
+        )
+        is_partial = f_qty > 1e-9
+        st_clean = str(status or "canceled").strip().lower()
+        rec = {
+            "order_id": oid_str,
+            "symbol": eff_und,
+            "contract": sym,
+            "side": side_l,
+            "qty": clean_rem,
+            "filled_qty": clean_fq,
+            "partial_fill": bool(is_partial),
+            "executed_at_utc": cancel_dt.isoformat(),
+            "canceled_at_utc": cancel_dt.isoformat(),
+            "minute_utc": minute_utc(cancel_dt).isoformat(),
+            "reason": reason or f"limit_{st_clean}",
+            "status": st_clean,
+            "dry_run": False,
+        }
+
+        state_changed = False
+        with self._lock:
+            replaced = False
+            for idx, existing in enumerate(self.canceled_orders_history):
+                if oid_str and existing.get("order_id") == oid_str:
+                    self.canceled_orders_history[idx] = rec
+                    replaced = True
+                    break
+                if (
+                    not oid_str
+                    and not existing.get("order_id")
+                    and existing.get("contract") == sym
+                    and existing.get("side") == side_l
+                    and existing.get("minute_utc") == rec["minute_utc"]
+                ):
+                    self.canceled_orders_history[idx] = rec
+                    replaced = True
+                    break
+            if not replaced:
+                self.canceled_orders_history.append(rec)
+                self.canceled_orders_history.sort(
+                    key=lambda item: str(item.get("canceled_at_utc") or item.get("executed_at_utc") or "")
+                )
+                if len(self.canceled_orders_history) > 500:
+                    del self.canceled_orders_history[:-500]
+
+            if not is_partial and oid_str:
+                self._canceled_order_ids.add(oid_str)
+
+            if side_l == "buy":
+                existing_open = self.open_contracts.get(sym)
+                if isinstance(existing_open, dict):
+                    ex_oid = str(existing_open.get("order_id") or "").strip() or None
+                    oid_matches = (not oid_str) or (not ex_oid) or (ex_oid == oid_str)
+                    if oid_matches:
+                        mult = float(existing_open.get("multiplier") or 100.0)
+                        ex_qty = _opt_safe_float(existing_open.get("qty"), 0.0) or 0.0
+                        if not is_partial:
+                            if o_qty is not None and ex_qty > o_qty + 1e-6:
+                                new_qty = ex_qty - o_qty
+                                ep = _opt_safe_float(existing_open.get("entry_price"), 0.0) or 0.0
+                                cp = _opt_safe_float(existing_open.get("current_price"), ep) or ep
+                                existing_open["qty"] = (
+                                    int(round(new_qty))
+                                    if abs(new_qty - round(new_qty)) < 1e-6
+                                    else round(new_qty, 4)
+                                )
+                                existing_open["cost_basis"] = round(ep * new_qty * mult, 2)
+                                existing_open["market_value"] = round(cp * new_qty * mult, 2)
+                                existing_open["pnl_dollars"] = round(
+                                    existing_open["market_value"] - existing_open["cost_basis"], 2
+                                )
+                                existing_open["pnl_pct"] = round(
+                                    (existing_open["pnl_dollars"] / existing_open["cost_basis"]) * 100.0
+                                    if existing_open["cost_basis"] > 0
+                                    else 0.0,
+                                    2,
+                                )
+                                existing_open["last_updated_utc"] = cancel_dt.isoformat()
+                                state_changed = True
+                            else:
+                                self.open_contracts.pop(sym, None)
+                                state_changed = True
+                        else:
+                            # Partial fill before cancel: trim open position qty to filled portion
+                            if o_qty is not None and ex_qty >= o_qty - 1e-6:
+                                new_qty = max(f_qty, ex_qty - (o_qty - f_qty))
+                            else:
+                                new_qty = f_qty
+                            ep = _opt_safe_float(existing_open.get("entry_price"), 0.0) or 0.0
+                            cp = _opt_safe_float(existing_open.get("current_price"), ep) or ep
+                            existing_open["qty"] = (
+                                int(round(new_qty))
+                                if abs(new_qty - round(new_qty)) < 1e-6
+                                else round(new_qty, 4)
+                            )
+                            existing_open["cost_basis"] = round(ep * new_qty * mult, 2)
+                            existing_open["market_value"] = round(cp * new_qty * mult, 2)
+                            existing_open["pnl_dollars"] = round(
+                                existing_open["market_value"] - existing_open["cost_basis"], 2
+                            )
+                            existing_open["pnl_pct"] = round(
+                                (existing_open["pnl_dollars"] / existing_open["cost_basis"]) * 100.0
+                                if existing_open["cost_basis"] > 0
+                                else 0.0,
+                                2,
+                            )
+                            existing_open["last_updated_utc"] = cancel_dt.isoformat()
+                            state_changed = True
+            elif side_l == "sell" and not is_partial:
+                # If a LIMIT sell canceled unfilled after record_sell() prematurely closed it,
+                # remove the bogus closed trade and restore the still-held open contract.
+                removed_closed = None
+                if oid_str:
+                    for idx, item in enumerate(self.closed_contracts):
+                        if (
+                            item.get("sell_order_id") == oid_str
+                            or item.get("trade_id") == oid_str
+                        ):
+                            removed_closed = self.closed_contracts.pop(idx)
+                            self._closed_ids.discard(removed_closed.get("trade_id"))
+                            state_changed = True
+                            break
+                if removed_closed is not None and sym not in self.open_contracts:
+                    ep = _opt_safe_float(removed_closed.get("entry_price"), 0.0) or 0.0
+                    cp = _opt_safe_float(removed_closed.get("exit_price"), ep) or ep
+                    q_rest = _opt_safe_float(removed_closed.get("qty"), 1.0) or 1.0
+                    mult = float(removed_closed.get("multiplier") or 100.0)
+                    cb = round(ep * q_rest * mult, 2)
+                    mv = round(cp * q_rest * mult, 2)
+                    pnl_d = round(mv - cb, 2)
+                    pnl_p = round((pnl_d / cb) * 100.0, 2) if cb > 0 else 0.0
+                    p_dt = _opt_parse_utc(removed_closed.get("purchased_at_utc")) or cancel_dt
+                    self.open_contracts[sym] = {
+                        "contract": sym,
+                        "underlying": removed_closed.get("underlying") or eff_und,
+                        "is_option": bool(removed_closed.get("is_option", parsed_opt)),
+                        "right": removed_closed.get("right") or right,
+                        "strike": removed_closed.get("strike") if removed_closed.get("strike") is not None else strike,
+                        "expiry": removed_closed.get("expiry") or expiry,
+                        "qty": removed_closed.get("qty") or clean_rem,
+                        "multiplier": mult,
+                        "entry_price": round(ep, 4),
+                        "cost_basis": cb,
+                        "purchased_at_utc": p_dt.isoformat(),
+                        "purchased_minute_utc": minute_utc(p_dt).isoformat(),
+                        "order_id": removed_closed.get("buy_order_id"),
+                        "buy_reason": "restored_after_sell_cancel",
+                        "dry_run": False,
+                        "current_price": round(cp, 4),
+                        "market_value": mv,
+                        "pnl_dollars": pnl_d,
+                        "pnl_pct": pnl_p,
+                        "last_updated_utc": cancel_dt.isoformat(),
+                        "history_source": "live",
+                        "parms_snapshot_id": removed_closed.get("parms_snapshot_buy_id"),
+                        "parms_snapshot": removed_closed.get("parms_snapshot_buy"),
+                        "pre_entry_history": list(removed_closed.get("pre_entry_history") or []),
+                        "history": list(removed_closed.get("history") or []),
+                    }
+
+        if state_changed:
+            self._persist_option_prices_cache(force=True)
+
+        if notify_coordinator:
+            coord = getattr(self, "_coordinator", None)
+            if coord is not None and hasattr(coord, "record_option_cancel_event"):
+                try:
+                    coord.record_option_cancel_event(
+                        symbol=eff_und,
+                        canceled_at=cancel_dt,
+                        contract=sym,
+                        side=side_l,
+                        qty=clean_rem,
+                        filled_qty=clean_fq,
+                        order_id=oid_str,
+                        reason=rec["reason"],
+                        status=st_clean,
+                        dry_run=False,
+                    )
+                except Exception:
+                    pass
+        return rec
+
     def schedule_order_fill_refresh(
         self, trading_client, order_id, contract, side="buy"
     ):
@@ -1868,8 +2152,15 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     return
                 fp = _opt_safe_float(getattr(ord_obj, "filled_avg_price", None), None)
                 fq = _opt_safe_float(getattr(ord_obj, "filled_qty", None), None)
+                oq = _opt_safe_float(getattr(ord_obj, "qty", None), None)
                 fat = getattr(ord_obj, "filled_at", None) or getattr(
                     ord_obj, "updated_at", None
+                )
+                cat = (
+                    getattr(ord_obj, "canceled_at", None)
+                    or getattr(ord_obj, "expired_at", None)
+                    or getattr(ord_obj, "failed_at", None)
+                    or getattr(ord_obj, "updated_at", None)
                 )
                 st = str(
                     getattr(
@@ -1889,6 +2180,17 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     if "fill" in st and "partially" not in st:
                         return
                 if st in {"canceled", "cancelled", "expired", "rejected"}:
+                    self.record_order_canceled(
+                        contract=sym,
+                        side=side,
+                        order_id=oid_str,
+                        canceled_at=cat,
+                        order_qty=oq,
+                        filled_qty=fq or 0.0,
+                        reason=f"order_{st}",
+                        status=st,
+                        notify_coordinator=True,
+                    )
                     return
 
         threading.Thread(
@@ -1910,6 +2212,8 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
 
         def _add(keys, cm_set, oid, contract, ts_raw):
             oid_s = str(oid).strip() if oid else ""
+            if oid_s and oid_s in self._canceled_order_ids:
+                return
             con_s = str(contract or "").strip().upper()
             ts_dt = _opt_parse_utc(ts_raw)
             min_s = (

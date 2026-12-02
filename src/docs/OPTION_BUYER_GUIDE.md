@@ -319,7 +319,7 @@ If `contract_budget_stepdown = true` and a capital ceiling is active (`max_singl
    * If `spread_pct > max_spread_pct` $\rightarrow$ `REJECTED: spread_too_wide(X.XX%>Y.YY%)`.
    * If `max_spread_pct > 0` and either `bid` or `ask` is still unavailable $\rightarrow$ `REJECTED: missing_quote_for_spread_check`.
 3. **Order Type & Limit Pricing (`order_type`, `limit_aggression`):**
-   * **`order_type = limit`** *(default)*: Computes a bounded limit price between `bid` (`0.0`) and `ask` (`1.0`) controlled by **`limit_aggression`** (default `0.25`):
+   * **`order_type = limit`** *(default)*: Always refreshes a fresh live two-sided `(bid, ask)` quote directly from the execution broker (`transactionprovider`, e.g., Alpaca) right before spread validation and limit pricing (falling back to the chain snapshot only if the live broker quote is unavailable), then computes a bounded limit price between `bid` (`0.0`) and `ask` (`1.0`) controlled by **`limit_aggression`** (default `0.25`):
      $$\text{limit\_price} = \text{round}\!\Big(\max\!\big(0.01,\ \min(\text{ask},\ \max(\text{bid},\ \text{bid} + (\text{ask} - \text{bid}) \times \texttt{limit\_aggression}))\big),\ 2\Big)$$
      *Example:* `bid = $2.00`, `ask = $2.08`, `limit_aggression = 0.25` $\rightarrow$ `$2.00 + $0.08 × 0.25 = $2.02`.
    * **`order_type = market`**: Submits a DAY Market order; uses `ask` (falling back to `bid`) as `est_unit_price` for capital checks.
@@ -406,7 +406,7 @@ Upon broker acceptance of a live/paper/sandbox order:
 | 31 | `contract_min_open_interest` | `int >= 0` (`0`) | Stage 8 | Minimum open interest required for a candidate strike in ex-ante selection (`0 = disabled`). |
 | 32 | `contract_min_volume` | `int >= 0` (`0`) | Stage 8 | Minimum daily contract volume required for a candidate strike in ex-ante selection (`0 = disabled`). |
 | 33 | `contract_budget_stepdown` | `bool` (`true`) | Stage 8 | When `true`, automatically steps down to a cheaper eligible strike if the primary pick exceeds `max_single_trade_dollars` or the cash-reserve budget. |
-| 34 | `limit_order_cancel_seconds` | `int >= 0` (`0`) | Post-Submit & Cycle Start | Auto-cancels unfilled `LIMIT` buy orders after $N$ seconds (`0` = disabled; pure cancel with no repricing or market fallback). Also clears orphaned stale open buy limit orders older than $N$ seconds before each minute's buy evaluation, and clears per-symbol buy cooldown when canceled completely unfilled. |
+| 34 | `limit_order_cancel_seconds` | `int >= 0` (`0`) | Post-Submit & Cycle Start | Auto-cancels unfilled `LIMIT` buy orders after $N$ seconds (`0` = disabled; pure cancel with no repricing or market fallback). Also clears orphaned stale open buy limit orders older than $N$ seconds, clears per-symbol buy cooldown, and invalidates the symbol's cached option-chain snapshot when canceled completely unfilled so retries always fetch fresh quotes. |
 
 ### 5.2 Cross-Section Parameters That Directly Gate `OptionBuyer`
 

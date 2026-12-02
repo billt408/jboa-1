@@ -166,6 +166,8 @@ let _lastRenderedOptionLogRows = [];
 let _lastRenderedOptionLogMeta = null;
 let _exportOptionLogsResetTimer = null;
 let activeOptionHistoryPoints = [];
+let _optLedgerLogsAbortCtrl = null;
+let _optLedgerLogsReqSeq = 0;
 
 
 function fmtSignedDollars(v) {
@@ -302,6 +304,10 @@ async function openOptionDrilldown(mode = 'buyer', focusContract = null) {
 function closeOptionDrilldown() {
     window._optPanState.dragState.active = false;
     window._optPanState.rangeDragging = false;
+    if (_optLedgerLogsAbortCtrl) {
+        try { _optLedgerLogsAbortCtrl.abort(); } catch (_) {}
+        _optLedgerLogsAbortCtrl = null;
+    }
     const modal = document.getElementById('optionDrilldownModal');
     if (modal) modal.classList.add('hidden');
 }
@@ -1505,6 +1511,7 @@ async function refreshOptionHistoryFromAlpaca() {
         const data = await res.json();
         if (res.ok && data && data.status === 'ok') {
             latestOptionHistory = data;
+            window._optLedgerLogsCache = {};
             syncedProv = data.provider || syncedProv;
             renderOptionDrilldown();
             const brokerName = syncedProv ? (syncedProv.charAt(0).toUpperCase() + syncedProv.slice(1)) : 'broker';
@@ -1768,31 +1775,14 @@ function renderOptionDrilldown() {
         ? (selectedItem.purchased_at_utc ? Math.max(0, (Date.now() - Date.parse(selectedItem.purchased_at_utc)) / 60000) : pts.length)
         : (safeNum(selectedItem.hold_minutes) ?? pts.length);
 
-    const ledgerRows = [...allChartPts].reverse().map(pt => {
-        const stkP = safeNum(pt.stock_price);
-        const optP = safeNum(pt.price);
-        const isPre = !!pt.pre_entry;
-        const dPnl = isPre ? null : safeNum(pt.pnl_dollars);
-        const pPnl = isPre ? null : safeNum(pt.pnl_pct);
-        const pDiff = isPre ? null : safeNum(pt.price_change_dollars);
-        const pCls = (dPnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400';
-        const rowBg = isPre ? 'bg-slate-900/35 hover:bg-slate-900/60' : 'hover:bg-slate-900/60';
-        return `
-            <tr class="${rowBg}">
-                <td class="px-3 py-1.5 text-slate-300 whitespace-nowrap">
-                    ${escSvg(fmtShortLocalTs(pt.timestamp || pt.minute_utc))}
-                    ${isPre ? `<span class="ml-1 px-1 py-0.2 rounded bg-emerald-950/70 text-emerald-300 border border-emerald-700/50 text-[9px] font-bold">PRE</span>` : ''}
-                </td>
-                <td class="px-3 py-1.5 text-right text-cyan-300 font-semibold">${optP !== null ? `$${optP.toFixed(2)}` : '--'}</td>
-                <td class="px-3 py-1.5 text-right text-purple-300 font-semibold">${stkP !== null ? `$${stkP.toFixed(2)}` : '--'}</td>
-                <td class="px-3 py-1.5 text-right ${pDiff === null ? 'text-slate-500' : (pDiff >= 0 ? 'text-emerald-300' : 'text-rose-300')}">${pDiff === null ? '--' : `${pDiff >= 0 ? '+' : '-'}$${Math.abs(pDiff).toFixed(2)}`}</td>
-                <td class="px-3 py-1.5 text-right text-slate-200">${(!isPre && pt.market_value != null) ? `$${Number(pt.market_value).toFixed(2)}` : '--'}</td>
-                <td class="px-3 py-1.5 text-right font-bold ${dPnl === null ? 'text-slate-500' : pCls}">${dPnl === null ? '--' : fmtSignedDollars(dPnl)}</td>
-                <td class="px-3 py-1.5 text-right font-bold ${pPnl === null ? 'text-slate-500' : pCls}">${pPnl === null ? '--' : `${pPnl >= 0 ? '+' : ''}${pPnl.toFixed(2)}%`}</td>
-                <td class="px-3 py-1.5 text-center text-slate-500">${escSvg(pt.source || '')}</td>
-            </tr>
-        `;
-    }).join('');
+    const ledgerRenderKey = `${scopedKey}|${allChartPts.length}|${allChartPts.length ? (allChartPts[0].minute_utc || allChartPts[0].timestamp || '') : ''}|${allChartPts.length ? (allChartPts[allChartPts.length - 1].minute_utc || allChartPts[allChartPts.length - 1].timestamp || '') : ''}`;
+    window._optLedgerActiveRenderKey = ledgerRenderKey;
+    const cachedLedgerLogs = _getCachedOptionLedgerLogs(ledgerRenderKey, isBuyer);
+    const ledgerInitialEntries = cachedLedgerLogs ? cachedLedgerLogs.entries : null;
+    const ledgerRows = _buildOptionLedgerRowsHtml(allChartPts, selectedItem, ledgerInitialEntries, !cachedLedgerLogs);
+    const ledgerLogStatusText = cachedLedgerLogs
+        ? _fmtLedgerLogStatusLabel(cachedLedgerLogs.entries, allChartPts, selectedItem)
+        : 'Loading buy/sell logs...';
 
     const detailHeaderMeta = selectedItem.strike
         ? `${selectedItem.underlying} $${Number(selectedItem.strike).toFixed(selectedItem.strike % 1 === 0 ? 0 : 2)} ${selectedItem.right} · Exp ${selectedItem.expiry || '--'} · Qty ${selectedItem.qty}`
@@ -1966,28 +1956,32 @@ function renderOptionDrilldown() {
             </div>
         </div>
 
-        <!-- Minute-by-Minute History Table -->
+        <!-- Minute-by-Minute History + Merged Buy/Sell Log Table -->
         <div class="rounded-xl border border-slate-800/80 bg-slate-950/50 overflow-hidden">
-            <div class="px-3.5 py-2 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            <div class="px-3.5 py-2 bg-slate-950/80 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 <span>Minute-by-Minute History (${allChartPts.length} bars · ${pts.length}m hold${prePts.length ? ` · ${prePts.length}m pre-entry` : ''})</span>
-                <span class="font-normal text-slate-500">Newest First</span>
+                <span id="optLedgerLogStatus" class="font-normal text-slate-400 normal-case mono text-[10px]">${escSvg(ledgerLogStatusText)}</span>
             </div>
-            <div id="optLedgerScrollContainer" class="max-h-52 overflow-auto">
-                <table class="w-full text-left text-[11px] mono">
-                    <thead class="sticky top-0 bg-slate-950 text-slate-400 border-b border-slate-800">
+            <div id="optLedgerScrollContainer" class="max-h-72 overflow-auto">
+                <table class="w-full text-left text-[10.5px] mono border-collapse">
+                    <thead class="sticky top-0 z-10 bg-slate-950 text-slate-400 border-b border-slate-800 text-[9.5px] uppercase">
                         <tr>
-                            <th class="px-3 py-1.5">Minute</th>
-                            <th class="px-3 py-1.5 text-right">Option</th>
-                            <th class="px-3 py-1.5 text-right text-purple-300">Stock</th>
-                            <th class="px-3 py-1.5 text-right">Opt &Delta;</th>
-                            <th class="px-3 py-1.5 text-right">Total Value</th>
-                            <th class="px-3 py-1.5 text-right">P/L ($)</th>
-                            <th class="px-3 py-1.5 text-right">P/L (%)</th>
-                            <th class="px-3 py-1.5 text-center">Source</th>
+                            <th class="px-1.5 py-1.5 whitespace-nowrap">Min (${escSvg(displayTzAbbr || 'TZ')})</th>
+                            <th class="px-1.5 py-1.5 text-right whitespace-nowrap">Opt</th>
+                            <th class="px-1.5 py-1.5 text-right text-purple-300 whitespace-nowrap">Stk</th>
+                            <th class="px-1.5 py-1.5 text-right whitespace-nowrap">Opt &Delta;</th>
+                            <th class="px-1.5 py-1.5 text-right whitespace-nowrap">Val</th>
+                            <th class="px-1.5 py-1.5 text-right whitespace-nowrap">P/L $</th>
+                            <th class="px-1.5 py-1.5 text-right whitespace-nowrap">P/L %</th>
+                            <th class="px-1.5 py-1.5 text-center whitespace-nowrap">Src</th>
+                            <th class="px-1.5 py-1.5 whitespace-nowrap border-l border-slate-800/90 text-emerald-300/90">Side</th>
+                            <th class="px-1.5 py-1.5 whitespace-nowrap text-indigo-300/90">Provider</th>
+                            <th class="px-1.5 py-1.5 whitespace-nowrap">Decision</th>
+                            <th class="px-2 py-1.5 whitespace-nowrap">Reason / Details</th>
                         </tr>
                     </thead>
-                    <tbody class="divide-y divide-slate-800/50">
-                        ${ledgerRows || `<tr><td colspan="8" class="px-3 py-4 text-center text-slate-500">No minute bars yet.</td></tr>`}
+                    <tbody id="optLedgerTbody" class="divide-y divide-slate-800/50">
+                        ${ledgerRows || `<tr><td colspan="12" class="px-3 py-4 text-center text-slate-500">No minute bars yet.</td></tr>`}
                     </tbody>
                 </table>
             </div>
@@ -2006,6 +2000,11 @@ function renderOptionDrilldown() {
         }
     }
 
+    // Fetch & merge per-minute Buy/Sell log rows asynchronously if not freshly cached
+    if (!cachedLedgerLogs) {
+        fetchOptionLedgerLogsForItem(selectedItem, allChartPts, ledgerRenderKey, isBuyer);
+    }
+
     // Sync pan bar state & mount interactive hover/drag/wheel overlay
     (() => {
         const tot = allChartPts.length;
@@ -2020,4 +2019,404 @@ function renderOptionDrilldown() {
         mountOptionChartInteractions();
     })();
 }
+
+// =========================================================================================
+// MERGED BUY/SELL LOGS FOR MINUTE-BY-MINUTE OPTION CONTRACT LEDGER
+// =========================================================================================
+
+function _getCachedOptionLedgerLogs(renderKey, isOpenContract) {
+    const cache = window._optLedgerLogsCache || {};
+    const hit = cache[renderKey];
+    if (!hit) return null;
+    const ttlMs = isOpenContract ? 8000 : 60000;
+    if ((Date.now() - hit.fetchedAt) > ttlMs) return null;
+    return hit;
+}
+
+function _abbreviateLedgerSource(src) {
+    const s = String(src || '').trim().toLowerCase();
+    if (!s) return '--';
+    if (s === 'live_poll') return 'live';
+    if (s === 'order_fill') return 'fill';
+    if (s === 'pre_entry_bar') return 'pre';
+    if (s === 'carry_forward') return 'carry';
+    if (s === 'position_log') return 'pos';
+    if (s.includes('chain')) return 'chain';
+    if (s.includes('bar')) return 'bar';
+    return s.length > 7 ? s.slice(0, 7) : s;
+}
+
+function _fmtCompactLedgerMinute(iso, showDate) {
+    if (!iso) return '--';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    const opts = showDate
+        ? { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }
+        : { hour: '2-digit', minute: '2-digit', hour12: false };
+    try {
+        if (displayTzIana) {
+            return new Intl.DateTimeFormat('en-US', { ...opts, timeZone: displayTzIana }).format(d).replace(',', '');
+        }
+    } catch (_) {}
+    return d.toLocaleString('en-US', opts).replace(',', '');
+}
+
+function _fmtCompactLedgerClockSec(epochMs) {
+    if (!Number.isFinite(epochMs) || epochMs <= 0) return '';
+    const d = new Date(epochMs);
+    if (Number.isNaN(d.getTime())) return '';
+    const opts = { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false };
+    try {
+        if (displayTzIana) {
+            return new Intl.DateTimeFormat('en-US', { ...opts, timeZone: displayTzIana }).format(d);
+        }
+    } catch (_) {}
+    return d.toLocaleTimeString('en-US', opts);
+}
+
+function _isActionableLedgerBuy(entry, targetCon) {
+    if (!entry) return false;
+    const eCon = String(entry.contract || '').trim().toUpperCase();
+    if (targetCon && eCon && eCon === targetCon) return true;
+    const dec = String(entry.decision || '').toUpperCase();
+    const ev = String(entry.event || '').toUpperCase();
+    const blob = `${dec} ${ev}`;
+    return (
+        blob.includes('QUALIFIED') ||
+        blob.includes('SUBMITTED') ||
+        blob.includes('DRY_RUN') ||
+        blob.includes('CANCEL') ||
+        blob.includes('FAILED') ||
+        blob.includes('FILLED')
+    );
+}
+
+function _groupLedgerLogsByMinute(entries, selectedItem, allChartPts) {
+    const byBarMin = new Map();
+    if (!Array.isArray(entries) || !entries.length || !selectedItem) return byBarMin;
+
+    const targetSym = String(selectedItem.underlying || '').trim().toUpperCase();
+    const targetCon = String(selectedItem.contract || '').trim().toUpperCase();
+    const buyMs = selectedItem.purchased_at_utc ? Date.parse(selectedItem.purchased_at_utc) : NaN;
+    const buyMinKey = Number.isFinite(buyMs) ? Math.floor(buyMs / 60000) : null;
+
+    const sellMap = new Map();
+    const buyMap = new Map();
+
+    for (const e of entries) {
+        if (!e || typeof e !== 'object') continue;
+        let epMs = typeof e.timestamp_epoch_ms === 'number' && Number.isFinite(e.timestamp_epoch_ms) && e.timestamp_epoch_ms > 0
+            ? e.timestamp_epoch_ms
+            : Date.parse(e.minute || e.timestamp || '');
+        if (!Number.isFinite(epMs) || epMs <= 0) continue;
+        const minKey = Math.floor(epMs / 60000);
+
+        const stream = String(e.stream || '').trim().toUpperCase();
+        const eSym = String(e.symbol || '').trim().toUpperCase();
+        const eCon = String(e.contract || '').trim().toUpperCase();
+        const hasRealCon = Boolean(eCon && eCon !== 'N/A' && eCon !== 'NONE');
+
+        if (stream === 'SELL') {
+            if (hasRealCon && targetCon && eCon !== targetCon) continue;
+            if (!hasRealCon && targetSym && eSym !== targetSym) continue;
+            if (!sellMap.has(minKey)) sellMap.set(minKey, []);
+            sellMap.get(minKey).push(e);
+        } else if (stream === 'BUY') {
+            const symMatch = Boolean(targetSym && eSym === targetSym);
+            const conMatch = Boolean(targetCon && hasRealCon && eCon === targetCon);
+            if (!symMatch && !conMatch) continue;
+            if (!buyMap.has(minKey)) buyMap.set(minKey, []);
+            buyMap.get(minKey).push(e);
+        }
+    }
+
+    const dedupe = (list) => {
+        const seen = new Set();
+        const out = [];
+        for (const item of list) {
+            const k = `${item.stream || ''}|${item.decision || item.event || ''}|${item.reason || item.raw_message || ''}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            out.push(item);
+        }
+        return out;
+    };
+
+    const barMinKeys = [];
+    for (const pt of (allChartPts || [])) {
+        const barMs = Date.parse(pt.minute_utc || pt.timestamp || '');
+        if (!Number.isFinite(barMs)) continue;
+        const minKey = Math.floor(barMs / 60000);
+        barMinKeys.push(minKey);
+        const sells = sellMap.get(minKey) || [];
+        const buys = buyMap.get(minKey) || [];
+        const isPre = !!pt.pre_entry;
+        const isBuyMinute = buyMinKey !== null && minKey === buyMinKey;
+
+        let chosen = [];
+        if (isPre) {
+            chosen = [...sells, ...buys];
+        } else if (isBuyMinute) {
+            chosen = [...sells, ...buys];
+        } else {
+            const actBuys = buys.filter(b => _isActionableLedgerBuy(b, targetCon));
+            if (sells.length > 0) {
+                chosen = [...sells, ...actBuys];
+            } else if (actBuys.length > 0) {
+                chosen = actBuys;
+            } else if (buys.length > 0) {
+                // Keep non-duplicate-held BUY entry if no SELL log existed for this minute
+                const nonDup = buys.filter(b => !String(b.reason || '').toLowerCase().includes('duplicate_underlying'));
+                chosen = nonDup.length ? nonDup.slice(0, 1) : [];
+            }
+        }
+
+        const merged = dedupe(chosen).sort((a, b) => (Number(b.timestamp_epoch_ms) || 0) - (Number(a.timestamp_epoch_ms) || 0));
+        if (merged.length > 0) {
+            byBarMin.set(minKey, merged);
+        }
+    }
+
+    // Boundary snap: if a triggering BUY occurred 1m before the earliest bar (e.g. submitted :58, filled :01)
+    // or a triggering SELL occurred 1m after the latest bar, attach it so entry/exit triggers are never dropped.
+    if (barMinKeys.length > 0) {
+        const barKeySet = new Set(barMinKeys);
+        const firstBarKey = Math.min(...barMinKeys);
+        const lastBarKey = Math.max(...barMinKeys);
+
+        const prevBuyKey = firstBarKey - 1;
+        if (!barKeySet.has(prevBuyKey) && buyMap.has(prevBuyKey)) {
+            const edgeBuys = buyMap.get(prevBuyKey).filter(b => _isActionableLedgerBuy(b, targetCon));
+            if (edgeBuys.length > 0) {
+                const existing = byBarMin.get(firstBarKey) || [];
+                const merged = dedupe([...existing, ...edgeBuys])
+                    .sort((a, b) => (Number(b.timestamp_epoch_ms) || 0) - (Number(a.timestamp_epoch_ms) || 0));
+                byBarMin.set(firstBarKey, merged);
+            }
+        }
+
+        const nextSellKey = lastBarKey + 1;
+        if (!barKeySet.has(nextSellKey) && sellMap.has(nextSellKey)) {
+            const edgeSells = sellMap.get(nextSellKey);
+            if (edgeSells.length > 0) {
+                const existing = byBarMin.get(lastBarKey) || [];
+                const merged = dedupe([...existing, ...edgeSells])
+                    .sort((a, b) => (Number(b.timestamp_epoch_ms) || 0) - (Number(a.timestamp_epoch_ms) || 0));
+                byBarMin.set(lastBarKey, merged);
+            }
+        }
+    }
+
+    return byBarMin;
+}
+
+function _fmtLedgerLogStatusLabel(entries, allChartPts, selectedItem) {
+    if (!Array.isArray(entries)) return 'Newest First';
+    const byMin = _groupLedgerLogsByMinute(entries, selectedItem, allChartPts);
+    let totalMatched = 0;
+    for (const arr of byMin.values()) totalMatched += arr.length;
+    return `${totalMatched} log ${totalMatched === 1 ? 'event' : 'events'} merged · Newest First`;
+}
+
+function _renderLedgerLogCellsHtml(entry, logsLoading) {
+    if (!entry) {
+        if (logsLoading) {
+            return `<td colspan="4" class="px-2 py-1.5 border-l border-slate-800/80 text-slate-600 text-[10px]">...</td>`;
+        }
+        return `
+            <td class="px-1.5 py-1.5 border-l border-slate-800/80 text-slate-600 whitespace-nowrap">--</td>
+            <td class="px-1.5 py-1.5 text-slate-600 whitespace-nowrap">--</td>
+            <td class="px-1.5 py-1.5 text-slate-600 whitespace-nowrap">--</td>
+            <td class="px-2 py-1.5 text-slate-600">--</td>
+        `;
+    }
+
+    const isBuy = String(entry.stream || '').toUpperCase() === 'BUY';
+    const sideBadge = isBuy
+        ? `<span class="inline-block px-1 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[9px] font-bold leading-none">BUY</span>`
+        : `<span class="inline-block px-1 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[9px] font-bold leading-none">SELL</span>`;
+
+    const rawProv = String(entry.provider || '').trim();
+    const provText = (rawProv && rawProv.toLowerCase() !== 'none' && rawProv.toLowerCase() !== 'n/a') ? rawProv : '--';
+
+    const dec = String(entry.decision || entry.event || 'INFO');
+    const decUpper = dec.toUpperCase();
+    let decCls = 'bg-slate-800 text-slate-300 border-slate-700';
+    if (decUpper.includes('QUALIFIED_SUBMITTED') || decUpper.includes('QUALIFIED_DRY_RUN') || decUpper.includes('ORDER_SUBMITTED') || decUpper.includes('SUBMITTED') || decUpper.includes('DRY_RUN')) {
+        decCls = 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
+    } else if (decUpper.includes('REJECTED') || decUpper.includes('FAILED')) {
+        decCls = 'bg-rose-500/15 text-rose-300 border-rose-500/40';
+    } else if (decUpper.includes('HOLD') || decUpper.includes('WATCH') || decUpper.includes('SKIPPED') || decUpper.includes('CANCEL')) {
+        decCls = 'bg-amber-500/15 text-amber-300 border-amber-500/40';
+    }
+
+    const reasonText = String(entry.reason || entry.raw_message || entry.event || '--');
+    return `
+        <td class="px-1.5 py-1.5 border-l border-slate-800/80 whitespace-nowrap align-top">${sideBadge}</td>
+        <td class="px-1.5 py-1.5 text-indigo-300 text-[10px] whitespace-nowrap align-top">${escSvg(provText)}</td>
+        <td class="px-1.5 py-1.5 whitespace-nowrap align-top">
+            <span class="inline-block px-1 py-0.5 rounded border text-[9px] font-semibold leading-none ${decCls}">${escSvg(dec)}</span>
+        </td>
+        <td class="px-2 py-1.5 text-slate-300 text-[10px] break-words min-w-[240px] max-w-[460px] align-top" title="${escSvg(reasonText)}">${escSvg(reasonText)}</td>
+    `;
+}
+
+function _buildOptionLedgerRowsHtml(allChartPts, selectedItem, logEntries, logsLoading) {
+    if (!Array.isArray(allChartPts) || !allChartPts.length) return '';
+
+    const byMin = Array.isArray(logEntries)
+        ? _groupLedgerLogsByMinute(logEntries, selectedItem, allChartPts)
+        : new Map();
+
+    // Show MM/DD only when bars span multiple calendar dates in display timezone
+    const dateSet = new Set();
+    for (const pt of allChartPts) {
+        const dk = _localDateKey(pt.timestamp || pt.minute_utc);
+        if (dk) dateSet.add(dk);
+        if (dateSet.size > 1) break;
+    }
+    const showDate = dateSet.size > 1;
+
+    const rowsHtml = [];
+    for (const pt of [...allChartPts].reverse()) {
+        const stkP = safeNum(pt.stock_price);
+        const optP = safeNum(pt.price);
+        const isPre = !!pt.pre_entry;
+        const dPnl = isPre ? null : safeNum(pt.pnl_dollars);
+        const pPnl = isPre ? null : safeNum(pt.pnl_pct);
+        const pDiff = isPre ? null : safeNum(pt.price_change_dollars);
+        const pCls = (dPnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400';
+
+        const barIso = pt.timestamp || pt.minute_utc;
+        const barMs = Date.parse(pt.minute_utc || pt.timestamp || '');
+        const minKey = Number.isFinite(barMs) ? Math.floor(barMs / 60000) : null;
+        const matchedLogs = (minKey !== null && byMin.has(minKey)) ? byMin.get(minKey) : [];
+        const primaryLog = matchedLogs.length > 0 ? matchedLogs[0] : null;
+
+        let rowBg = isPre ? 'bg-slate-900/35 hover:bg-slate-900/60' : 'hover:bg-slate-900/60';
+        if (primaryLog) {
+            const decU = String(primaryLog.decision || primaryLog.event || '').toUpperCase();
+            if (decU.includes('SUBMITTED') || decU.includes('DRY_RUN')) {
+                rowBg = String(primaryLog.stream || '').toUpperCase() === 'BUY'
+                    ? 'bg-emerald-950/25 hover:bg-emerald-950/35'
+                    : 'bg-amber-950/25 hover:bg-amber-950/35';
+            }
+        }
+
+        const fullTsLabel = fmtShortLocalTs(barIso);
+        const compactTs = _fmtCompactLedgerMinute(barIso, showDate);
+        const srcFull = String(pt.source || '');
+        const srcShort = _abbreviateLedgerSource(srcFull);
+
+        rowsHtml.push(`
+            <tr class="${rowBg}">
+                <td class="px-1.5 py-1.5 text-slate-300 whitespace-nowrap align-top" title="${escSvg(fullTsLabel)}">
+                    ${escSvg(compactTs)}${isPre ? `<span class="ml-1 px-1 py-0 rounded bg-emerald-950/70 text-emerald-300 border border-emerald-700/50 text-[8.5px] font-bold">PRE</span>` : ''}
+                </td>
+                <td class="px-1.5 py-1.5 text-right text-cyan-300 font-semibold whitespace-nowrap align-top">${optP !== null ? `$${optP.toFixed(2)}` : '--'}</td>
+                <td class="px-1.5 py-1.5 text-right text-purple-300 font-semibold whitespace-nowrap align-top">${stkP !== null ? `$${stkP.toFixed(2)}` : '--'}</td>
+                <td class="px-1.5 py-1.5 text-right whitespace-nowrap align-top ${pDiff === null ? 'text-slate-500' : (pDiff >= 0 ? 'text-emerald-300' : 'text-rose-300')}">${pDiff === null ? '--' : `${pDiff >= 0 ? '+' : '-'}$${Math.abs(pDiff).toFixed(2)}`}</td>
+                <td class="px-1.5 py-1.5 text-right text-slate-200 whitespace-nowrap align-top">${(!isPre && pt.market_value != null) ? `$${Number(pt.market_value).toFixed(2)}` : '--'}</td>
+                <td class="px-1.5 py-1.5 text-right font-bold whitespace-nowrap align-top ${dPnl === null ? 'text-slate-500' : pCls}">${dPnl === null ? '--' : fmtSignedDollars(dPnl)}</td>
+                <td class="px-1.5 py-1.5 text-right font-bold whitespace-nowrap align-top ${pPnl === null ? 'text-slate-500' : pCls}">${pPnl === null ? '--' : `${pPnl >= 0 ? '+' : ''}${pPnl.toFixed(2)}%`}</td>
+                <td class="px-1.5 py-1.5 text-center text-slate-500 text-[9.5px] whitespace-nowrap align-top" title="${escSvg(srcFull)}">${escSvg(srcShort)}</td>
+                ${_renderLedgerLogCellsHtml(primaryLog, logsLoading)}
+            </tr>
+        `);
+
+        // Render additional log events that occurred in the exact same minute cleanly aligned beneath
+        for (let i = 1; i < matchedLogs.length; i++) {
+            const subLog = matchedLogs[i];
+            const subClock = _fmtCompactLedgerClockSec(Number(subLog.timestamp_epoch_ms));
+            const subDecU = String(subLog.decision || subLog.event || '').toUpperCase();
+            let subBg = 'bg-slate-950/35 hover:bg-slate-900/55';
+            if (subDecU.includes('SUBMITTED') || subDecU.includes('DRY_RUN')) {
+                subBg = String(subLog.stream || '').toUpperCase() === 'BUY'
+                    ? 'bg-emerald-950/20 hover:bg-emerald-950/30'
+                    : 'bg-amber-950/20 hover:bg-amber-950/30';
+            }
+            rowsHtml.push(`
+                <tr class="${subBg}">
+                    <td colspan="8" class="px-1.5 py-1 text-right text-[9.5px] text-slate-500 whitespace-nowrap align-top">
+                        &lfloor; ${escSvg(subClock || compactTs)}
+                    </td>
+                    ${_renderLedgerLogCellsHtml(subLog, false)}
+                </tr>
+            `);
+        }
+    }
+    return rowsHtml.join('');
+}
+
+async function fetchOptionLedgerLogsForItem(selectedItem, allChartPts, renderKey, isOpenContract) {
+    if (!selectedItem || !Array.isArray(allChartPts) || !allChartPts.length) return;
+    const sym = String(selectedItem.underlying || selectedItem.contract || '').trim().toUpperCase();
+    if (!sym) return;
+
+    const times = allChartPts
+        .map(p => Date.parse(p.minute_utc || p.timestamp || ''))
+        .filter(t => Number.isFinite(t) && t > 0);
+    if (!times.length) return;
+    const minMs = Math.min(...times) - 90000;
+    const maxMs = Math.max(...times) + 90000;
+
+    if (_optLedgerLogsAbortCtrl) {
+        try { _optLedgerLogsAbortCtrl.abort(); } catch (_) {}
+    }
+    _optLedgerLogsAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const reqSeq = ++_optLedgerLogsReqSeq;
+
+    try {
+        const params = new URLSearchParams();
+        params.set('exact_symbol', sym);
+        params.set('start_ms', String(minMs));
+        params.set('stop_ms', String(maxMs));
+        params.set('limit', '2000');
+        params.set('limit_per_file', '50000');
+        params.set('_ts', String(Date.now()));
+
+        const fetchOpts = { cache: 'no-store' };
+        if (_optLedgerLogsAbortCtrl) fetchOpts.signal = _optLedgerLogsAbortCtrl.signal;
+        const res = await fetch(`/api/option-logs?${params.toString()}`, fetchOpts);
+        const data = await res.json();
+        if (reqSeq !== _optLedgerLogsReqSeq) return;
+        if (!res.ok || !data || data.status !== 'ok') {
+            const stEl = document.getElementById('optLedgerLogStatus');
+            if (stEl && window._optLedgerActiveRenderKey === renderKey) {
+                stEl.textContent = 'Logs unavailable · Newest First';
+            }
+            return;
+        }
+
+        const entries = Array.isArray(data.entries) ? data.entries : [];
+        window._optLedgerLogsCache = window._optLedgerLogsCache || {};
+        window._optLedgerLogsCache[renderKey] = { entries, fetchedAt: Date.now() };
+
+        // Update only the ledger tbody & status label if this contract/key is still active
+        if (window._optLedgerActiveRenderKey !== renderKey) return;
+        const tbody = document.getElementById('optLedgerTbody');
+        const scrollBox = document.getElementById('optLedgerScrollContainer');
+        const stEl = document.getElementById('optLedgerLogStatus');
+        if (tbody) {
+            const prevTop = scrollBox ? scrollBox.scrollTop : 0;
+            const prevLeft = scrollBox ? scrollBox.scrollLeft : 0;
+            tbody.innerHTML = _buildOptionLedgerRowsHtml(allChartPts, selectedItem, entries, false)
+                || `<tr><td colspan="12" class="px-3 py-4 text-center text-slate-500">No minute bars yet.</td></tr>`;
+            if (scrollBox) {
+                scrollBox.scrollTop = prevTop;
+                scrollBox.scrollLeft = prevLeft;
+            }
+        }
+        if (stEl) {
+            stEl.textContent = _fmtLedgerLogStatusLabel(entries, allChartPts, selectedItem);
+        }
+    } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        const stEl = document.getElementById('optLedgerLogStatus');
+        if (stEl && window._optLedgerActiveRenderKey === renderKey) {
+            stEl.textContent = 'Newest First';
+        }
+    }
+}
+
 

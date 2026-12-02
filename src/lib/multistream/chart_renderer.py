@@ -538,6 +538,7 @@ def render_kinematics_chart_png(
     points = symbol_data.get("history_window") or []
     buy_events = symbol_data.get("buy_events") or []
     sell_events = symbol_data.get("sell_events") or []
+    cancel_events = symbol_data.get("cancel_events") or []
     entries = symbol_data.get("provider_entries") or []
 
     REGIME_STYLES = {
@@ -777,14 +778,15 @@ def render_kinematics_chart_png(
         bold=True,
     )
     legend_items = [
-        (lx, top_y + 382, (226, 232, 240), "line", "Close Price"),
-        (lx + 200, top_y + 382, C_INDIGO, "dash", f"{smooth_method} Smooth"),
-        (lx, top_y + 402, C_CYAN, "dot", "Proj +1m"),
-        (lx + 200, top_y + 402, C_RED, "star", "Executed Buy"),
-        (lx, top_y + 422, C_SKY, "line", "Velocity (v)"),
-        (lx + 200, top_y + 422, C_ORANGE, "line", "Accel (a)"),
-        (lx, top_y + 442, C_PURPLE, "line", f"RSI ({int(rsi_os)}/{int(rsi_ob)})"),
-        (lx + 200, top_y + 442, C_AMBER, "star", "Executed Sell"),
+        (lx, top_y + 378, (226, 232, 240), "line", "Close Price"),
+        (lx + 200, top_y + 378, C_INDIGO, "dash", f"{smooth_method} Smooth"),
+        (lx, top_y + 396, C_CYAN, "dot", "Proj +1m"),
+        (lx + 200, top_y + 396, C_RED, "star", "Executed Buy"),
+        (lx, top_y + 414, C_SKY, "line", "Velocity (v)"),
+        (lx + 200, top_y + 414, C_ORANGE, "line", "Accel (a)"),
+        (lx, top_y + 432, C_PURPLE, "line", f"RSI ({int(rsi_os)}/{int(rsi_ob)})"),
+        (lx + 200, top_y + 432, C_AMBER, "star", "Executed Sell"),
+        (lx, top_y + 450, C_MUTED, "star", "Canceled"),
     ]
     for item_x, item_y, col, shape, lbl in legend_items:
         mid_y = item_y + 6
@@ -815,14 +817,16 @@ def render_kinematics_chart_png(
         spacing=1,
         bold=True,
     )
-    canvas.draw_circle(rcx1 - 310, top_y + 20, 4.0, C_ORANGE)
-    canvas.draw_text(rcx1 - 301, top_y + 16, "a=0 Lead", C_MUTED, scale=1, spacing=2)
-    canvas.draw_circle(rcx1 - 216, top_y + 20, 4.0, C_SKY)
-    canvas.draw_text(rcx1 - 207, top_y + 16, "v=0 Conf", C_MUTED, scale=1, spacing=2)
-    canvas.draw_star(rcx1 - 122, top_y + 20, 5.5, 2.4, C_RED)
-    canvas.draw_text(rcx1 - 112, top_y + 16, "Buy", C_ROSE, scale=1, spacing=2)
-    canvas.draw_star(rcx1 - 62, top_y + 20, 5.5, 2.4, C_AMBER)
-    canvas.draw_text(rcx1 - 52, top_y + 16, "Sell", C_AMBER, scale=1, spacing=2)
+    canvas.draw_circle(rcx1 - 366, top_y + 20, 4.0, C_ORANGE)
+    canvas.draw_text(rcx1 - 357, top_y + 16, "a=0 Lead", C_MUTED, scale=1, spacing=2)
+    canvas.draw_circle(rcx1 - 274, top_y + 20, 4.0, C_SKY)
+    canvas.draw_text(rcx1 - 265, top_y + 16, "v=0 Conf", C_MUTED, scale=1, spacing=2)
+    canvas.draw_star(rcx1 - 180, top_y + 20, 5.5, 2.4, C_RED)
+    canvas.draw_text(rcx1 - 170, top_y + 16, "Buy", C_ROSE, scale=1, spacing=2)
+    canvas.draw_star(rcx1 - 120, top_y + 20, 5.5, 2.4, C_AMBER)
+    canvas.draw_text(rcx1 - 110, top_y + 16, "Sell", C_AMBER, scale=1, spacing=2)
+    canvas.draw_star(rcx1 - 56, top_y + 20, 5.5, 2.4, C_MUTED)
+    canvas.draw_text(rcx1 - 46, top_y + 16, "Cxl", C_MUTED, scale=1, spacing=2)
 
     # Panel plot geometry inside right card (left gutter holds Panel Name + Y-ticks with zero overlap)
     plot_x0 = right_x0 + 140
@@ -1067,7 +1071,7 @@ def render_kinematics_chart_png(
 
         def _resolve_event_bar(ev):
             _, ev_min = _parse_bar_label_utc(
-                ev.get("minute_utc") or ev.get("executed_at_utc"), 0
+                ev.get("canceled_at_utc") or ev.get("minute_utc") or ev.get("executed_at_utc"), 0
             )
             _, trig_min = _parse_bar_label_utc(ev.get("trigger_minute_utc"), 0)
             for cand in (ev_min, trig_min):
@@ -1110,7 +1114,14 @@ def render_kinematics_chart_png(
                 if ci is not None:
                     sell_placed_cols.add(ci)
 
-        def _draw_trade_events(events, star_color, label_prefix, is_sell=False):
+        cancel_placed_cols = set()
+        for ev in cancel_events:
+            if isinstance(ev, dict) and not ev.get("dry_run"):
+                ci, _ = _resolve_event_bar(ev)
+                if ci is not None:
+                    cancel_placed_cols.add(ci)
+
+        def _draw_trade_events(events, star_color, label_prefix, slot_kind="buy"):
             for ev in events:
                 if not isinstance(ev, dict) or ev.get("dry_run"):
                     continue
@@ -1125,9 +1136,20 @@ def render_kinematics_chart_png(
                     bp = closes[b_idx] if closes[b_idx] is not None else c_close
                     by = y_price(bp) if bp is not None else (p1_top + p1_bot) * 0.5
 
-                both_same_col = b_idx in buy_placed_cols and b_idx in sell_placed_cols
-                x_shift = (2.0 if is_sell else -2.0) if both_same_col else 0.0
-                y_shift = (6.0 if is_sell else -6.0) if both_same_col else 0.0
+                col_kinds = []
+                if b_idx in buy_placed_cols:
+                    col_kinds.append("buy")
+                if b_idx in sell_placed_cols:
+                    col_kinds.append("sell")
+                if b_idx in cancel_placed_cols:
+                    col_kinds.append("cancel")
+                if len(col_kinds) > 1 and slot_kind in col_kinds:
+                    step = col_kinds.index(slot_kind) - (len(col_kinds) - 1) / 2.0
+                    x_shift = step * 2.5
+                    y_shift = step * 6.5
+                else:
+                    x_shift = 0.0
+                    y_shift = 0.0
                 draw_bx = bx + x_shift
                 draw_by = max(p1_top + 9, min(p1_bot - 9, by + y_shift))
 
@@ -1146,9 +1168,10 @@ def render_kinematics_chart_png(
                 canvas.draw_star(
                     draw_bx, draw_by, 7.5, 3.2, star_color, border_color=(2, 6, 23)
                 )
+                place_below = len(col_kinds) > 1 and slot_kind in col_kinds and col_kinds.index(slot_kind) > 0
                 lbl_y = (
                     min(p1_bot - 10, draw_by + 11)
-                    if is_sell and both_same_col
+                    if place_below
                     else max(p1_top + 4, draw_by - 16)
                 )
                 canvas.draw_text(
@@ -1162,8 +1185,9 @@ def render_kinematics_chart_png(
                     bold=True,
                 )
 
-        _draw_trade_events(buy_events, C_RED, "BUY", is_sell=False)
-        _draw_trade_events(sell_events, C_AMBER, "SELL", is_sell=True)
+        _draw_trade_events(cancel_events, C_MUTED, "CXL", slot_kind="cancel")
+        _draw_trade_events(buy_events, C_RED, "BUY", slot_kind="buy")
+        _draw_trade_events(sell_events, C_AMBER, "SELL", slot_kind="sell")
 
         # --------------------------------------------------------------
         # PANEL 2: VELOCITY (v) / ACCELERATION (a)
