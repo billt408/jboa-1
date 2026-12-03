@@ -25,6 +25,7 @@ from lib.multistream.brokers import TastytradeClient
 from lib.multistream.config import (
     _capture_active_trade_parms_snapshot,
     _provider_priority_order,
+    _resolve_parms_snapshot_for_timestamp,
 )
 from lib.multistream.occ_utils import (
     _is_option_contract_symbol,
@@ -84,6 +85,8 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
         self._stock_data_client = None
         self._last_cache_write_mono = -9999.0
         self._last_mark_stats = {}
+        self._pending_buy_lookups = set()
+        self._pending_closed_enrich = set()
         self._scope = self._active_scope()
         self._load_persisted_state()
 
@@ -950,6 +953,14 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                 stk_p = self._lookup_live_stock_price(und, now_dt)
                 existing = self.open_contracts.get(sym)
                 if existing is None:
+                    known_buy_dt, known_buy_oid, _ = self._lookup_known_buy_info(
+                        sym, before_dt=now_dt
+                    )
+                    eff_open_dt = (
+                        known_buy_dt
+                        if (known_buy_dt is not None and known_buy_dt <= now_dt)
+                        else now_dt
+                    )
                     existing = {
                         "contract": sym,
                         "underlying": und,
@@ -961,10 +972,14 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                         "multiplier": mult,
                         "entry_price": round(avg_entry, 4),
                         "cost_basis": round(cost_b, 2),
-                        "purchased_at_utc": now_dt.isoformat(),
-                        "purchased_minute_utc": minute_utc(now_dt).isoformat(),
-                        "order_id": None,
-                        "buy_reason": "detected_open_position",
+                        "purchased_at_utc": eff_open_dt.isoformat(),
+                        "purchased_minute_utc": minute_utc(eff_open_dt).isoformat(),
+                        "order_id": known_buy_oid,
+                        "buy_reason": (
+                            "recovered_open_position"
+                            if known_buy_dt is not None
+                            else "detected_open_position"
+                        ),
                         "dry_run": False,
                         "current_price": round(cur_price, 4),
                         "market_value": round(mkt_val, 2),
@@ -976,6 +991,8 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                         "history": [],
                     }
                     self.open_contracts[sym] = existing
+                    if known_buy_dt is None and self._trading_client is not None:
+                        self._schedule_open_buy_time_lookup(sym)
                 else:
                     existing["qty"] = clean_qty
                     if avg_entry > 0:
@@ -1017,7 +1034,11 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
             for sym, entry in list(self.open_contracts.items()):
                 if sym not in seen_symbols:
                     opened_dt = _opt_parse_utc(entry.get("purchased_at_utc"))
-                    if opened_dt is None or (now_dt - opened_dt).total_seconds() > 20.0:
+                    if (
+                        opened_dt is None
+                        or entry.get("buy_reason") == "detected_open_position"
+                        or (now_dt - opened_dt).total_seconds() > 20.0
+                    ):
                         missing_symbols.append(sym)
 
         if seen_symbols:
@@ -1123,6 +1144,11 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     restored["contract"] = s_u
                     restored["history"] = hist
                     restored["pre_entry_history"] = pre_hist
+                    if not restored.get("parms_snapshot_id") and not restored.get("parms_snapshot"):
+                        rec_snap = _resolve_parms_snapshot_for_timestamp(restored.get("purchased_at_utc"))
+                        if isinstance(rec_snap, dict):
+                            restored["parms_snapshot_id"] = rec_snap.get("parms_snapshot_id")
+                            restored["parms_snapshot"] = rec_snap
                     self.open_contracts[s_u] = restored
                     restored_open += 1
 
@@ -1160,6 +1186,20 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     restored_rec = dict(rec)
                     restored_rec["history"] = hist
                     restored_rec["pre_entry_history"] = pre_hist
+                    if not restored_rec.get("parms_snapshot_id") and not restored_rec.get("parms_snapshot"):
+                        rec_sell_snap = _resolve_parms_snapshot_for_timestamp(
+                            restored_rec.get("sold_at_utc") or restored_rec.get("purchased_at_utc")
+                        )
+                        if isinstance(rec_sell_snap, dict):
+                            restored_rec["parms_snapshot_id"] = rec_sell_snap.get("parms_snapshot_id")
+                            restored_rec["parms_snapshot"] = rec_sell_snap
+                    if not restored_rec.get("parms_snapshot_buy_id") and not restored_rec.get("parms_snapshot_buy"):
+                        rec_buy_snap = _resolve_parms_snapshot_for_timestamp(
+                            restored_rec.get("purchased_at_utc")
+                        )
+                        if isinstance(rec_buy_snap, dict):
+                            restored_rec["parms_snapshot_buy_id"] = rec_buy_snap.get("parms_snapshot_id")
+                            restored_rec["parms_snapshot_buy"] = rec_buy_snap
                     self._closed_ids.add(tid)
                     self.closed_contracts.append(restored_rec)
                     restored_closed += 1
@@ -1525,88 +1565,430 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     if last_pt.get("stock_price") is None:
                         last_pt["stock_price"] = round(float(stk_p), 4)
 
-    def _reconcile_missing_open_contract(self, sym):
-        if self._trading_client is None:
-            return
+    @staticmethod
+    def _order_attr(obj, attr, default=None):
+        return obj.get(attr, default) if isinstance(obj, dict) else getattr(obj, attr, default)
+
+    def _lookup_known_buy_info(self, sym, before_dt=None):
+        """Return (buy_dt, buy_order_id, buy_price) from in-memory orders/events for sym."""
+        sym_u = str(sym or "").strip().upper()
+        if not sym_u:
+            return None, None, None
+        cutoff = as_utc(before_dt) if before_dt is not None else None
+        best = None  # (dt, oid, price)
+
+        def _consider(raw_ts, raw_oid, raw_price):
+            nonlocal best
+            dt = _opt_parse_utc(raw_ts)
+            if dt is None:
+                return
+            if cutoff is not None and dt > cutoff + timedelta(seconds=5):
+                return
+            if best is None or dt > best[0]:
+                oid_s = str(raw_oid).strip() if raw_oid else None
+                pr = _opt_safe_float(raw_price, None)
+                best = (dt, oid_s, pr if (pr is not None and pr > 0) else None)
+
+        try:
+            for fo in self.filled_orders_history or []:
+                if not isinstance(fo, dict) or fo.get("dry_run"):
+                    continue
+                if str(fo.get("contract") or "").strip().upper() != sym_u:
+                    continue
+                if str(fo.get("side") or "").strip().lower() != "buy":
+                    continue
+                _consider(
+                    fo.get("executed_at_utc") or fo.get("minute_utc"),
+                    fo.get("order_id"),
+                    fo.get("price"),
+                )
+            coord = getattr(self, "_coordinator", None)
+            if coord is not None:
+                for ev_list in (getattr(coord, "option_buy_events", None) or {}).values():
+                    for ev in ev_list or ():
+                        if not isinstance(ev, dict) or ev.get("dry_run"):
+                            continue
+                        if str(ev.get("contract") or "").strip().upper() != sym_u:
+                            continue
+                        _consider(
+                            ev.get("executed_at_utc") or ev.get("executed_at") or ev.get("minute_utc"),
+                            ev.get("order_id"),
+                            ev.get("price") or ev.get("entry_price"),
+                        )
+        except Exception:
+            pass
+        return best if best is not None else (None, None, None)
+
+    def _fetch_broker_orders_for_symbol(self, sym, limit=20):
+        """Fetch recent closed orders for a single contract from the active broker."""
+        if self._trading_client is None or not sym:
+            return []
         try:
             if isinstance(self._trading_client, TastytradeClient):
-                orders = list(
+                return list(
                     self._trading_client.get_orders(
-                        status="closed", symbols=[sym], limit=20
+                        status="closed", symbols=[sym], limit=limit
                     )
                     or []
                 )
-            else:
-                from alpaca.trading.requests import GetOrdersRequest
-                from alpaca.trading.enums import QueryOrderStatus
+            from alpaca.trading.requests import GetOrdersRequest
+            from alpaca.trading.enums import QueryOrderStatus
 
+            try:
                 req = GetOrdersRequest(
-                    status=QueryOrderStatus.CLOSED, symbols=[sym], limit=20
+                    status=QueryOrderStatus.CLOSED,
+                    symbols=[sym],
+                    limit=limit,
+                    direction=Sort.DESC,
                 )
-                orders = list(self._trading_client.get_orders(filter=req) or [])
-        except Exception:
+            except Exception:
+                req = GetOrdersRequest(
+                    status=QueryOrderStatus.CLOSED, symbols=[sym], limit=limit
+                )
+            return list(self._trading_client.get_orders(filter=req) or [])
+        except Exception as exc:
+            logging.warning(
+                "OPTION_HISTORY_SYMBOL_ORDERS_FAILED contract=%s error_type=%s detail=%s",
+                sym,
+                type(exc).__name__,
+                exc,
+            )
+            return []
+
+    def _extract_symbol_filled_orders(self, orders):
+        """Split broker order objects into sorted (filled_buys, filled_sells, raw_orders) lists."""
+        buys = []
+        sells = []
+        for ord_obj in orders or []:
+            raw_side = self._order_attr(ord_obj, "side", "")
+            side_val = str(getattr(raw_side, "value", raw_side) or "").strip().lower()
+            raw_st = self._order_attr(ord_obj, "status", "")
+            st_val = str(getattr(raw_st, "value", raw_st) or "").strip().lower()
+            f_qty = _opt_safe_float(self._order_attr(ord_obj, "filled_qty", None), 0.0) or 0.0
+            f_price = _opt_safe_float(self._order_attr(ord_obj, "filled_avg_price", None), 0.0) or 0.0
+            if side_val not in {"buy", "sell"}:
+                continue
+            if not (("fill" in st_val or f_qty > 0) and f_price > 0):
+                continue
+            f_at = (
+                _opt_parse_utc(self._order_attr(ord_obj, "filled_at", None))
+                or _opt_parse_utc(self._order_attr(ord_obj, "updated_at", None))
+                or _opt_parse_utc(self._order_attr(ord_obj, "submitted_at", None))
+                or _opt_parse_utc(self._order_attr(ord_obj, "created_at", None))
+            )
+            if f_at is None:
+                continue
+            item = {
+                "order": ord_obj,
+                "order_id": str(self._order_attr(ord_obj, "id", "") or "").strip() or None,
+                "side": side_val,
+                "qty": f_qty,
+                "price": f_price,
+                "filled_at": f_at,
+            }
+            if side_val == "buy":
+                buys.append(item)
+            else:
+                sells.append(item)
+        buys.sort(key=lambda x: x["filled_at"], reverse=True)
+        sells.sort(key=lambda x: x["filled_at"], reverse=True)
+        return buys, sells
+
+    def _schedule_open_buy_time_lookup(self, sym):
+        """Resolve real buy fill time & missing 1m bars for a newly detected open position in background."""
+        sym_u = str(sym or "").strip().upper()
+        if not sym_u or self._trading_client is None:
+            return
+        with self._lock:
+            if sym_u in self._pending_buy_lookups:
+                return
+            self._pending_buy_lookups.add(sym_u)
+
+        def _worker():
+            try:
+                orders = self._fetch_broker_orders_for_symbol(sym_u, limit=20)
+                buys, _ = self._extract_symbol_filled_orders(orders)
+                if not buys:
+                    return
+                latest_buy = buys[0]
+                buy_dt = latest_buy["filled_at"]
+                buy_oid = latest_buy["order_id"]
+                buy_price = latest_buy["price"]
+
+                with self._lock:
+                    entry = self.open_contracts.get(sym_u)
+                    if not isinstance(entry, dict):
+                        return
+                    und = entry.get("underlying")
+                    now_dt = _opt_parse_utc(entry.get("last_updated_utc")) or datetime.now(UTC)
+                    ep = _opt_safe_float(entry.get("entry_price"), buy_price) or buy_price
+                    cp = _opt_safe_float(entry.get("current_price"), ep) or ep
+                    q = float(_opt_safe_float(entry.get("qty"), 1.0) or 1.0)
+                    mult = float(entry.get("multiplier") or 100.0)
+                    existing_hist = list(entry.get("history") or [])
+
+                opt_bars = self._fetch_option_bars_map({sym_u: (buy_dt, now_dt)}).get(sym_u, {})
+                marks_map = self._load_live_marks_map(
+                    {sym_u: (buy_dt, now_dt)}, entry_prices_by_sym={sym_u: ep}
+                ).get(sym_u, {})
+                stk_bars = (
+                    self._fetch_stock_bars_map({und: (buy_dt, now_dt)}).get(und, {})
+                    if und
+                    else {}
+                )
+                rebuilt = self._fill_minute_gaps(
+                    existing_hist,
+                    buy_dt,
+                    now_dt,
+                    ep,
+                    cp,
+                    q,
+                    mult,
+                    bar_prices_by_min=opt_bars,
+                    stock_prices_by_min=stk_bars,
+                    is_closed=False,
+                    live_marks_by_min=marks_map,
+                )
+                with self._lock:
+                    cur_entry = self.open_contracts.get(sym_u)
+                    if not isinstance(cur_entry, dict):
+                        return
+                    cur_pdt = _opt_parse_utc(cur_entry.get("purchased_at_utc"))
+                    if cur_pdt is None or buy_dt < cur_pdt or cur_entry.get("buy_reason") == "detected_open_position":
+                        cur_entry["purchased_at_utc"] = buy_dt.isoformat()
+                        cur_entry["purchased_minute_utc"] = minute_utc(buy_dt).isoformat()
+                        if buy_oid and not cur_entry.get("order_id"):
+                            cur_entry["order_id"] = buy_oid
+                        if cur_entry.get("buy_reason") == "detected_open_position":
+                            cur_entry["buy_reason"] = "reconciled_open_position"
+                        if not cur_entry.get("parms_snapshot_id") and not cur_entry.get("parms_snapshot"):
+                            rec_snap = _resolve_parms_snapshot_for_timestamp(buy_dt)
+                            if isinstance(rec_snap, dict):
+                                cur_entry["parms_snapshot_id"] = rec_snap.get("parms_snapshot_id")
+                                cur_entry["parms_snapshot"] = rec_snap
+                        cur_entry["history"] = rebuilt
+                self._persist_option_prices_cache(force=True)
+            except Exception as exc:
+                logging.warning(
+                    "OPTION_HISTORY_OPEN_BUY_LOOKUP_FAILED contract=%s error_type=%s detail=%s",
+                    sym_u,
+                    type(exc).__name__,
+                    exc,
+                )
+            finally:
+                with self._lock:
+                    self._pending_buy_lookups.discard(sym_u)
+
+        threading.Thread(
+            target=_worker, name=f"OPT-BUYTIME-{sym_u[-8:]}", daemon=True
+        ).start()
+
+    def _schedule_closed_trade_enrichment(self, trade_id):
+        """Enrich a newly closed trade in background with exact broker buy/sell times & 1m option/stock bars."""
+        tid = str(trade_id or "").strip()
+        if not tid or self._trading_client is None:
+            return
+        with self._lock:
+            if tid in self._pending_closed_enrich:
+                return
+            self._pending_closed_enrich.add(tid)
+
+        def _worker():
+            try:
+                with self._lock:
+                    rec = next(
+                        (c for c in self.closed_contracts if str(c.get("trade_id") or "") == tid),
+                        None,
+                    )
+                    if not isinstance(rec, dict):
+                        return
+                    sym = str(rec.get("contract") or "").strip().upper()
+                    und = str(rec.get("underlying") or "").strip().upper()
+                    p_dt = _opt_parse_utc(rec.get("purchased_at_utc"))
+                    s_dt = _opt_parse_utc(rec.get("sold_at_utc"))
+                    ep = _opt_safe_float(rec.get("entry_price"), 0.0) or 0.0
+                    xp = _opt_safe_float(rec.get("exit_price"), 0.0) or 0.0
+                    q = float(_opt_safe_float(rec.get("qty"), 1.0) or 1.0)
+                    mult = float(rec.get("multiplier") or 100.0)
+                    buy_oid = rec.get("buy_order_id")
+                    sell_oid = rec.get("sell_order_id")
+                    hold_m = float(_opt_safe_float(rec.get("hold_minutes"), 0.0) or 0.0)
+                    existing_hist = list(rec.get("history") or [])
+                    existing_pre = list(rec.get("pre_entry_history") or [])
+
+                if not sym or s_dt is None:
+                    return
+
+                # Verify exact broker buy/sell timestamps when hold is suspiciously short or buy_order_id is missing
+                if p_dt is None or hold_m < 0.5 or not buy_oid or p_dt >= s_dt:
+                    orders = self._fetch_broker_orders_for_symbol(sym, limit=20)
+                    buys, sells = self._extract_symbol_filled_orders(orders)
+                    matched_sell = None
+                    if sell_oid:
+                        matched_sell = next(
+                            (s for s in sells if s["order_id"] == str(sell_oid)),
+                            None,
+                        )
+                    if matched_sell is None and sells:
+                        matched_sell = min(
+                            sells,
+                            key=lambda s: abs((s["filled_at"] - s_dt).total_seconds()),
+                        )
+                        if abs((matched_sell["filled_at"] - s_dt).total_seconds()) > 600.0:
+                            matched_sell = None
+                    if matched_sell is not None:
+                        s_dt = matched_sell["filled_at"]
+                        if matched_sell["price"] > 0:
+                            xp = matched_sell["price"]
+                        if matched_sell["order_id"]:
+                            sell_oid = matched_sell["order_id"]
+                    matched_buy = next(
+                        (b for b in buys if b["filled_at"] <= s_dt + timedelta(seconds=2)),
+                        None,
+                    )
+                    if matched_buy is not None:
+                        p_dt = matched_buy["filled_at"]
+                        if matched_buy["order_id"]:
+                            buy_oid = matched_buy["order_id"]
+                        if ep <= 0 and matched_buy["price"] > 0:
+                            ep = matched_buy["price"]
+
+                if p_dt is None:
+                    p_dt = s_dt
+
+                pre_cap = self._pre_entry_cap()
+                pre_buf = (
+                    timedelta(days=max(2, int(pre_cap // 240) + 2))
+                    if pre_cap > 0
+                    else timedelta(0)
+                )
+                fetch_s = p_dt - pre_buf
+                opt_bars = self._fetch_option_bars_map({sym: (fetch_s, s_dt)}).get(sym, {})
+                marks_map = self._load_live_marks_map(
+                    {sym: (p_dt, s_dt)}, entry_prices_by_sym={sym: ep}
+                ).get(sym, {})
+                stk_bars = (
+                    self._fetch_stock_bars_map({und: (fetch_s, s_dt)}).get(und, {})
+                    if und
+                    else {}
+                )
+                rebuilt = self._fill_minute_gaps(
+                    existing_hist,
+                    p_dt,
+                    s_dt,
+                    ep,
+                    xp,
+                    q,
+                    mult,
+                    bar_prices_by_min=opt_bars,
+                    stock_prices_by_min=stk_bars,
+                    is_closed=True,
+                    live_marks_by_min=marks_map,
+                )
+                pre_hist = self._build_pre_entry_history(
+                    p_dt,
+                    ep,
+                    q,
+                    mult,
+                    opt_bars_by_min=opt_bars,
+                    stk_bars_by_min=stk_bars,
+                ) or existing_pre
+                new_hold = round(max(0.0, (s_dt - p_dt).total_seconds() / 60.0), 2)
+                cost_b = round(ep * q * mult, 2)
+                proceeds = round(xp * q * mult, 2)
+                pnl_d = round(proceeds - cost_b, 2)
+                pnl_p = round((pnl_d / cost_b) * 100.0, 2) if cost_b > 0 else 0.0
+
+                with self._lock:
+                    target = next(
+                        (c for c in self.closed_contracts if str(c.get("trade_id") or "") == tid),
+                        None,
+                    )
+                    if not isinstance(target, dict):
+                        return
+                    target["purchased_at_utc"] = p_dt.isoformat()
+                    target["sold_at_utc"] = s_dt.isoformat()
+                    target["hold_minutes"] = new_hold
+                    target["entry_price"] = round(ep, 4)
+                    target["exit_price"] = round(xp, 4)
+                    target["cost_basis"] = cost_b
+                    target["proceeds"] = proceeds
+                    target["total_pnl_dollars"] = pnl_d
+                    target["total_pnl_pct"] = pnl_p
+                    if buy_oid:
+                        target["buy_order_id"] = str(buy_oid)
+                    if sell_oid:
+                        target["sell_order_id"] = str(sell_oid)
+                    target["history"] = rebuilt
+                    target["pre_entry_history"] = pre_hist
+                    if opt_bars or marks_map:
+                        target["history_source"] = "backfilled+sell"
+                    if not target.get("parms_snapshot_buy_id") and not target.get("parms_snapshot_buy"):
+                        rec_buy_snap = _resolve_parms_snapshot_for_timestamp(p_dt)
+                        if isinstance(rec_buy_snap, dict):
+                            target["parms_snapshot_buy_id"] = rec_buy_snap.get("parms_snapshot_id")
+                            target["parms_snapshot_buy"] = rec_buy_snap
+                self._persist_option_prices_cache(force=True)
+            except Exception as exc:
+                logging.warning(
+                    "OPTION_HISTORY_CLOSED_ENRICH_FAILED trade_id=%s error_type=%s detail=%s",
+                    tid,
+                    type(exc).__name__,
+                    exc,
+                )
+            finally:
+                with self._lock:
+                    self._pending_closed_enrich.discard(tid)
+
+        threading.Thread(
+            target=_worker, name=f"OPT-ENRICH-{tid[:8]}", daemon=True
+        ).start()
+
+    def _reconcile_missing_open_contract(self, sym):
+        if self._trading_client is None:
+            return
+        orders = self._fetch_broker_orders_for_symbol(sym, limit=20)
+        if not orders:
             return
 
-        sell_order = None
-        canceled_buy_order = None
         tracked_oid = None
         with self._lock:
             existing_open = self.open_contracts.get(sym)
             if isinstance(existing_open, dict) and existing_open.get("order_id"):
                 tracked_oid = str(existing_open.get("order_id")).strip()
 
-        for ord_obj in orders:
-            side_val = str(
-                getattr(
-                    getattr(ord_obj, "side", None),
-                    "value",
-                    getattr(ord_obj, "side", ""),
-                )
-                or ""
-            ).lower()
-            st_val = str(
-                getattr(
-                    getattr(ord_obj, "status", None),
-                    "value",
-                    getattr(ord_obj, "status", ""),
-                )
-                or ""
-            ).lower()
-            f_qty = _opt_safe_float(getattr(ord_obj, "filled_qty", None), 0.0) or 0.0
-            f_price = (
-                _opt_safe_float(getattr(ord_obj, "filled_avg_price", None), 0.0) or 0.0
-            )
-            if side_val == "sell" and ("fill" in st_val or f_qty > 0) and f_price > 0:
-                sell_order = ord_obj
-                break
-            if (
-                canceled_buy_order is None
-                and side_val == "buy"
-                and st_val in {"canceled", "cancelled", "expired", "rejected"}
-                and f_qty <= 1e-9
-            ):
-                ord_id_s = str(getattr(ord_obj, "id", "") or "").strip()
-                if not tracked_oid or not ord_id_s or ord_id_s == tracked_oid:
-                    canceled_buy_order = ord_obj
+        filled_buys, filled_sells = self._extract_symbol_filled_orders(orders)
+        sell_item = filled_sells[0] if filled_sells else None
 
-        if sell_order is None:
+        canceled_buy_order = None
+        if sell_item is None:
+            for ord_obj in orders:
+                raw_side = self._order_attr(ord_obj, "side", "")
+                side_val = str(getattr(raw_side, "value", raw_side) or "").strip().lower()
+                raw_st = self._order_attr(ord_obj, "status", "")
+                st_val = str(getattr(raw_st, "value", raw_st) or "").strip().lower()
+                f_qty = _opt_safe_float(self._order_attr(ord_obj, "filled_qty", None), 0.0) or 0.0
+                if (
+                    side_val == "buy"
+                    and st_val in {"canceled", "cancelled", "expired", "rejected"}
+                    and f_qty <= 1e-9
+                ):
+                    ord_id_s = str(self._order_attr(ord_obj, "id", "") or "").strip()
+                    if not tracked_oid or not ord_id_s or ord_id_s == tracked_oid:
+                        canceled_buy_order = ord_obj
+                        break
+
             if canceled_buy_order is not None:
-                c_oid = getattr(canceled_buy_order, "id", None)
-                c_st = str(
-                    getattr(
-                        getattr(canceled_buy_order, "status", None),
-                        "value",
-                        getattr(canceled_buy_order, "status", "canceled"),
-                    )
-                    or "canceled"
-                ).lower()
-                c_qty = _opt_safe_float(getattr(canceled_buy_order, "qty", None), None)
+                c_oid = self._order_attr(canceled_buy_order, "id", None)
+                raw_cst = self._order_attr(canceled_buy_order, "status", "canceled")
+                c_st = str(getattr(raw_cst, "value", raw_cst) or "canceled").lower()
+                c_qty = _opt_safe_float(self._order_attr(canceled_buy_order, "qty", None), None)
                 c_at = _opt_parse_utc(
-                    getattr(canceled_buy_order, "canceled_at", None)
-                    or getattr(canceled_buy_order, "expired_at", None)
-                    or getattr(canceled_buy_order, "failed_at", None)
-                    or getattr(canceled_buy_order, "updated_at", None)
-                    or getattr(canceled_buy_order, "submitted_at", None)
+                    self._order_attr(canceled_buy_order, "canceled_at", None)
+                    or self._order_attr(canceled_buy_order, "expired_at", None)
+                    or self._order_attr(canceled_buy_order, "failed_at", None)
+                    or self._order_attr(canceled_buy_order, "updated_at", None)
+                    or self._order_attr(canceled_buy_order, "submitted_at", None)
                 ) or datetime.now(UTC)
                 self.record_order_canceled(
                     contract=sym,
@@ -1632,14 +2014,12 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                 )
             return
 
-        f_qty = _opt_safe_float(getattr(sell_order, "filled_qty", None), None)
-        f_price = _opt_safe_float(getattr(sell_order, "filled_avg_price", None), None)
-        f_at = _opt_parse_utc(
-            getattr(sell_order, "filled_at", None)
-            or getattr(sell_order, "updated_at", None)
-            or getattr(sell_order, "submitted_at", None)
-        ) or datetime.now(UTC)
-        oid = getattr(sell_order, "id", None)
+        f_at = sell_item["filled_at"]
+        # Match the latest filled buy order at or before this sell fill so hold time & bars are exact
+        matched_buy = next(
+            (b for b in filled_buys if b["filled_at"] <= f_at + timedelta(seconds=2)),
+            None,
+        )
         prov_tag = (
             "tastytrade"
             if isinstance(self._trading_client, TastytradeClient)
@@ -1649,11 +2029,14 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
             contract=sym,
             underlying=None,
             is_option=_is_option_contract_symbol(sym),
-            qty=f_qty,
-            exit_price=f_price,
+            qty=sell_item["qty"],
+            exit_price=sell_item["price"],
             sold_at=f_at,
-            order_id=oid,
+            order_id=sell_item["order_id"],
             reason=f"{prov_tag}_order_reconciled",
+            entry_price=matched_buy["price"] if matched_buy else None,
+            purchased_at=matched_buy["filled_at"] if matched_buy else None,
+            buy_order_id=matched_buy["order_id"] if matched_buy else None,
             dry_run=False,
         )
 
@@ -1684,6 +2067,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
         sold_dt = _opt_parse_utc(sold_at) or datetime.now(UTC)
         mult = 100.0 if eff_opt else 1.0
 
+        needs_enrichment = False
         with self._lock:
             open_entry = self.open_contracts.get(sym)
             eff_qty = (
@@ -1710,17 +2094,46 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
             if eff_entry is None or eff_entry <= 0:
                 eff_entry = eff_exit
 
-            eff_purchased_dt = (
-                _opt_parse_utc(purchased_at)
-                or (
-                    _opt_parse_utc(open_entry.get("purchased_at_utc"))
-                    if open_entry
-                    else None
-                )
-                or sold_dt
+            base_history = list(open_entry.get("history") or []) if open_entry else []
+            pre_hist = list(open_entry.get("pre_entry_history") or []) if open_entry else []
+
+            # Resolve true purchase timestamp without letting a post-restart first_seen_at
+            # or detected_open_position clock clobber an earlier real buy fill timestamp.
+            arg_pdt = _opt_parse_utc(purchased_at)
+            open_pdt = (
+                _opt_parse_utc(open_entry.get("purchased_at_utc"))
+                if open_entry
+                else None
             )
-            eff_buy_order_id = buy_order_id or (
-                open_entry.get("order_id") if open_entry else None
+            known_buy_dt, known_buy_oid, _ = self._lookup_known_buy_info(
+                sym, before_dt=sold_dt
+            )
+            earliest_hist_dt = None
+            for pt in base_history:
+                if not isinstance(pt, dict) or pt.get("pre_entry"):
+                    continue
+                pt_dt = _opt_parse_utc(pt.get("timestamp") or pt.get("minute_utc"))
+                if pt_dt is not None and pt_dt <= sold_dt + timedelta(seconds=5):
+                    if earliest_hist_dt is None or pt_dt < earliest_hist_dt:
+                        earliest_hist_dt = pt_dt
+
+            if buy_order_id and arg_pdt is not None and arg_pdt <= sold_dt + timedelta(seconds=5):
+                # Authoritative broker buy order timestamp from reconciliation
+                eff_purchased_dt = min(arg_pdt, sold_dt)
+            else:
+                candidates = [
+                    dt
+                    for dt in (arg_pdt, open_pdt, known_buy_dt, earliest_hist_dt)
+                    if dt is not None and dt <= sold_dt + timedelta(seconds=5)
+                ]
+                eff_purchased_dt = min(candidates) if candidates else sold_dt
+                if eff_purchased_dt > sold_dt:
+                    eff_purchased_dt = sold_dt
+
+            eff_buy_order_id = (
+                buy_order_id
+                or (open_entry.get("order_id") if open_entry else None)
+                or known_buy_oid
             )
             eff_cost_basis = round(eff_entry * eff_qty * mult, 2)
             proceeds = round(eff_exit * eff_qty * mult, 2)
@@ -1735,10 +2148,33 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
             )
 
             trade_id = str(order_id) if order_id else f"{sym}@{sold_dt.isoformat()}"
-            base_history = list(open_entry.get("history") or []) if open_entry else []
-            pre_hist = list(open_entry.get("pre_entry_history") or []) if open_entry else []
             live_stk = self._lookup_live_stock_price(eff_und, sold_dt)
             stk_by_min = {minute_utc(sold_dt): live_stk} if live_stk is not None else {}
+            # Seed in-memory stock closes across [eff_purchased_dt, sold_dt] for accurate tooltip context
+            coord = getattr(self, "_coordinator", None)
+            if coord is not None and eff_und:
+                kin_map = getattr(coord, "kinematics_history", None) or {}
+                s_min_k = minute_utc(eff_purchased_dt)
+                e_min_k = minute_utc(sold_dt)
+                for prov in _provider_priority_order():
+                    for h in kin_map.get((prov, eff_und), []) or []:
+                        hm = _hist_minute_utc(h)
+                        hc = _opt_safe_float(h.get("close"), None)
+                        if hm is not None and hc is not None and hc > 0 and s_min_k <= hm <= e_min_k:
+                            stk_by_min.setdefault(hm, float(hc))
+
+            # Immediately hydrate from local live marks (positions/seller logs + persisted cache) if sparse
+            local_marks = {}
+            expected_mins = max(1, int(hold_minutes) + 1)
+            if len(base_history) < expected_mins:
+                try:
+                    local_marks = self._load_live_marks_map(
+                        {sym: (eff_purchased_dt, sold_dt)},
+                        entry_prices_by_sym={sym: eff_entry},
+                    ).get(sym, {})
+                except Exception:
+                    local_marks = {}
+
             rebuilt_hist = self._fill_minute_gaps(
                 base_history,
                 eff_purchased_dt,
@@ -1750,7 +2186,36 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                 bar_prices_by_min={},
                 stock_prices_by_min=stk_by_min,
                 is_closed=True,
+                live_marks_by_min=local_marks,
             )
+
+            carry_only_pts = sum(
+                1 for pt in rebuilt_hist if pt.get("source") == "carry_forward"
+            )
+            needs_enrichment = bool(
+                self._trading_client is not None
+                and (
+                    hold_minutes < 0.5
+                    or not eff_buy_order_id
+                    or carry_only_pts > 0
+                    or len(rebuilt_hist) <= 2
+                )
+            )
+
+            buy_snap = (
+                dict(open_entry.get("parms_snapshot"))
+                if (open_entry and isinstance(open_entry.get("parms_snapshot"), dict))
+                else None
+            )
+            buy_snap_id = (
+                (open_entry.get("parms_snapshot_id") if open_entry else None)
+                or (buy_snap.get("parms_snapshot_id") if buy_snap else None)
+            )
+            if buy_snap is None and not buy_snap_id:
+                rec_buy_snap = _resolve_parms_snapshot_for_timestamp(eff_purchased_dt)
+                if isinstance(rec_buy_snap, dict):
+                    buy_snap = rec_buy_snap
+                    buy_snap_id = rec_buy_snap.get("parms_snapshot_id")
 
             closed_record = {
                 "trade_id": trade_id,
@@ -1784,21 +2249,8 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     if open_entry and open_entry.get("history_source")
                     else "live+sell"
                 ),
-                "parms_snapshot_buy_id": (
-                    open_entry.get("parms_snapshot_id")
-                    or (
-                        open_entry.get("parms_snapshot", {}).get("parms_snapshot_id")
-                        if isinstance(open_entry.get("parms_snapshot"), dict)
-                        else None
-                    )
-                    if open_entry
-                    else None
-                ),
-                "parms_snapshot_buy": (
-                    dict(open_entry.get("parms_snapshot"))
-                    if (open_entry and isinstance(open_entry.get("parms_snapshot"), dict))
-                    else None
-                ),
+                "parms_snapshot_buy_id": buy_snap_id,
+                "parms_snapshot_buy": buy_snap,
                 "parms_snapshot_id": None,
                 "parms_snapshot": None,
                 "pre_entry_history": pre_hist,
@@ -1840,6 +2292,8 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                         open_entry["market_value"] - open_entry["cost_basis"], 2
                     )
         self._persist_option_prices_cache(force=True)
+        if needs_enrichment:
+            self._schedule_closed_trade_enrichment(trade_id)
         return closed_record
 
     def update_sell_fill(self, order_id, filled_price, filled_at=None):

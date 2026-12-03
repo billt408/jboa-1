@@ -72,9 +72,9 @@
                     Docs
                 </button>
 
-                <button id="btnAnalyzeDay" onclick="openAnalyzeDayModal()" class="hidden px-2.5 py-1 bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 hover:text-white border border-amber-500/40 rounded-lg text-xs font-semibold transition flex items-center gap-1" title="Analyze all round-trip trades executed on a specific trading day using Find Best logic">
+                <button id="btnAnalyzeDay" onclick="openAnalyzeDayModal()" class="hidden px-2.5 py-1 bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 hover:text-white border border-amber-500/40 rounded-lg text-xs font-semibold transition flex items-center gap-1" title="Analyze all round-trip trades executed in the selected date range using Find Best logic">
                     <svg class="w-3.5 h-3.5 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
-                    Analyze Day
+                    Analyze Trades
                 </button>
 
                 <button id="btnRefresh" onclick="fetchAllData(true)" class="p-1 bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-200 border border-slate-700 rounded-lg transition" title="Refresh Now">
@@ -735,12 +735,17 @@
                         </div>
 
                         <div id="optionSellerDynamicRulesRow" class="p-2 rounded-xl bg-slate-950/50 border border-slate-800/80 space-y-1.5">
-                            <div class="flex justify-between items-center gap-2">
-                                <span class="text-slate-300 font-medium flex items-center gap-1.5 min-w-0">
+                            <div class="flex justify-between items-center gap-1.5">
+                                <span onclick="openDynamicExitRulesModal()" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openDynamicExitRulesModal();}" title="Open live Dynamic Exit Rules &amp; parms.ini positioning map" class="cursor-pointer text-slate-300 hover:text-white font-medium flex items-center gap-1.5 min-w-0 transition">
                                     <span class="truncate">Dynamic Exit Rules</span>
                                     <span id="optionSellerDynamicRulesBadge" class="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 font-semibold uppercase tracking-wide shrink-0">OFF</span>
                                 </span>
-                                <span id="optionSellerDynamicRulesMeta" class="mono text-[10px] text-slate-400 truncate text-right">static rules</span>
+                                <div class="flex items-center gap-1.5 shrink-0">
+                                    <span id="optionSellerDynamicRulesMeta" class="mono text-[10px] text-slate-400 truncate text-right">static rules</span>
+                                    <button type="button" onclick="openDynamicExitRulesModal()" title="Visualize active [option_seller] parms.ini thresholds &amp; minute-by-minute contract progress" class="px-1.5 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[9.5px] font-semibold mono transition whitespace-nowrap">
+                                        Visualize Parms
+                                    </button>
+                                </div>
                             </div>
                             <div id="optionSellerDynamicRulesBody" class="space-y-1 text-[10px] mono text-slate-400"></div>
                         </div>
@@ -869,19 +874,34 @@
                     </div>
                 </div>
 
-                <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[280px]">
+                <div class="flex flex-wrap items-center justify-end gap-2 ml-auto">
                     <span id="optProviderBadge" class="text-[10px] mono px-2 py-0.5 rounded bg-slate-900 text-indigo-300 border border-indigo-500/40 uppercase">broker</span>
                     <span id="optBackfillBadge" class="text-[10px] mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">backfill: idle</span>
-                    <button id="btnOptSyncAlpaca" onclick="refreshOptionHistoryFromAlpaca()" class="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/40 text-[11px] font-semibold transition">
-                        Sync Broker History
-                    </button>
-                    <button id="btnOptDrilldownBuySellLog" type="button" onclick="openOptionLogDetailsFromDrilldown()" class="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 hover:text-white border border-emerald-500/40 text-[11px] font-semibold mono transition whitespace-nowrap" title="View triggering BUY &amp; SELL log entries (&plusmn;3 rows before &amp; after) for the selected trade">
-                        Buy/Sell Log Details
-                    </button>
-                    <button id="btnOptDrilldownFindBest" type="button" onclick="openFindBestFromDrilldown()" class="hidden px-2.5 py-1 rounded-lg bg-amber-600/20 hover:bg-amber-600/40 text-amber-300 hover:text-white border border-amber-500/40 text-[11px] font-semibold mono transition whitespace-nowrap" title="Analyze option chain data &amp; dynamic rules for this open or closed contract to find peak exit and tune parms.ini">
-                        Find Best
-                    </button>
-                    <button onclick="closeOptionDrilldown()" class="ml-auto shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
+                    <div id="optHeaderActionsWrap" class="relative" data-action-menu-wrap="optHeaderActionsMenu">
+                        <button id="btnOptHeaderActions" type="button" onclick="toggleActionMenu('optHeaderActionsMenu', event)" aria-haspopup="menu" aria-expanded="false" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 hover:border-cyan-500/50 text-[11px] font-semibold mono transition inline-flex items-center gap-1.5 whitespace-nowrap">
+                            <span>Actions</span>
+                            <span class="text-[9px] text-cyan-300">&#9662;</span>
+                        </button>
+                        <div id="optHeaderActionsMenu" data-action-menu role="menu" class="hidden absolute right-0 mt-1.5 w-60 rounded-xl bg-slate-950 border border-slate-700/90 shadow-2xl shadow-black/75 py-1 z-[80] text-[11px] mono">
+                            <button id="btnOptSyncAlpaca" type="button" role="menuitem" onclick="closeAllActionMenus(); refreshOptionHistoryFromAlpaca()" class="w-full text-left px-3 py-2 text-indigo-300 hover:bg-indigo-600/20 hover:text-white flex items-center justify-between gap-2 transition">
+                                <span id="optSyncAlpacaLabel">Sync Broker History</span>
+                                <span class="text-[9.5px] text-slate-500 shrink-0">sync</span>
+                            </button>
+                            <button id="btnOptDrilldownBuySellLog" type="button" role="menuitem" onclick="closeAllActionMenus(); openOptionLogDetailsFromDrilldown()" class="w-full text-left px-3 py-2 text-emerald-300 hover:bg-emerald-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="View triggering BUY &amp; SELL log entries (&plusmn;3 rows before &amp; after) for the selected trade">
+                                <span>Buy/Sell Log Details</span>
+                                <span class="text-[9.5px] text-slate-500 shrink-0">&plusmn;3 logs</span>
+                            </button>
+                            <button id="btnOptDrilldownFindBest" type="button" role="menuitem" onclick="closeAllActionMenus(); openFindBestFromDrilldown()" class="hidden w-full text-left px-3 py-2 text-amber-300 hover:bg-amber-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="Analyze option chain data &amp; dynamic rules for this open or closed contract to find peak exit and tune parms.ini">
+                                <span>Find Best</span>
+                                <span class="text-[9.5px] text-slate-500 shrink-0">tune</span>
+                            </button>
+                            <button id="btnOptDrilldownExitMap" type="button" role="menuitem" onclick="closeAllActionMenus(); openDynamicExitRulesFromDrilldown()" class="w-full text-left px-3 py-2 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="Visualize active [option_seller] parms.ini thresholds &amp; minute-by-minute P/L overlay">
+                                <span>Visualize Parms</span>
+                                <span class="text-[9.5px] text-slate-500 shrink-0">ladder</span>
+                            </button>
+                        </div>
+                    </div>
+                    <button onclick="closeOptionDrilldown()" class="shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
                 </div>
             </div>
 
@@ -927,6 +947,53 @@
                 <div id="optContractDetailPane" class="flex-1 min-w-0 overflow-y-auto p-4 sm:p-5 space-y-4">
                     <div class="text-xs text-slate-500 text-center py-12">Select a contract on the left to inspect its minute-by-minute price &amp; P/L chart.</div>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Live Dynamic Exit Rules & parms.ini Positioning Map Modal -->
+    <div id="dynamicExitRulesModal" onclick="if(event.target===this) closeDynamicExitRulesModal()" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-[65] hidden flex items-center justify-center p-3 sm:p-5">
+        <div class="bg-slate-900 border border-cyan-500/35 rounded-2xl max-w-[96vw] xl:max-w-[1480px] w-full max-h-[93vh] flex flex-col shadow-2xl overflow-hidden">
+            <div class="px-5 py-3 bg-slate-950/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 shrink-0">
+                <div class="flex flex-wrap items-center gap-3 min-w-0">
+                    <div>
+                        <h3 class="text-sm font-bold text-white flex flex-wrap items-center gap-2">
+                            <span class="w-2.5 h-2.5 rounded-full bg-cyan-400"></span>
+                            <span>Dynamic Exit Rules &amp; Active parms.ini Map</span>
+                            <span id="dynExitMapModeBadge" class="text-[9.5px] px-2 py-0.5 rounded border font-bold uppercase mono bg-slate-800 text-slate-300 border-slate-700">--</span>
+                            <span class="nasdaq-panel-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80" title="Latest NASDAQ proxy price &amp; daily % vs previous close">__NASDAQ_SYMBOL__ --</span>
+                            __INSTANCE_OWNER_PANEL_TAG_HTML__
+                        </h3>
+                        <p id="dynExitMapSubtitle" class="text-[11px] text-slate-400">Live [option_seller] threshold ladder, parameter relationships, Tier 0–5 evaluation order, and minute-by-minute contract P/L tracking</p>
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[280px]">
+                    <div class="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1">
+                        <span class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Contract:</span>
+                        <select id="dynExitMapContractSelect" onchange="selectDynamicExitMapTarget(this.value)" class="bg-slate-950 text-cyan-200 mono text-[11px] rounded px-2 py-0.5 border border-slate-700 focus:outline-none focus:border-cyan-500 max-w-[260px]">
+                            <option value="__rules_only__">No Contract (Thresholds Only)</option>
+                        </select>
+                    </div>
+                    <div id="dynExitMapParmsToggle" class="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-[10.5px] mono" title="Switch between the parms.ini recorded at the time of this contract vs. your active live parms.ini (keeps the Contract P/L line plotted)">
+                        <span class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold font-sans">Parms:</span>
+                        <div class="flex items-center rounded bg-slate-950 border border-slate-800 p-0.5">
+                            <button id="btnDynExitParmsTrade" type="button" onclick="setDynamicExitMapParmsSource('trade')" class="px-2 py-0.5 rounded font-semibold transition text-slate-400 hover:text-white">At-Trade</button>
+                            <button id="btnDynExitParmsLive" type="button" onclick="setDynamicExitMapParmsSource('live')" class="px-2 py-0.5 rounded font-semibold transition bg-cyan-600/25 text-cyan-200 border border-cyan-500/40">Active parms.ini</button>
+                        </div>
+                    </div>
+                    <div class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-400 inline-flex items-center gap-1.5" title="Time remaining until next 1-minute bar finalization">
+                        <span>Next Minute:</span>
+                        <span id="dynExitMapMinuteCountdown" class="mono font-semibold text-amber-300">--s</span>
+                    </div>
+                    <span id="dynExitMapSyncBadge" class="text-[10px] mono px-2 py-0.5 rounded bg-emerald-950/50 text-emerald-300 border border-emerald-700/50">1m live sync</span>
+                    <button type="button" onclick="refreshDynamicExitRulesModal()" class="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/40 text-[11px] font-semibold transition">
+                        Refresh
+                    </button>
+                    <button type="button" onclick="closeDynamicExitRulesModal()" class="ml-auto shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
+                </div>
+            </div>
+            <div id="dynExitMapBody" class="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
+                <div class="text-xs text-slate-500 text-center py-12 mono">Loading active [option_seller] exit rules and contract telemetry...</div>
             </div>
         </div>
     </div>

@@ -17,6 +17,85 @@
 
 ---
 
+## `v0.1.79` — 2026-12-03
+- **Fixed `0m` Hold Collapse & Missing Minute Bars on Dynamic Exit Rules Chart (`multiStreamRSI.py`, `lib/multistream/trackers/history_tracker.py`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Broker Buy-Fill Reconciliation & Earliest Buy Timestamp Preservation (`history_tracker.py`):** Fixed `_reconcile_missing_open_contract()` so external/manual broker sells match the preceding filled `buy` order from the same broker query instead of stopping on the `sell` order; updated `record_positions_snapshot()` to look up known local/broker buy timestamps before defaulting to detection time; and updated `record_sell()` to preserve the earliest true `purchased_at` timestamp (preventing post-restart detection timestamps from collapsing multi-minute holds into `0m` / 2 bars).
+  - **Automatic Post-Sell 1m Bar Enrichment (`history_tracker.py`):** `record_sell()` now immediately hydrates local live marks and schedules non-blocking background broker order + 1m option/stock bar enrichment whenever a closed trade has sparse or carry-forward bars, populating the full minute-by-minute curve without requiring a manual `Sync Broker History` click.
+  - **Defensive Frontend Hold-Span Plotting (`trade_modals.js`):** `_buildDynamicExitRulesChartSvg()` and `renderDynamicExitRulesModal()` now compute the effective buy timestamp from the earliest available trade/bar timestamp and reconcile closed hold duration against `(sold_at_utc - purchased_at_utc)` and history span so trajectories never clamp into a vertical line at `0m`. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.78` — 2026-12-02
+- **Bidirectional Hover & Click-to-Pin Cross-Highlighting on Dynamic Exit Rules Map (`multiStreamRSI.py`, `lib/multistream/templates/static/dashboard.css`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Right → Left Emphasis & Contextual Popup (`trade_modals.js`, `dashboard.css`):** Hovering any **Evaluation Priority Order** card (`TIER 0` through `TIER 5`) or **Execution Loop** card (`5s` / `1m`) illuminates and thickens every matching threshold line, badge, curved Break-Even arc, shaded zone, and `EOD HH:MM ET` marker on the left SVG chart while dimming unrelated elements and showing a contextual relationship popup (`#dynExitMapLinkPopup`).
+  - **Left → Right Emphasis & Sub-Parameter Highlighting (`trade_modals.js`, `dashboard.css`):** Hovering any left-side SVG threshold badge, horizontal line, Break-Even arc, `0-Nm GRACE` box, `Stagnant Zone` pill, `EOD` marker, or top mini-legend chip pops forward the matching Tier card(s) on the right with an inline match pill (e.g. `← RATCHET Tier2 +8%`) and highlights the exact matching sub-parameter (`dynamic_ratchet_tiers`, `Break-Even`, `Static TS`, or `min_hold_minutes`). Clicking any item pins/unpins the focus across 2.5s live polls. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.77` — 2026-12-02
+- **Consolidated Dropdown Action Menus on Option Buyer/Seller Drilldown Modal (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Option Drilldown Header `Actions ▾` Menu (`dashboard.html`, `trade_modals.js`):** Consolidated `Sync Broker History`, `Buy/Sell Log Details`, `Find Best`, and `Visualize Parms` into a single compact dropdown menu (`#optHeaderActionsMenu`) so the modal header stays single-line while preserving dynamic broker labels, `FINDBEST_ENABLED` gating, and disabled states.
+  - **Dynamic Exit Rules Card `Actions ▾` Menu (`trade_modals.js`):** Consolidated `Visualize Parms` and `Inspect in Find Best` on the open-contract Dynamic Exit Rules card into a dedicated dropdown menu (`#optDynCardActionsMenu`) powered by a shared `toggleActionMenu()` / `closeAllActionMenus()` controller with outside-click, `Escape`-key dismissal, and open-state preservation across 2.5s live polls. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.76` — 2026-12-02
+- **Keep Contract 1m P/L% Line Plotted When Switching to Active `parms.ini` (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Fix Initial-Open Race Condition (`trade_modals.js`):** Stopped `renderDynamicExitRulesModal()` from locking `_dynExitMapSelectedTarget` to `__rules_only__` before `/api/option-history` finishes loading, so opening **Visualize Parms** from the main dashboard immediately auto-selects the first open/closed contract and renders its Contract 1m P/L% line.
+  - **Separate `Contract:` vs. `Parms: At-Trade | Active parms.ini` Controls (`dashboard.html`, `trade_modals.js`):** Renamed the `CONTRACT:` fallback entry from `Active parms.ini Rules Only` to `No Contract (Thresholds Only)`, explicitly labeled the header parms switch **`Parms: [At-Trade | Active parms.ini]`**, and auto-restored the last selected contract whenever switching `Parms` source so viewing a contract against the active `parms.ini` always plots the Contract 1m P/L% line. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.75` — 2026-12-02
+- **Preserve At-Trade `parms.ini` Snapshots Across Restarts/Backfill & Recover Missing Historical Snapshots (`multiStreamRSI.py`, `lib/multistream/parms_snapshots.py`, `lib/multistream/config.py`, `lib/multistream/trackers/history_backfill.py`, `lib/multistream/trackers/history_tracker.py`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Fix `startup_backfill()` Wiping `parms_snapshot` (`history_backfill.py`):** Preserved `parms_snapshot_id`, `parms_snapshot`, `parms_snapshot_buy_id`, and `parms_snapshot_buy` when rebuilding open and closed contracts during startup backfill / `Sync Broker History` so restarting after editing `lib/parms.ini` never strips historical snapshots from past trades.
+  - **Chronological Snapshot Timeline & Automatic Timestamp Recovery (`parms_snapshots.py`, `config.py`, `history_tracker.py`, `history_backfill.py`):** Added an append-only `logs/parms_snapshots/snapshot_history.jsonl` activation log and `_resolve_parms_snapshot_for_timestamp(target_ts)` helper that automatically recovers the exact historical `parms_<id>.json` active at a contract's buy/sell timestamp (never attaching snapshots created after the trade), restoring At-Trade `parms.ini` snapshots for trades previously wiped by backfill. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.74` — 2026-12-02
+- **At-Trade vs. Current Live `parms.ini` Snapshot Support in Dynamic Exit Rules Map (`multiStreamRSI.py`, `lib/multistream/web/admin_server.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Automatic At-Trade Snapshot Loading (`trade_modals.js`, `admin_server.py`):** Closed contracts now automatically plot the exact `[option_seller]` `parms.ini` snapshot recorded at trade time (`parms_snapshot` / `parms_snapshot_buy` on the contract, lazily hydrated with full INI keys via `/api/parms-snapshot?id=<id>`), while open contracts default to Current Live `parms.ini`. Exposed active `parms_snapshot_id` inside `/cli/status` (`exit_rules_config`).
+  - **`At-Trade` / `Current Live` Toggle & Parameter Diff Summary (`dashboard.html`, `trade_modals.js`):** Added a header toggle and contract-banner source badge so operators can switch in one click between the contract's historical At-Trade snapshot and a Current Live what-if overlay, plus an automatic parameter diff summary listing every `key: tradeVal → liveVal` change since the trade. Legacy contracts without a recorded snapshot fall back gracefully to Current Live with a clear badge. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.73` — 2026-12-02
+- **Dynamic Exit Rules & Active `parms.ini` Map Panel Labels & Star Markers (`multiStreamRSI.py`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Expanded Descriptive Labels (`trade_modals.js`):** Renamed chart and priority-card labels to `HARD Stop-Loss`, `SOFT Stop-Loss`, `Break-Even`, `Break-Even Floor`, `WALL Profit-Target`, `RSI Take-Profit MIN`, `RATCHET Tier1`/`Tier2`/… (replacing `T1`/`T2`/…), and `EOD Flatten [Exit all Open contracts]`, and widened the right-hand SVG badge boxes so labels and `key=<value>` parameters render cleanly without overlap.
+  - **5-Point Star Markers (`trade_modals.js`):** Replaced circular point markers on the Dynamic Exit Rules SVG chart (entry Buy, closed Exit / live point, awaiting-1m point, and hover crosshair marker) with 5-point SVG stars (`_dynExitStarPoints` / `svgStarPoints`) matching the Buy/Sell star style on the other dashboard charts, and added `★ Buy` / `★ Exit` legend entries. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.72` — 2026-12-02
+- **Dynamic Exit Rules Modal Polish: Persistent Hover Readout, `Visualize Parms` Rename & `key=<value>` Parameter Tags (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Persistent Hover Readout & Crosshair (`trade_modals.js`):** Tracked active hover index (`_dynExitMapActiveHoverIdx`), skipped no-op `body.innerHTML` replacements when modal markup is unchanged across 2.5s background polls, preserved scroll position when new bars arrive, and re-applied `_applyDynExitMapHoverByIndex()` immediately so the hover readout bar and SVG crosshair stay visible continuously instead of vanishing after ~2 seconds.
+  - **Renamed `Exit Map` Buttons to `Visualize Parms` (`dashboard.html`, `trade_modals.js`):** Updated all three launch buttons (sidebar Dynamic Exit Rules card, Option Buyer/Seller drilldown header, and open-contract Dynamic Exit Rules banner) to **`Visualize Parms`**.
+  - **Inline `=<current value>` on All Parameter Tags (`trade_modals.js`):** Updated `pTag(name, val)` and all SVG threshold callout/zone labels to render `(<parameter>=<current value>)` across Tiers 0–5, Execution Loops, and the live threshold ladder. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.71` — 2026-12-02
+- **Live Dynamic Exit Rules & Active `parms.ini` Positioning Map Modal (`multiStreamRSI.py`, `lib/multistream/web/admin_server.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/trade_modals.js`, `lib/multistream/templates/static/app.js`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Live `[option_seller]` Telemetry Config (`admin_server.py`):** Exposed read-only `exit_rules_config` inside `/cli/status` (`option_seller`) containing all active `[option_seller]` `parms.ini` exit thresholds (`profit_target_*`, `rsi_high`, `take_profit_*`, `trailing_*`, `dynamic_*`, `stop_loss_*`, `min_hold_minutes`, `stagnant_exit_*`, `eod_flatten_*`, and `fast_pnl_exit_enabled`).
+  - **Interactive Exit Rules Ladder & Minute-by-Minute Contract Chart (`dashboard.html`, `trade_modals.js`, `app.js`, `analytics_modals.js`):** Added **`Exit Map`** triggers on the sidebar **Dynamic Exit Rules** card, the Option Buyer/Seller drilldown header, and the open-contract Dynamic Exit Rules panel opening `#dynamicExitRulesModal`. Plots every active `[option_seller]` threshold with its exact `parms.ini` parameter name, overlays the selected open or closed contract's live minute-by-minute P/L% curve with interactive hover crosshair & armed trailing-stop floor, auto-refreshes live on every `/cli/status` + `/api/option-history` poll, and renders Tier 0–5 evaluation priority cards (every item annotated with its exact `parms.ini` key names) plus live config interaction diagnostics. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.70` — 2026-12-02
+- **Rename Header `Analyze Day` Button to `Analyze Trades` (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `docs/FRONTEND_DASHBOARD.md`):**
+  - Renamed the `#btnAnalyzeDay` top-header button label from **`Analyze Day`** to **`Analyze Trades`** (and updated its tooltip to reflect date-range analysis) while preserving `[dashboard] analyze_day`, `/api/analyze-day`, and all modal/backend behavior intact. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.69` — 2026-12-02
+- **Minute-by-Minute Ledger Log Alignment, Priority Ordering & Clean Sub-Row Formatting (`multiStreamRSI.py`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Exact Bar-Minute Alignment (`trade_modals.js`):** Updated `_groupLedgerLogsByMinute()` to key `OPTION_BUY_ANALYSIS` and `OPTION_SELL_ANALYSIS` entries (plus companion `STOP_LOSS_WATCH` / `HOLD_GRACE` / `TRAILING_HOLD` lines logged within ±3s) by their evaluated bar `minute` rather than wall-clock finalization write time, eliminating the +1-minute offset so each bar's P/L% matches its exact evaluation row.
+  - **Decision Priority Ordering & Noise Filtering (`trade_modals.js`):** Filtered internal `*_CHAIN_CAPTURED` snapshot lines out of the merged Buy/Sell log ledger and ranked same-minute events by decision priority (`ORDER_SUBMITTED` → `QUALIFIED_SUBMITTED` → `LIMIT_CANCELED`/`FAILED` → `ANALYSIS` → `WATCH`/`HOLD`) so `ORDER_SUBMITTED` aligns directly inline with the `fill` bar.
+  - **Clean Sub-Row Timestamps:** Removed the stray `&lfloor;` (`⌊`) bracket prefix from same-minute continuation rows, showing a clean right-aligned `HH:MM:SS` timestamp instead. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
 ## `v0.1.68` — 2026-12-02
 - **Option Buyer/Seller (1m Sync) Panel Layout & Merged Minute-by-Minute Buy/Sell Logs (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
   - **Right-Aligned Close Button & Expanded Panel Width (`dashboard.html`):** Pinned the `×` close button flush to the far-right edge of the Option Buyer/Seller drilldown modal header (`flex-1` action toolbar + `ml-auto shrink-0`), widened the modal container to `max-w-[96vw] xl:max-w-[1440px]`, and tightened the left contract list sidebar (`lg:w-64 xl:w-72`) to give the chart and history ledger more horizontal breathing room.

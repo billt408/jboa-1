@@ -14,7 +14,7 @@ import logging
 import os
 import re
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -241,6 +241,39 @@ def _persist_full_parms_snapshot(cfg=None, ini_path=None):
                 tmp_ini.write_text(redacted_ini_text, encoding="utf-8")
                 os.replace(tmp_ini, ini_out_path)
                 wrote_new = True
+            # Record chronological activation timeline so reverts/restarts map timestamps accurately
+            try:
+                hist_path = snap_dir / "snapshot_history.jsonl"
+                now_iso = datetime.now(UTC).isoformat()
+                should_append = True
+                if hist_path.is_file():
+                    try:
+                        lines = hist_path.read_text(encoding="utf-8").splitlines()
+                        if lines:
+                            last_rec = json.loads(lines[-1])
+                            if isinstance(last_rec, dict) and last_rec.get("snapshot_id") == snap_id:
+                                last_ts = last_rec.get("ts_utc")
+                                if last_ts:
+                                    last_dt = datetime.fromisoformat(str(last_ts).replace("Z", "+00:00"))
+                                    if abs((datetime.now(UTC) - last_dt).total_seconds()) < 5.0:
+                                        should_append = False
+                    except Exception:
+                        should_append = True
+                if should_append:
+                    with hist_path.open("a", encoding="utf-8") as fh:
+                        fh.write(
+                            json.dumps(
+                                {
+                                    "ts_utc": now_iso,
+                                    "snapshot_id": snap_id,
+                                    "app_version": str(_cfg.APP_VERSION),
+                                },
+                                separators=(",", ":"),
+                            )
+                            + "\n"
+                        )
+            except Exception as hist_exc:
+                logging.warning("PARMS_SNAPSHOT_HISTORY_WRITE_ERROR detail=%s", hist_exc)
 
         if wrote_new:
             logging.info(
@@ -343,6 +376,111 @@ def _capture_active_trade_parms_snapshot():
     return out
 
 
+def _parse_snapshot_utc(ts_val) -> Optional[datetime]:
+    """Parse an ISO-8601 timestamp string or datetime into a UTC-aware datetime."""
+    if isinstance(ts_val, datetime):
+        return ts_val.astimezone(UTC) if ts_val.tzinfo else ts_val.replace(tzinfo=UTC)
+    if not ts_val:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(ts_val).strip().replace("Z", "+00:00"))
+        return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
+    except Exception:
+        return None
+
+
+def _compact_trade_snapshot_from_full(full_snap: dict, recovered: bool = False) -> dict:
+    """Convert a persisted full parms_<id>.json dict into the compact trade-level snapshot dict."""
+    sid = str(full_snap.get("snapshot_id") or "").strip().lower() or None
+    out = {
+        "parms_snapshot_id": sid,
+        "parms_snapshot_file": f"logs/parms_snapshots/parms_{sid}.json" if sid else None,
+        "app_version": str(full_snap.get("app_version") or ""),
+        "captured_at_utc": full_snap.get("created_at_utc") or datetime.now(UTC).isoformat(),
+    }
+    if recovered:
+        out["recovered_by_timestamp"] = True
+    atp = full_snap.get("active_trading_parms")
+    if isinstance(atp, dict):
+        out.update(atp)
+    return out
+
+
+def _resolve_parms_snapshot_for_timestamp(target_ts) -> Optional[dict]:
+    """Recover the redacted parms.ini snapshot that was active at ``target_ts``.
+
+    Checks ``logs/parms_snapshots/snapshot_history.jsonl`` first (exact chronological
+    activation log), then falls back to scanning ``logs/parms_snapshots/parms_*.json``
+    by ``created_at_utc`` (or file mtime). Never returns a snapshot created strictly
+    after ``target_ts`` (plus a 5-second clock-jitter buffer).
+    """
+    target_dt = _parse_snapshot_utc(target_ts)
+    if target_dt is None:
+        return None
+    cutoff_dt = target_dt + timedelta(seconds=5)
+    try:
+        snap_dir = _get_parms_snapshots_dir()
+        if not snap_dir.is_dir():
+            return None
+
+        # 1) Check exact activation timeline (snapshot_history.jsonl) first
+        hist_path = snap_dir / "snapshot_history.jsonl"
+        best_hist_dt = None
+        best_hist_id = None
+        if hist_path.is_file():
+            try:
+                for line in hist_path.read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    if not isinstance(rec, dict):
+                        continue
+                    sid = str(rec.get("snapshot_id") or "").strip().lower()
+                    ts_dt = _parse_snapshot_utc(rec.get("ts_utc"))
+                    if not sid or ts_dt is None or not _PARMS_SNAPSHOT_ID_RE.fullmatch(sid):
+                        continue
+                    if ts_dt <= cutoff_dt and (best_hist_dt is None or ts_dt >= best_hist_dt):
+                        best_hist_dt = ts_dt
+                        best_hist_id = sid
+            except Exception as exc:
+                logging.warning("PARMS_SNAPSHOT_HISTORY_READ_ERROR detail=%s", exc)
+
+        if best_hist_id:
+            loaded = _load_parms_snapshot_by_id(best_hist_id)
+            if isinstance(loaded, dict):
+                return _compact_trade_snapshot_from_full(loaded, recovered=True)
+
+        # 2) Fallback: scan persisted parms_*.json files by created_at_utc (<= target_dt)
+        best_file_dt = None
+        best_file_snap = None
+        for p in snap_dir.glob("parms_*.json"):
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    continue
+                sid = str(data.get("snapshot_id") or "").strip().lower()
+                if not sid or not _PARMS_SNAPSHOT_ID_RE.fullmatch(sid):
+                    continue
+                snap_dt = _parse_snapshot_utc(data.get("created_at_utc"))
+                if snap_dt is None:
+                    snap_dt = datetime.fromtimestamp(p.stat().st_mtime, tz=UTC)
+                if snap_dt <= cutoff_dt and (best_file_dt is None or snap_dt >= best_file_dt):
+                    best_file_dt = snap_dt
+                    best_file_snap = data
+            except Exception:
+                continue
+
+        if best_file_snap is not None:
+            return _compact_trade_snapshot_from_full(best_file_snap, recovered=True)
+    except Exception as exc:
+        logging.warning("PARMS_SNAPSHOT_RESOLVE_TS_ERROR detail=%s", exc)
+    return None
+
+
 __all__ = [
     "_PARMS_SNAPSHOT_LOCK",
     "_ACTIVE_PARMS_SNAPSHOT_MEMO",
@@ -358,4 +496,5 @@ __all__ = [
     "_load_parms_snapshot_by_id",
     "_list_parms_snapshots",
     "_capture_active_trade_parms_snapshot",
+    "_resolve_parms_snapshot_for_timestamp",
 ]

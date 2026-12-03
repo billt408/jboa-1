@@ -2382,6 +2382,11 @@ document.addEventListener('keydown', (e) => {
             closeOptionLogDetailsModal();
             return;
         }
+        const dynExitModal = document.getElementById('dynamicExitRulesModal');
+        if (dynExitModal && !dynExitModal.classList.contains('hidden')) {
+            if (typeof closeDynamicExitRulesModal === 'function') closeDynamicExitRulesModal();
+            return;
+        }
         const modal = document.getElementById('optionDrilldownModal');
         if (modal && !modal.classList.contains('hidden')) {
             closeOptionDrilldown();

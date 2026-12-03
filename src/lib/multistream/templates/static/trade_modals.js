@@ -301,7 +301,53 @@ async function openOptionDrilldown(mode = 'buyer', focusContract = null) {
     await fetchOptionHistory();
 }
 
+let _openActionMenuId = null;
+
+function closeAllActionMenus() {
+    _openActionMenuId = null;
+    if (typeof document === 'undefined' || !document.querySelectorAll) return;
+    document.querySelectorAll('[data-action-menu]').forEach((el) => {
+        el.classList.add('hidden');
+    });
+    document.querySelectorAll('[aria-haspopup="menu"]').forEach((btn) => {
+        btn.setAttribute('aria-expanded', 'false');
+    });
+}
+
+function toggleActionMenu(menuId, evt) {
+    if (evt && typeof evt.stopPropagation === 'function') evt.stopPropagation();
+    const menu = document.getElementById(menuId);
+    if (!menu) return;
+    const willOpen = menu.classList.contains('hidden');
+    closeAllActionMenus();
+    if (willOpen) {
+        menu.classList.remove('hidden');
+        _openActionMenuId = menuId;
+        const wrap = menu.parentElement;
+        const trigger = wrap ? wrap.querySelector('[aria-haspopup="menu"]') : null;
+        if (trigger) trigger.setAttribute('aria-expanded', 'true');
+    }
+}
+
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function' && !window._jboaActionMenuListenersBound) {
+    window._jboaActionMenuListenersBound = true;
+    document.addEventListener('click', (evt) => {
+        if (!_openActionMenuId) return;
+        const target = evt && evt.target;
+        if (target && typeof target.closest === 'function' && target.closest('[data-action-menu-wrap]')) {
+            return;
+        }
+        closeAllActionMenus();
+    });
+    document.addEventListener('keydown', (evt) => {
+        if (evt && evt.key === 'Escape' && _openActionMenuId) {
+            closeAllActionMenus();
+        }
+    });
+}
+
 function closeOptionDrilldown() {
+    closeAllActionMenus();
     window._optPanState.dragState.active = false;
     window._optPanState.rangeDragging = false;
     if (_optLedgerLogsAbortCtrl) {
@@ -1501,9 +1547,10 @@ function _formatBrokerSyncLabel(provider) {
 
 async function refreshOptionHistoryFromAlpaca() {
     const btn = document.getElementById('btnOptSyncAlpaca');
+    const lbl = document.getElementById('optSyncAlpacaLabel') || btn;
     if (btn) {
         btn.disabled = true;
-        btn.textContent = 'Syncing...';
+        if (lbl) lbl.textContent = 'Syncing...';
     }
     let syncedProv = latestOptionHistory && latestOptionHistory.provider;
     try {
@@ -1528,7 +1575,7 @@ async function refreshOptionHistoryFromAlpaca() {
     } finally {
         if (btn) {
             btn.disabled = false;
-            btn.textContent = _formatBrokerSyncLabel(syncedProv);
+            if (lbl) lbl.textContent = _formatBrokerSyncLabel(syncedProv);
         }
     }
 }
@@ -1573,8 +1620,9 @@ function renderOptionDrilldown() {
         provBadge.textContent = activeProv ? `${activeProv.toUpperCase()}${activeEnv ? ' · ' + activeEnv.toUpperCase() : ''}` : 'BROKER';
     }
     const syncBtn = document.getElementById('btnOptSyncAlpaca');
-    if (syncBtn && !syncBtn.disabled) {
-        syncBtn.textContent = _formatBrokerSyncLabel(activeProv);
+    const syncLbl = document.getElementById('optSyncAlpacaLabel') || syncBtn;
+    if (syncBtn && !syncBtn.disabled && syncLbl) {
+        syncLbl.textContent = _formatBrokerSyncLabel(activeProv);
     }
 
     const bfBadge = document.getElementById('optBackfillBadge');
@@ -1885,7 +1933,22 @@ function renderOptionDrilldown() {
                             <span class="text-[9px] px-1.5 py-0.5 rounded border font-bold ${mb.cls}" title="${escSvg(mb.desc)}">${escSvg(mb.label)}</span>
                             <span class="text-[9px] px-1.5 py-0.5 rounded border font-bold ${sb.cls}">${escSvg(sb.label)}</span>
                         </div>
-                        ${FINDBEST_ENABLED ? `<button type="button" onclick="openFindBestFromDrilldown()" class="px-2 py-0.5 rounded bg-amber-600/20 hover:bg-amber-600/40 text-amber-300 border border-amber-500/40 text-[10px] font-semibold transition">Inspect in Find Best &rarr;</button>` : ''}
+                        <div class="relative shrink-0" data-action-menu-wrap="optDynCardActionsMenu">
+                            <button id="btnOptDynCardActions" type="button" onclick="toggleActionMenu('optDynCardActionsMenu', event)" aria-haspopup="menu" aria-expanded="${_openActionMenuId === 'optDynCardActionsMenu' ? 'true' : 'false'}" class="px-2.5 py-0.5 rounded-md bg-slate-900 hover:bg-slate-800 text-cyan-200 border border-cyan-500/40 text-[10px] font-semibold mono transition inline-flex items-center gap-1.5 whitespace-nowrap">
+                                <span>Actions</span>
+                                <span class="text-[8.5px] text-cyan-400">&#9662;</span>
+                            </button>
+                            <div id="optDynCardActionsMenu" data-action-menu role="menu" class="${_openActionMenuId === 'optDynCardActionsMenu' ? '' : 'hidden '}absolute right-0 mt-1 w-48 rounded-xl bg-slate-950 border border-slate-700/90 shadow-2xl shadow-black/75 py-1 z-[75] text-[10.5px] mono">
+                                <button type="button" role="menuitem" onclick="closeAllActionMenus(); openDynamicExitRulesFromDrilldown()" class="w-full text-left px-3 py-1.5 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition">
+                                    <span>Visualize Parms</span>
+                                    <span class="text-[9px] text-slate-500">&rarr;</span>
+                                </button>
+                                ${FINDBEST_ENABLED ? `<button type="button" role="menuitem" onclick="closeAllActionMenus(); openFindBestFromDrilldown()" class="w-full text-left px-3 py-1.5 text-amber-300 hover:bg-amber-600/20 hover:text-white flex items-center justify-between gap-2 transition">
+                                    <span>Inspect in Find Best</span>
+                                    <span class="text-[9px] text-slate-500">&rarr;</span>
+                                </button>` : ''}
+                            </div>
+                        </div>
                     </div>
                     <div class="grid grid-cols-2 lg:grid-cols-4 gap-2">
                         <div class="px-2.5 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800/80">
@@ -2091,6 +2154,17 @@ function _isActionableLedgerBuy(entry, targetCon) {
     );
 }
 
+function _ledgerEventPriority(entry) {
+    if (!entry) return 99;
+    const dec = String(entry.decision || '').toUpperCase();
+    const ev = String(entry.event || '').toUpperCase();
+    if (dec.startsWith('ORDER_SUBMITTED') || dec.startsWith('DRY_RUN_ORDER') || ev.endsWith('_SUBMITTED') || ev.endsWith('_DRY_RUN')) return 0;
+    if (dec.startsWith('QUALIFIED_SUBMITTED') || dec.startsWith('QUALIFIED_DRY_RUN')) return 1;
+    if (dec.includes('CANCEL') || dec.includes('FAILED') || dec.includes('FILLED_BEFORE_CANCEL')) return 2;
+    if (ev === 'OPTION_SELL_ANALYSIS' || ev === 'OPTION_BUY_ANALYSIS') return 3;
+    return 4;
+}
+
 function _groupLedgerLogsByMinute(entries, selectedItem, allChartPts) {
     const byBarMin = new Map();
     if (!Array.isArray(entries) || !entries.length || !selectedItem) return byBarMin;
@@ -2100,16 +2174,23 @@ function _groupLedgerLogsByMinute(entries, selectedItem, allChartPts) {
     const buyMs = selectedItem.purchased_at_utc ? Date.parse(selectedItem.purchased_at_utc) : NaN;
     const buyMinKey = Number.isFinite(buyMs) ? Math.floor(buyMs / 60000) : null;
 
-    const sellMap = new Map();
-    const buyMap = new Map();
+    // Pass 1: filter relevant entries and index analysis bar minutes so companion lines
+    // emitted during the same 1m evaluation (e.g. STOP_LOSS_WATCH / HOLD_GRACE logged at
+    // HH:MM:04 right next to OPTION_SELL_ANALYSIS minute=HH:(MM-1)) align to the exact bar.
+    const relevant = [];
+    const analysisBarMinByStreamSec = [];
 
     for (const e of entries) {
         if (!e || typeof e !== 'object') continue;
-        let epMs = typeof e.timestamp_epoch_ms === 'number' && Number.isFinite(e.timestamp_epoch_ms) && e.timestamp_epoch_ms > 0
+        const evUpper = String(e.event || '').trim().toUpperCase();
+        const decUpper = String(e.decision || '').trim().toUpperCase();
+        // Skip internal chain-snapshot capture telemetry lines (not trade decisions)
+        if (evUpper.includes('CHAIN_CAPTURED') || decUpper.includes('CHAIN_CAPTURED')) continue;
+
+        const epMs = (typeof e.timestamp_epoch_ms === 'number' && Number.isFinite(e.timestamp_epoch_ms) && e.timestamp_epoch_ms > 0)
             ? e.timestamp_epoch_ms
             : Date.parse(e.minute || e.timestamp || '');
         if (!Number.isFinite(epMs) || epMs <= 0) continue;
-        const minKey = Math.floor(epMs / 60000);
 
         const stream = String(e.stream || '').trim().toUpperCase();
         const eSym = String(e.symbol || '').trim().toUpperCase();
@@ -2119,15 +2200,59 @@ function _groupLedgerLogsByMinute(entries, selectedItem, allChartPts) {
         if (stream === 'SELL') {
             if (hasRealCon && targetCon && eCon !== targetCon) continue;
             if (!hasRealCon && targetSym && eSym !== targetSym) continue;
-            if (!sellMap.has(minKey)) sellMap.set(minKey, []);
-            sellMap.get(minKey).push(e);
         } else if (stream === 'BUY') {
             const symMatch = Boolean(targetSym && eSym === targetSym);
             const conMatch = Boolean(targetCon && hasRealCon && eCon === targetCon);
             if (!symMatch && !conMatch) continue;
-            if (!buyMap.has(minKey)) buyMap.set(minKey, []);
-            buyMap.get(minKey).push(e);
+        } else {
+            continue;
         }
+
+        const rawMinute = e.minute && !['n/a', 'none', 'None'].includes(String(e.minute).trim())
+            ? Date.parse(String(e.minute).trim())
+            : NaN;
+        const explicitBarMin = Number.isFinite(rawMinute) && rawMinute > 0
+            ? Math.floor(rawMinute / 60000)
+            : null;
+
+        if (explicitBarMin !== null && (evUpper === 'OPTION_SELL_ANALYSIS' || evUpper === 'OPTION_BUY_ANALYSIS')) {
+            analysisBarMinByStreamSec.push({ stream, epMs, barMin: explicitBarMin });
+        }
+        relevant.push({ entry: e, stream, epMs, explicitBarMin, evUpper, decUpper });
+    }
+
+    const sellMap = new Map();
+    const buyMap = new Map();
+
+    for (const item of relevant) {
+        let minKey = item.explicitBarMin;
+        if (minKey === null) {
+            const isCompanion = (
+                item.evUpper.includes('WATCH') ||
+                item.evUpper.includes('HOLD') ||
+                item.evUpper.includes('SKIPPED') ||
+                item.decUpper.includes('WATCH') ||
+                item.decUpper.includes('HOLD')
+            );
+            if (isCompanion && analysisBarMinByStreamSec.length > 0) {
+                let bestDiff = 3000; // within 3s of companion analysis log
+                for (const ref of analysisBarMinByStreamSec) {
+                    if (ref.stream !== item.stream) continue;
+                    const diff = Math.abs(ref.epMs - item.epMs);
+                    if (diff <= bestDiff) {
+                        bestDiff = diff;
+                        minKey = ref.barMin;
+                    }
+                }
+            }
+            if (minKey === null) {
+                minKey = Math.floor(item.epMs / 60000);
+            }
+        }
+
+        const targetMap = item.stream === 'SELL' ? sellMap : buyMap;
+        if (!targetMap.has(minKey)) targetMap.set(minKey, []);
+        targetMap.get(minKey).push(item.entry);
     }
 
     const dedupe = (list) => {
@@ -2140,6 +2265,13 @@ function _groupLedgerLogsByMinute(entries, selectedItem, allChartPts) {
             out.push(item);
         }
         return out;
+    };
+
+    const sortSameMinute = (a, b) => {
+        const pa = _ledgerEventPriority(a);
+        const pb = _ledgerEventPriority(b);
+        if (pa !== pb) return pa - pb;
+        return (Number(b.timestamp_epoch_ms) || 0) - (Number(a.timestamp_epoch_ms) || 0);
     };
 
     const barMinKeys = [];
@@ -2171,7 +2303,7 @@ function _groupLedgerLogsByMinute(entries, selectedItem, allChartPts) {
             }
         }
 
-        const merged = dedupe(chosen).sort((a, b) => (Number(b.timestamp_epoch_ms) || 0) - (Number(a.timestamp_epoch_ms) || 0));
+        const merged = dedupe(chosen).sort(sortSameMinute);
         if (merged.length > 0) {
             byBarMin.set(minKey, merged);
         }
@@ -2189,8 +2321,7 @@ function _groupLedgerLogsByMinute(entries, selectedItem, allChartPts) {
             const edgeBuys = buyMap.get(prevBuyKey).filter(b => _isActionableLedgerBuy(b, targetCon));
             if (edgeBuys.length > 0) {
                 const existing = byBarMin.get(firstBarKey) || [];
-                const merged = dedupe([...existing, ...edgeBuys])
-                    .sort((a, b) => (Number(b.timestamp_epoch_ms) || 0) - (Number(a.timestamp_epoch_ms) || 0));
+                const merged = dedupe([...existing, ...edgeBuys]).sort(sortSameMinute);
                 byBarMin.set(firstBarKey, merged);
             }
         }
@@ -2200,8 +2331,7 @@ function _groupLedgerLogsByMinute(entries, selectedItem, allChartPts) {
             const edgeSells = sellMap.get(nextSellKey);
             if (edgeSells.length > 0) {
                 const existing = byBarMin.get(lastBarKey) || [];
-                const merged = dedupe([...existing, ...edgeSells])
-                    .sort((a, b) => (Number(b.timestamp_epoch_ms) || 0) - (Number(a.timestamp_epoch_ms) || 0));
+                const merged = dedupe([...existing, ...edgeSells]).sort(sortSameMinute);
                 byBarMin.set(lastBarKey, merged);
             }
         }
@@ -2337,8 +2467,8 @@ function _buildOptionLedgerRowsHtml(allChartPts, selectedItem, logEntries, logsL
             }
             rowsHtml.push(`
                 <tr class="${subBg}">
-                    <td colspan="8" class="px-1.5 py-1 text-right text-[9.5px] text-slate-500 whitespace-nowrap align-top">
-                        &lfloor; ${escSvg(subClock || compactTs)}
+                    <td colspan="8" class="px-1.5 py-1 text-right text-[9.5px] text-slate-500/80 whitespace-nowrap align-top" title="Logged at ${escSvg(subClock || compactTs)}">
+                        ${escSvg(subClock || compactTs)}
                     </td>
                     ${_renderLedgerLogCellsHtml(subLog, false)}
                 </tr>
@@ -2418,5 +2548,1639 @@ async function fetchOptionLedgerLogsForItem(selectedItem, allChartPts, renderKey
         }
     }
 }
+
+// =========================================================================================
+// LIVE DYNAMIC EXIT RULES & ACTIVE parms.ini POSITIONING MAP MODAL
+// =========================================================================================
+let _dynExitMapSelectedTarget = null; // 'open:<contract>' | 'closed:<trade_id>' | '__rules_only__'
+let _dynExitMapLastContractTarget = null; // remembers last real contract when user switches to/from thresholds-only
+let _dynExitMapParmsSource = 'auto';  // 'auto' | 'trade' | 'live'
+let _dynExitMapHoverState = null;
+let _dynExitMapActiveHoverIdx = null;
+let _dynExitMapLinkHover = null;
+let _dynExitMapLinkPinned = null;
+const _dynExitParmsSnapshotCache = {}; // snapId -> { status: 'loading'|'loaded'|'missing', snapshot: obj|null }
+
+function _parseIniBool(val, fallback) {
+    if (typeof val === 'boolean') return val;
+    if (typeof val === 'number') return val !== 0;
+    if (typeof val === 'string') {
+        const s = val.trim().toLowerCase();
+        if (['true', '1', 'yes', 'on'].includes(s)) return true;
+        if (['false', '0', 'no', 'off'].includes(s)) return false;
+    }
+    return fallback;
+}
+
+function _parseIniFloat(val, fallback) {
+    const n = safeNum(val);
+    return n !== null ? n : fallback;
+}
+
+function _parseIniInt(val, fallback) {
+    const n = safeNum(val);
+    return n !== null ? Math.round(n) : fallback;
+}
+
+function _parseRatchetTiersLocal(rawStr) {
+    const out = [];
+    String(rawStr || '').split(',').forEach((part) => {
+        const s = part.trim();
+        if (!s || !s.includes(':')) return;
+        const [a, b] = s.split(':');
+        const pk = parseFloat(a);
+        const dd = parseFloat(b);
+        if (Number.isFinite(pk) && Number.isFinite(dd) && pk > 0 && dd > 0) {
+            out.push([pk, dd]);
+        }
+    });
+    out.sort((x, y) => x[0] - y[0]);
+    return out;
+}
+
+function _resolveActiveExitRulesConfig() {
+    const os = latestOptionSellerStatus || {};
+    const c = (os && typeof os.exit_rules_config === 'object' && os.exit_rules_config) ? os.exit_rules_config : {};
+    const tiersRaw = String(c.dynamic_ratchet_tiers ?? os.dynamic_ratchet_tiers ?? '5:2.0,8:1.5,12:1.2,20:1.0');
+    const tiersParsed = (Array.isArray(c.dynamic_ratchet_tiers_parsed) && c.dynamic_ratchet_tiers_parsed.length)
+        ? c.dynamic_ratchet_tiers_parsed.map((t) => [Number(t[0]), Number(t[1])]).filter((t) => Number.isFinite(t[0]) && Number.isFinite(t[1])).sort((a, b) => a[0] - b[0])
+        : _parseRatchetTiersLocal(tiersRaw);
+
+    return {
+        parms_snapshot_id: c.parms_snapshot_id || null,
+        profit_target_enabled: c.profit_target_enabled !== undefined ? Boolean(c.profit_target_enabled) : true,
+        profit_target_pct: safeNum(c.profit_target_pct) ?? 4.0,
+        rsi_high: safeNum(c.rsi_high) ?? 65.0,
+        allowed_forecasts: Array.isArray(c.allowed_forecasts) ? c.allowed_forecasts : ['bearish_reversal', 'bearish_continuation', 'bearish_momentum'],
+        require_projection_alignment: c.require_projection_alignment !== undefined ? Boolean(c.require_projection_alignment) : true,
+        take_profit_require_profit: c.take_profit_require_profit !== undefined ? Boolean(c.take_profit_require_profit) : Boolean(os.take_profit_require_profit ?? true),
+        take_profit_min_pnl_pct: safeNum(c.take_profit_min_pnl_pct ?? os.take_profit_min_pnl_pct) ?? 5.0,
+        trailing_stop_enabled: c.trailing_stop_enabled !== undefined ? Boolean(c.trailing_stop_enabled) : true,
+        trailing_activation_pct: safeNum(c.trailing_activation_pct) ?? 9.0,
+        trailing_drawdown_pct: safeNum(c.trailing_drawdown_pct) ?? 3.5,
+        trailing_require_negative_velocity: c.trailing_require_negative_velocity !== undefined ? Boolean(c.trailing_require_negative_velocity) : true,
+        dynamic_rules_mode: _normalizeDynMode(c.dynamic_rules_mode ?? os.dynamic_rules_mode),
+        dynamic_ratchet_tiers: tiersRaw,
+        dynamic_ratchet_tiers_parsed: tiersParsed,
+        dynamic_breakeven_activation_pct: safeNum(c.dynamic_breakeven_activation_pct ?? os.dynamic_breakeven_activation_pct) ?? 6.0,
+        dynamic_breakeven_floor_pct: safeNum(c.dynamic_breakeven_floor_pct) ?? 0.5,
+        dynamic_min_drawdown_floor_pct: safeNum(c.dynamic_min_drawdown_floor_pct) ?? 1.5,
+        dynamic_vol_adapt_enabled: c.dynamic_vol_adapt_enabled !== undefined ? Boolean(c.dynamic_vol_adapt_enabled) : Boolean(os.dynamic_vol_adapt_enabled ?? false),
+        dynamic_min_samples: Number(c.dynamic_min_samples ?? os.dynamic_min_samples ?? 3),
+        stop_loss_enabled: c.stop_loss_enabled !== undefined ? Boolean(c.stop_loss_enabled) : true,
+        stop_loss_pct: safeNum(c.stop_loss_pct) ?? 5.0,
+        stop_loss_consecutive_minutes: Number(c.stop_loss_consecutive_minutes ?? 2),
+        stop_loss_require_kinematics: c.stop_loss_require_kinematics !== undefined ? Boolean(c.stop_loss_require_kinematics) : true,
+        stop_loss_hard_pct: safeNum(c.stop_loss_hard_pct) ?? 8.0,
+        stop_loss_force_market: c.stop_loss_force_market !== undefined ? Boolean(c.stop_loss_force_market) : true,
+        min_hold_minutes: Number(c.min_hold_minutes ?? 5),
+        stagnant_exit_enabled: c.stagnant_exit_enabled !== undefined ? Boolean(c.stagnant_exit_enabled) : false,
+        stagnant_exit_minutes: Number(c.stagnant_exit_minutes ?? 60),
+        stagnant_exit_min_pnl_pct: safeNum(c.stagnant_exit_min_pnl_pct) ?? -3.0,
+        stagnant_exit_max_pnl_pct: safeNum(c.stagnant_exit_max_pnl_pct) ?? 3.0,
+        stagnant_exit_require_nonpositive_velocity: c.stagnant_exit_require_nonpositive_velocity !== undefined ? Boolean(c.stagnant_exit_require_nonpositive_velocity) : true,
+        eod_flatten_enabled: c.eod_flatten_enabled !== undefined ? Boolean(c.eod_flatten_enabled) : true,
+        eod_flatten_time_et: String(c.eod_flatten_time_et || '15:45'),
+        eod_flatten_force_market: c.eod_flatten_force_market !== undefined ? Boolean(c.eod_flatten_force_market) : true,
+        eod_flatten_min_profit_hold_pct: safeNum(c.eod_flatten_min_profit_hold_pct) ?? 0.0,
+        fast_pnl_exit_enabled: c.fast_pnl_exit_enabled !== undefined ? Boolean(c.fast_pnl_exit_enabled) : true,
+    };
+}
+
+function _extractContractParmsSnapshotMeta(selectedContract, isClosed) {
+    if (!selectedContract || typeof selectedContract !== 'object') {
+        return { hasSnapshot: false, snapId: null, inlineSnap: null, timingLabel: null };
+    }
+    const sellInline = (selectedContract.parms_snapshot && typeof selectedContract.parms_snapshot === 'object')
+        ? selectedContract.parms_snapshot
+        : null;
+    const buyInline = (selectedContract.parms_snapshot_buy && typeof selectedContract.parms_snapshot_buy === 'object')
+        ? selectedContract.parms_snapshot_buy
+        : null;
+    const sellId = selectedContract.parms_snapshot_id || (sellInline && sellInline.parms_snapshot_id) || null;
+    const buyId = selectedContract.parms_snapshot_buy_id || (buyInline && buyInline.parms_snapshot_id) || null;
+
+    if (isClosed) {
+        if (sellInline || sellId) {
+            return { hasSnapshot: true, snapId: sellId ? String(sellId).trim().toLowerCase() : null, inlineSnap: sellInline, timingLabel: 'At Exit' };
+        }
+        if (buyInline || buyId) {
+            return { hasSnapshot: true, snapId: buyId ? String(buyId).trim().toLowerCase() : null, inlineSnap: buyInline, timingLabel: 'At Buy' };
+        }
+        return { hasSnapshot: false, snapId: null, inlineSnap: null, timingLabel: null };
+    }
+    if (sellInline || sellId) {
+        return { hasSnapshot: true, snapId: sellId ? String(sellId).trim().toLowerCase() : null, inlineSnap: sellInline, timingLabel: 'At Buy' };
+    }
+    return { hasSnapshot: false, snapId: null, inlineSnap: null, timingLabel: null };
+}
+
+function _ensureFullParmsSnapshotLoaded(snapId) {
+    if (!snapId || typeof fetch !== 'function') return;
+    const key = String(snapId).trim().toLowerCase();
+    if (!key || _dynExitParmsSnapshotCache[key]) return;
+    _dynExitParmsSnapshotCache[key] = { status: 'loading', snapshot: null };
+    fetch(`/api/parms-snapshot?id=${encodeURIComponent(key)}`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+            if (data && data.status === 'ok' && data.snapshot && typeof data.snapshot === 'object') {
+                _dynExitParmsSnapshotCache[key] = { status: 'loaded', snapshot: data.snapshot };
+            } else {
+                _dynExitParmsSnapshotCache[key] = { status: 'missing', snapshot: null };
+            }
+            renderDynamicExitRulesModal();
+        })
+        .catch(() => {
+            _dynExitParmsSnapshotCache[key] = { status: 'missing', snapshot: null };
+        });
+}
+
+function _buildExitRulesConfigFromSnapshot(inlineSnap, fullSnap, liveCfg) {
+    const iniSec = (fullSnap && fullSnap.sections && typeof fullSnap.sections.option_seller === 'object')
+        ? fullSnap.sections.option_seller
+        : {};
+    const atp = (fullSnap && typeof fullSnap.active_trading_parms === 'object' && fullSnap.active_trading_parms)
+        ? fullSnap.active_trading_parms
+        : {};
+    const inl = (inlineSnap && typeof inlineSnap === 'object') ? inlineSnap : {};
+
+    const pick = (key, fallback) => {
+        if (iniSec[key] !== undefined && iniSec[key] !== '') return iniSec[key];
+        if (atp[key] !== undefined && atp[key] !== null) return atp[key];
+        if (inl[key] !== undefined && inl[key] !== null) return inl[key];
+        return fallback;
+    };
+
+    const rawForecasts = pick('allowed_forecasts', null);
+    let allowedForecasts = liveCfg.allowed_forecasts;
+    if (Array.isArray(rawForecasts)) {
+        allowedForecasts = rawForecasts.map((s) => String(s).trim()).filter(Boolean);
+    } else if (typeof rawForecasts === 'string' && rawForecasts.trim()) {
+        allowedForecasts = rawForecasts.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+
+    const tiersRaw = String(pick('dynamic_ratchet_tiers', liveCfg.dynamic_ratchet_tiers) ?? '');
+    const tiersParsed = _parseRatchetTiersLocal(tiersRaw);
+
+    return {
+        parms_snapshot_id: (fullSnap && fullSnap.snapshot_id) || inl.parms_snapshot_id || null,
+        profit_target_enabled: _parseIniBool(pick('profit_target_enabled', liveCfg.profit_target_enabled), liveCfg.profit_target_enabled),
+        profit_target_pct: _parseIniFloat(pick('profit_target_pct', liveCfg.profit_target_pct), liveCfg.profit_target_pct),
+        rsi_high: _parseIniFloat(pick('rsi_high', liveCfg.rsi_high), liveCfg.rsi_high),
+        allowed_forecasts: allowedForecasts,
+        require_projection_alignment: _parseIniBool(pick('require_projection_alignment', liveCfg.require_projection_alignment), liveCfg.require_projection_alignment),
+        take_profit_require_profit: _parseIniBool(pick('take_profit_require_profit', liveCfg.take_profit_require_profit), liveCfg.take_profit_require_profit),
+        take_profit_min_pnl_pct: _parseIniFloat(pick('take_profit_min_pnl_pct', liveCfg.take_profit_min_pnl_pct), liveCfg.take_profit_min_pnl_pct),
+        trailing_stop_enabled: _parseIniBool(pick('trailing_stop_enabled', liveCfg.trailing_stop_enabled), liveCfg.trailing_stop_enabled),
+        trailing_activation_pct: _parseIniFloat(pick('trailing_activation_pct', liveCfg.trailing_activation_pct), liveCfg.trailing_activation_pct),
+        trailing_drawdown_pct: _parseIniFloat(pick('trailing_drawdown_pct', liveCfg.trailing_drawdown_pct), liveCfg.trailing_drawdown_pct),
+        trailing_require_negative_velocity: _parseIniBool(pick('trailing_require_negative_velocity', liveCfg.trailing_require_negative_velocity), liveCfg.trailing_require_negative_velocity),
+        dynamic_rules_mode: _normalizeDynMode(pick('dynamic_rules_mode', liveCfg.dynamic_rules_mode)),
+        dynamic_ratchet_tiers: tiersRaw,
+        dynamic_ratchet_tiers_parsed: tiersParsed,
+        dynamic_breakeven_activation_pct: _parseIniFloat(pick('dynamic_breakeven_activation_pct', liveCfg.dynamic_breakeven_activation_pct), liveCfg.dynamic_breakeven_activation_pct),
+        dynamic_breakeven_floor_pct: _parseIniFloat(pick('dynamic_breakeven_floor_pct', liveCfg.dynamic_breakeven_floor_pct), liveCfg.dynamic_breakeven_floor_pct),
+        dynamic_min_drawdown_floor_pct: _parseIniFloat(pick('dynamic_min_drawdown_floor_pct', liveCfg.dynamic_min_drawdown_floor_pct), liveCfg.dynamic_min_drawdown_floor_pct),
+        dynamic_vol_adapt_enabled: _parseIniBool(pick('dynamic_vol_adapt_enabled', liveCfg.dynamic_vol_adapt_enabled), liveCfg.dynamic_vol_adapt_enabled),
+        dynamic_min_samples: _parseIniInt(pick('dynamic_min_samples', liveCfg.dynamic_min_samples), liveCfg.dynamic_min_samples),
+        stop_loss_enabled: _parseIniBool(pick('stop_loss_enabled', liveCfg.stop_loss_enabled), liveCfg.stop_loss_enabled),
+        stop_loss_pct: _parseIniFloat(pick('stop_loss_pct', liveCfg.stop_loss_pct), liveCfg.stop_loss_pct),
+        stop_loss_consecutive_minutes: _parseIniInt(pick('stop_loss_consecutive_minutes', liveCfg.stop_loss_consecutive_minutes), liveCfg.stop_loss_consecutive_minutes),
+        stop_loss_require_kinematics: _parseIniBool(pick('stop_loss_require_kinematics', liveCfg.stop_loss_require_kinematics), liveCfg.stop_loss_require_kinematics),
+        stop_loss_hard_pct: _parseIniFloat(pick('stop_loss_hard_pct', liveCfg.stop_loss_hard_pct), liveCfg.stop_loss_hard_pct),
+        stop_loss_force_market: _parseIniBool(pick('stop_loss_force_market', liveCfg.stop_loss_force_market), liveCfg.stop_loss_force_market),
+        min_hold_minutes: _parseIniInt(pick('min_hold_minutes', liveCfg.min_hold_minutes), liveCfg.min_hold_minutes),
+        stagnant_exit_enabled: _parseIniBool(pick('stagnant_exit_enabled', liveCfg.stagnant_exit_enabled), liveCfg.stagnant_exit_enabled),
+        stagnant_exit_minutes: _parseIniInt(pick('stagnant_exit_minutes', liveCfg.stagnant_exit_minutes), liveCfg.stagnant_exit_minutes),
+        stagnant_exit_min_pnl_pct: _parseIniFloat(pick('stagnant_exit_min_pnl_pct', liveCfg.stagnant_exit_min_pnl_pct), liveCfg.stagnant_exit_min_pnl_pct),
+        stagnant_exit_max_pnl_pct: _parseIniFloat(pick('stagnant_exit_max_pnl_pct', liveCfg.stagnant_exit_max_pnl_pct), liveCfg.stagnant_exit_max_pnl_pct),
+        stagnant_exit_require_nonpositive_velocity: _parseIniBool(pick('stagnant_exit_require_nonpositive_velocity', liveCfg.stagnant_exit_require_nonpositive_velocity), liveCfg.stagnant_exit_require_nonpositive_velocity),
+        eod_flatten_enabled: _parseIniBool(pick('eod_flatten_enabled', liveCfg.eod_flatten_enabled), liveCfg.eod_flatten_enabled),
+        eod_flatten_time_et: String(pick('eod_flatten_time_et', liveCfg.eod_flatten_time_et) || '15:45'),
+        eod_flatten_force_market: _parseIniBool(pick('eod_flatten_force_market', liveCfg.eod_flatten_force_market), liveCfg.eod_flatten_force_market),
+        eod_flatten_min_profit_hold_pct: _parseIniFloat(pick('eod_flatten_min_profit_hold_pct', liveCfg.eod_flatten_min_profit_hold_pct), liveCfg.eod_flatten_min_profit_hold_pct),
+        fast_pnl_exit_enabled: _parseIniBool(pick('fast_pnl_exit_enabled', liveCfg.fast_pnl_exit_enabled), liveCfg.fast_pnl_exit_enabled),
+    };
+}
+
+function _diffExitRulesConfigs(tradeCfg, liveCfg) {
+    if (!tradeCfg || !liveCfg) return [];
+    const keys = [
+        'profit_target_enabled', 'profit_target_pct', 'rsi_high',
+        'take_profit_require_profit', 'take_profit_min_pnl_pct',
+        'trailing_stop_enabled', 'trailing_activation_pct', 'trailing_drawdown_pct',
+        'trailing_require_negative_velocity', 'dynamic_rules_mode', 'dynamic_ratchet_tiers',
+        'dynamic_breakeven_activation_pct', 'dynamic_vol_adapt_enabled',
+        'stop_loss_enabled', 'stop_loss_pct', 'stop_loss_consecutive_minutes',
+        'stop_loss_require_kinematics', 'stop_loss_hard_pct', 'stop_loss_force_market',
+        'min_hold_minutes', 'stagnant_exit_enabled', 'stagnant_exit_minutes',
+        'stagnant_exit_min_pnl_pct', 'stagnant_exit_max_pnl_pct',
+        'eod_flatten_enabled', 'eod_flatten_time_et', 'eod_flatten_force_market',
+        'eod_flatten_min_profit_hold_pct', 'fast_pnl_exit_enabled',
+    ];
+    const diffs = [];
+    for (const k of keys) {
+        const a = tradeCfg[k];
+        const b = liveCfg[k];
+        const eq = (typeof a === 'number' && typeof b === 'number')
+            ? Math.abs(a - b) < 1e-6
+            : String(a ?? '') === String(b ?? '');
+        if (!eq) {
+            diffs.push({ key: k, tradeVal: a, liveVal: b });
+        }
+    }
+    return diffs;
+}
+
+function setDynamicExitMapParmsSource(mode) {
+    _dynExitMapParmsSource = (mode === 'trade' || mode === 'live') ? mode : 'auto';
+    // Switching Parms source should always overlay thresholds on a contract when one is available
+    if (_dynExitMapSelectedTarget === '__rules_only__') {
+        _dynExitMapSelectedTarget = _dynExitMapLastContractTarget || null;
+    }
+    _dynExitMapLinkHover = null;
+    const body = document.getElementById('dynExitMapBody');
+    if (body) delete body.dataset.lastHtml;
+    renderDynamicExitRulesModal();
+}
+
+async function openDynamicExitRulesModal(targetKey = null) {
+    if (targetKey) {
+        _dynExitMapSelectedTarget = targetKey;
+        if (targetKey !== '__rules_only__') _dynExitMapLastContractTarget = targetKey;
+        _dynExitMapParmsSource = 'auto';
+    } else if (_dynExitMapSelectedTarget === '__rules_only__') {
+        _dynExitMapSelectedTarget = _dynExitMapLastContractTarget || null;
+    }
+    const modal = document.getElementById('dynamicExitRulesModal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    renderDynamicExitRulesModal();
+    await refreshDynamicExitRulesModal();
+}
+
+function openDynamicExitRulesFromDrilldown() {
+    const data = latestOptionHistory || { open_contracts: [], closed_contracts: [] };
+    if (optionDrilldownMode === 'buyer') {
+        const list = data.open_contracts || [];
+        const sel = list.find((c) => c.contract === selectedBuyerContract) || list[0];
+        if (sel && sel.contract) {
+            openDynamicExitRulesModal(`open:${sel.contract}`);
+            return;
+        }
+    } else {
+        const list = data.closed_contracts || [];
+        const sel = list.find((c) => c.trade_id === selectedSellerTradeId) || list[0];
+        if (sel && sel.trade_id) {
+            openDynamicExitRulesModal(`closed:${sel.trade_id}`);
+            return;
+        }
+    }
+    openDynamicExitRulesModal(null);
+}
+
+function closeDynamicExitRulesModal() {
+    const modal = document.getElementById('dynamicExitRulesModal');
+    if (modal) modal.classList.add('hidden');
+    const body = document.getElementById('dynExitMapBody');
+    if (body) delete body.dataset.lastHtml;
+    _dynExitMapHoverState = null;
+    _dynExitMapActiveHoverIdx = null;
+    _dynExitMapLinkHover = null;
+    _dynExitMapLinkPinned = null;
+}
+
+function selectDynamicExitMapTarget(val) {
+    _dynExitMapSelectedTarget = val || '__rules_only__';
+    if (_dynExitMapSelectedTarget !== '__rules_only__') {
+        _dynExitMapLastContractTarget = _dynExitMapSelectedTarget;
+    }
+    _dynExitMapParmsSource = 'auto';
+    _dynExitMapActiveHoverIdx = null;
+    _dynExitMapLinkHover = null;
+    _dynExitMapLinkPinned = null;
+    const body = document.getElementById('dynExitMapBody');
+    if (body) delete body.dataset.lastHtml;
+    renderDynamicExitRulesModal();
+}
+
+async function refreshDynamicExitRulesModal() {
+    try {
+        const [stRes, histRes] = await Promise.all([
+            fetch('/cli/status', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+            fetch('/api/option-history', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        ]);
+        if (stRes && stRes.metrics && stRes.metrics.option_seller) {
+            latestOptionSellerStatus = stRes.metrics.option_seller;
+        }
+        if (histRes && histRes.status === 'ok') {
+            latestOptionHistory = histRes;
+        }
+    } catch (e) {
+        console.warn('refreshDynamicExitRulesModal error:', e);
+    }
+    renderDynamicExitRulesModal();
+}
+
+function _spreadDynBadgeYs(items, minY, maxY, minGap) {
+    if (!items.length) return [];
+    const sorted = items.map((it, idx) => ({ ...it, _origIdx: idx, boxY: it.lineY }))
+        .sort((a, b) => a.lineY - b.lineY);
+    for (let i = 1; i < sorted.length; i++) {
+        if (sorted[i].boxY - sorted[i - 1].boxY < minGap) {
+            sorted[i].boxY = sorted[i - 1].boxY + minGap;
+        }
+    }
+    const overflow = sorted[sorted.length - 1].boxY - maxY;
+    if (overflow > 0) {
+        sorted[sorted.length - 1].boxY = maxY;
+        for (let i = sorted.length - 2; i >= 0; i--) {
+            if (sorted[i + 1].boxY - sorted[i].boxY < minGap) {
+                sorted[i].boxY = sorted[i + 1].boxY - minGap;
+            }
+        }
+    }
+    if (sorted[0].boxY < minY) {
+        const shift = minY - sorted[0].boxY;
+        sorted[0].boxY = minY;
+        for (let i = 1; i < sorted.length; i++) {
+            if (sorted[i].boxY < sorted[i - 1].boxY + minGap) {
+                sorted[i].boxY = Math.min(maxY, sorted[i - 1].boxY + minGap);
+            } else if (shift > 0 && sorted[i].boxY - sorted[i - 1].boxY < minGap) {
+                sorted[i].boxY = sorted[i - 1].boxY + minGap;
+            }
+        }
+    }
+    return sorted;
+}
+
+function _dynExitStarPoints(cx, cy, outerR = 6.8, innerR = 2.9) {
+    if (typeof svgStarPoints === 'function') {
+        return svgStarPoints(cx, cy, outerR, innerR);
+    }
+    const pts = [];
+    for (let i = 0; i < 10; i++) {
+        const r = i % 2 === 0 ? outerR : innerR;
+        const angle = (-Math.PI / 2) + (i * Math.PI / 5);
+        pts.push(`${(cx + r * Math.cos(angle)).toFixed(1)},${(cy + r * Math.sin(angle)).toFixed(1)}`);
+    }
+    return pts.join(' ');
+}
+
+function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn, footerSourceLabel) {
+    const W = 900;
+    const H = 610;
+    const PX0 = 58;
+    const PX1 = 886;
+    const PLOT_X_MAX = 416; // Left half holds live contract minute-by-minute curve
+    const BADGE_X = 450;    // Right half holds collision-free threshold parameter tags
+    const BADGE_W = PX1 - BADGE_X - 4;
+    const PY_TOP = 26;
+    const PY_BOT = 562;
+
+    const dynMode = cfg.dynamic_rules_mode;
+    const dynActive = dynMode === 'view_and_act' || dynMode === 'view_only';
+    const tiers = cfg.dynamic_ratchet_tiers_parsed || [];
+    const lowestTierPk = tiers.length ? tiers[0][0] : cfg.trailing_activation_pct;
+    const effTsAct = (dynActive && tiers.length)
+        ? (cfg.trailing_activation_pct > 0 ? Math.min(cfg.trailing_activation_pct, lowestTierPk) : lowestTierPk)
+        : cfg.trailing_activation_pct;
+    const ptBlocksDynamic = Boolean(
+        cfg.profit_target_enabled && cfg.profit_target_pct > 0 && (
+            (dynActive && effTsAct > 0 && cfg.profit_target_pct <= effTsAct)
+            || (dynActive && cfg.dynamic_breakeven_activation_pct > 0 && cfg.profit_target_pct <= cfg.dynamic_breakeven_activation_pct)
+            || (cfg.trailing_stop_enabled && cfg.trailing_activation_pct > 0 && cfg.profit_target_pct <= cfg.trailing_activation_pct)
+        )
+    );
+
+    // Extract hold points (minute-by-minute P/L%) for selected contract
+    const rawPts = (selectedContract && Array.isArray(selectedContract.history)) ? selectedContract.history : [];
+    const rawBuyMs = selectedContract && selectedContract.purchased_at_utc ? Date.parse(selectedContract.purchased_at_utc) : NaN;
+    const sellMs = (isClosed && selectedContract && selectedContract.sold_at_utc) ? Date.parse(selectedContract.sold_at_utc) : NaN;
+    let firstPtMs = NaN;
+    for (let i = 0; i < rawPts.length; i++) {
+        const ms = Date.parse(rawPts[i].timestamp || rawPts[i].minute_utc || '');
+        if (Number.isFinite(ms) && (!Number.isFinite(firstPtMs) || ms < firstPtMs)) firstPtMs = ms;
+    }
+    // Use the earliest known timestamp so pre-restart/reconciled bars never clamp into a 0m vertical stack
+    const effBuyMs = (Number.isFinite(rawBuyMs) && Number.isFinite(firstPtMs))
+        ? Math.min(rawBuyMs, firstPtMs)
+        : (Number.isFinite(rawBuyMs) ? rawBuyMs : firstPtMs);
+    const holdPts = [];
+    let runningPeak = null;
+    for (let i = 0; i < rawPts.length; i++) {
+        const p = rawPts[i];
+        const pnlP = safeNum(p.pnl_pct);
+        if (pnlP === null) continue;
+        const tsIso = p.timestamp || p.minute_utc || '';
+        const tsMs = Date.parse(tsIso);
+        const holdM = Number.isFinite(effBuyMs) && Number.isFinite(tsMs)
+            ? Math.max(0, (tsMs - effBuyMs) / 60000)
+            : i;
+        if (runningPeak === null || pnlP > runningPeak) runningPeak = pnlP;
+        const pf = 1 + runningPeak / 100;
+        const cf = 1 + pnlP / 100;
+        const dd = (pf > 0 && cf < pf) ? ((pf - cf) / pf) * 100 : 0;
+        holdPts.push({
+            idx: holdPts.length,
+            holdMin: holdM,
+            pnlPct: pnlP,
+            pnlDollars: safeNum(p.pnl_dollars),
+            price: safeNum(p.price),
+            stockPrice: safeNum(p.stock_price),
+            tsIso,
+            source: String(p.source || ''),
+            peakPct: runningPeak,
+            ddPct: dd,
+        });
+    }
+    const tsSpanM = (Number.isFinite(sellMs) && Number.isFinite(effBuyMs) && sellMs > effBuyMs)
+        ? (sellMs - effBuyMs) / 60000
+        : 0;
+    const reportedHoldM = selectedContract ? (safeNum(selectedContract.hold_minutes) ?? 0) : 0;
+    const bestKnownHoldM = Math.max(tsSpanM, reportedHoldM);
+    if (
+        isClosed
+        && holdPts.length >= 2
+        && (holdPts[holdPts.length - 1].holdMin - holdPts[0].holdMin) <= 0.01
+        && bestKnownHoldM > 0.01
+    ) {
+        const denom = Math.max(1, holdPts.length - 1);
+        for (let i = 0; i < holdPts.length; i++) {
+            holdPts[i].holdMin = (i / denom) * bestKnownHoldM;
+        }
+    }
+
+    // Determine Y domain cleanly covering all active thresholds & contract bars
+    const yVals = [0, 5, -5];
+    if (cfg.profit_target_enabled && cfg.profit_target_pct > 0) yVals.push(cfg.profit_target_pct);
+    if (cfg.take_profit_require_profit && cfg.take_profit_min_pnl_pct > 0) yVals.push(cfg.take_profit_min_pnl_pct);
+    if (cfg.trailing_stop_enabled && cfg.trailing_activation_pct > 0) yVals.push(cfg.trailing_activation_pct);
+    if (dynActive) {
+        tiers.forEach((t) => yVals.push(t[0]));
+        if (cfg.dynamic_breakeven_activation_pct > 0) {
+            yVals.push(cfg.dynamic_breakeven_activation_pct, cfg.dynamic_breakeven_floor_pct);
+        }
+    }
+    if (cfg.stop_loss_enabled) {
+        if (cfg.stop_loss_pct > 0) yVals.push(-cfg.stop_loss_pct);
+        if (cfg.stop_loss_hard_pct > 0) yVals.push(-cfg.stop_loss_hard_pct);
+    }
+    if (cfg.stagnant_exit_enabled) {
+        yVals.push(cfg.stagnant_exit_min_pnl_pct, cfg.stagnant_exit_max_pnl_pct);
+    }
+    holdPts.forEach((pt) => yVals.push(pt.pnlPct));
+    if (liveDyn && safeNum(liveDyn.pnl_pct) !== null) yVals.push(safeNum(liveDyn.pnl_pct));
+    if (liveDyn && safeNum(liveDyn.peak_pnl_pct) !== null) yVals.push(safeNum(liveDyn.peak_pnl_pct));
+
+    const yMax = Math.max(...yVals) + 2.2;
+    const yMin = Math.min(...yVals) - 2.0;
+    const ySpan = Math.max(10, yMax - yMin);
+    const yOf = (pct) => PY_TOP + ((yMax - pct) / ySpan) * (PY_BOT - PY_TOP);
+
+    // Determine X domain for contract trajectory (0m .. max hold min)
+    const effLastHoldM = holdPts.length ? Math.max(holdPts[holdPts.length - 1].holdMin, bestKnownHoldM) : bestKnownHoldM;
+    const maxHoldM = holdPts.length
+        ? Math.max(cfg.min_hold_minutes + 5, effLastHoldM, 15)
+        : Math.max(cfg.stagnant_exit_enabled ? cfg.stagnant_exit_minutes + 10 : 30, cfg.min_hold_minutes + 10);
+    const xOfMin = (m) => PX0 + 8 + (Math.min(maxHoldM, Math.max(0, m)) / maxHoldM) * (PLOT_X_MAX - PX0 - 18);
+
+    const els = [];
+    // Plot frame
+    els.push(`<rect x="${PX0}" y="${PY_TOP}" width="${PX1 - PX0}" height="${PY_BOT - PY_TOP}" rx="6" fill="#080d18" stroke="#1e293b" stroke-width="1"/>`);
+
+    // 1) Shaded zones (linked to their corresponding Tier 0-5 priority cards)
+    const y0 = yOf(0);
+    if (ptBlocksDynamic) {
+        const yPt = yOf(cfg.profit_target_pct);
+        els.push(`<g class="dyn-svg-item" data-dyn-tiers="tier1" data-dyn-item-id="zone_pt_wall" data-dyn-label="Profit Target Wall Zone" data-dyn-detail="P/L above +${cfg.profit_target_pct}% blocked by Tier 1" data-dyn-color="#f59e0b" style="pointer-events:none;--dyn-glow:rgba(245,158,11,0.65);">
+            <rect class="dyn-zone-rect" x="${PX0 + 1}" y="${PY_TOP + 1}" width="${PX1 - PX0 - 2}" height="${Math.max(0, yPt - PY_TOP - 1).toFixed(1)}" fill="#f59e0b" fill-opacity="0.065"/>
+        </g>`);
+    }
+    if (cfg.stop_loss_enabled && cfg.min_hold_minutes > 0) {
+        const graceX = Math.min(PLOT_X_MAX - 24, Math.max(PX0 + 48, xOfMin(cfg.min_hold_minutes)));
+        const graceLabel = `0-${cfg.min_hold_minutes}m GRACE`;
+        const graceDetail = `min_hold_minutes=${cfg.min_hold_minutes} (delays Tier 4a Hard & Tier 4b Soft Stop-Loss)`;
+        els.push(`<g class="dyn-svg-item" data-dyn-interactive="true" data-dyn-tiers="tier4a,tier4b" data-dyn-sub="grace" data-dyn-item-id="zone_grace" data-dyn-label="${escSvg(graceLabel)}" data-dyn-detail="${escSvg(graceDetail)}" data-dyn-color="#818cf8" style="--dyn-glow:rgba(129,140,248,0.85);" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)">
+            <rect class="dyn-zone-rect" style="pointer-events:none;" x="${PX0 + 1}" y="${y0.toFixed(1)}" width="${(graceX - PX0 - 1).toFixed(1)}" height="${(PY_BOT - y0 - 1).toFixed(1)}" fill="#6366f1" fill-opacity="0.13"/>
+            <line style="pointer-events:stroke;" x1="${graceX.toFixed(1)}" y1="${y0.toFixed(1)}" x2="${graceX.toFixed(1)}" y2="${PY_BOT}" stroke="transparent" stroke-width="9"/>
+            <line class="dyn-thresh-line" style="pointer-events:none;" x1="${graceX.toFixed(1)}" y1="${y0.toFixed(1)}" x2="${graceX.toFixed(1)}" y2="${PY_BOT}" stroke="#818cf8" stroke-width="1.2" stroke-dasharray="4,3"/>
+            <rect class="dyn-thresh-badge" x="${PX0 + 3}" y="${PY_BOT - 30}" width="114" height="27" rx="4" fill="#1e1b4b" fill-opacity="0.82" stroke="#6366f1" stroke-opacity="0.65" stroke-width="1"/>
+            <text x="${PX0 + 8}" y="${PY_BOT - 18}" fill="#a5b4fc" font-size="9.2" font-weight="700" font-family="ui-monospace, monospace">${escSvg(graceLabel)}</text>
+            <text x="${PX0 + 8}" y="${PY_BOT - 7}" fill="#818cf8" font-size="8.2" font-family="ui-monospace, monospace">min_hold_minutes=${cfg.min_hold_minutes}</text>
+        </g>`);
+    }
+    if (cfg.stop_loss_enabled && cfg.stop_loss_pct > 0) {
+        const ySl = yOf(-cfg.stop_loss_pct);
+        const yHard = cfg.stop_loss_hard_pct > 0 ? yOf(-cfg.stop_loss_hard_pct) : PY_BOT;
+        const slStartX = (cfg.min_hold_minutes > 0) ? Math.min(PLOT_X_MAX - 24, Math.max(PX0 + 48, xOfMin(cfg.min_hold_minutes))) : PX0 + 1;
+        els.push(`<g class="dyn-svg-item" data-dyn-tiers="tier4b" data-dyn-item-id="zone_sl_soft" data-dyn-label="SOFT Stop-Loss Zone" data-dyn-detail="P/L below -${cfg.stop_loss_pct}%" data-dyn-color="#fb7185" style="pointer-events:none;--dyn-glow:rgba(251,113,133,0.65);">
+            <rect class="dyn-zone-rect" x="${slStartX.toFixed(1)}" y="${ySl.toFixed(1)}" width="${(PX1 - slStartX - 1).toFixed(1)}" height="${Math.max(0, yHard - ySl).toFixed(1)}" fill="#f43f5e" fill-opacity="0.08"/>
+        </g>`);
+        if (cfg.stop_loss_hard_pct > 0) {
+            els.push(`<g class="dyn-svg-item" data-dyn-tiers="tier4a" data-dyn-item-id="zone_sl_hard" data-dyn-label="HARD Stop-Loss Zone" data-dyn-detail="P/L below -${cfg.stop_loss_hard_pct}%" data-dyn-color="#ef4444" style="pointer-events:none;--dyn-glow:rgba(239,68,68,0.75);">
+                <rect class="dyn-zone-rect" x="${slStartX.toFixed(1)}" y="${yHard.toFixed(1)}" width="${(PX1 - slStartX - 1).toFixed(1)}" height="${Math.max(0, PY_BOT - yHard - 1).toFixed(1)}" fill="#dc2626" fill-opacity="0.17"/>
+            </g>`);
+        }
+    }
+    if (cfg.stagnant_exit_enabled) {
+        const yStHi = yOf(cfg.stagnant_exit_max_pnl_pct);
+        const yStLo = yOf(cfg.stagnant_exit_min_pnl_pct);
+        const stLabel = `stagnant_exit_minutes=${cfg.stagnant_exit_minutes} (${cfg.stagnant_exit_min_pnl_pct}..+${cfg.stagnant_exit_max_pnl_pct}%)`;
+        const stPillW = Math.min(PLOT_X_MAX - PX0 - 12, Math.max(182, stLabel.length * 5.25 + 14));
+        const stPillX = PLOT_X_MAX - stPillW - 3;
+        const stPillY = yStHi + 2;
+        els.push(`<g class="dyn-svg-item" data-dyn-interactive="true" data-dyn-tiers="tier5" data-dyn-item-id="zone_stagnant" data-dyn-label="Stagnant Zone (${cfg.stagnant_exit_min_pnl_pct}%..+${cfg.stagnant_exit_max_pnl_pct}%)" data-dyn-detail="${escSvg(stLabel)}" data-dyn-color="#94a3b8" style="--dyn-glow:rgba(148,163,184,0.8);" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)">
+            <rect class="dyn-zone-rect" style="pointer-events:none;" x="${PX0 + 1}" y="${yStHi.toFixed(1)}" width="${(PLOT_X_MAX - PX0).toFixed(1)}" height="${Math.max(2, yStLo - yStHi).toFixed(1)}" fill="#64748b" fill-opacity="0.11" stroke="#64748b" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="3,3"/>
+            <line style="pointer-events:stroke;" x1="${PX0 + 1}" y1="${yStHi.toFixed(1)}" x2="${PLOT_X_MAX}" y2="${yStHi.toFixed(1)}" stroke="transparent" stroke-width="7"/>
+            <line style="pointer-events:stroke;" x1="${PX0 + 1}" y1="${yStLo.toFixed(1)}" x2="${PLOT_X_MAX}" y2="${yStLo.toFixed(1)}" stroke="transparent" stroke-width="7"/>
+            <rect class="dyn-thresh-badge" x="${stPillX.toFixed(1)}" y="${stPillY.toFixed(1)}" width="${stPillW.toFixed(1)}" height="16" rx="3.5" fill="#0f172a" fill-opacity="0.88" stroke="#64748b" stroke-opacity="0.6" stroke-width="0.9"/>
+            <text x="${(PLOT_X_MAX - 8).toFixed(1)}" y="${(stPillY + 11.2).toFixed(1)}" text-anchor="end" fill="#cbd5e1" font-size="8.3" font-family="ui-monospace, monospace">${escSvg(stLabel)}</text>
+        </g>`);
+    }
+    if (cfg.eod_flatten_enabled) {
+        const eodPillW = 94;
+        const eodPillX = PLOT_X_MAX - eodPillW - 2;
+        const eodPillY = PY_TOP + 4;
+        const eodDetail = `Exit all open contracts at ${cfg.eod_flatten_time_et} ET (force_market=${cfg.eod_flatten_force_market}, min_profit_hold=${cfg.eod_flatten_min_profit_hold_pct.toFixed(1)}%)`;
+        els.push(`<g class="dyn-svg-item" data-dyn-interactive="true" data-dyn-tiers="tier0" data-dyn-item-id="eod_flatten" data-dyn-label="EOD Flatten @ ${escSvg(cfg.eod_flatten_time_et)} ET" data-dyn-detail="${escSvg(eodDetail)}" data-dyn-color="#a855f7" style="--dyn-glow:rgba(168,85,247,0.88);" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)">
+            <line style="pointer-events:stroke;" x1="${PLOT_X_MAX}" y1="${(eodPillY + 18).toFixed(1)}" x2="${PLOT_X_MAX}" y2="${PY_BOT}" stroke="transparent" stroke-width="9"/>
+            <line class="dyn-thresh-line" style="pointer-events:none;" x1="${PLOT_X_MAX}" y1="${(eodPillY + 18).toFixed(1)}" x2="${PLOT_X_MAX}" y2="${PY_BOT}" stroke="#a855f7" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="4,4"/>
+            <rect class="dyn-thresh-badge" x="${eodPillX.toFixed(1)}" y="${eodPillY.toFixed(1)}" width="${eodPillW}" height="18" rx="4" fill="#2e1065" fill-opacity="0.92" stroke="#a855f7" stroke-width="1.15"/>
+            <text x="${(eodPillX + eodPillW / 2).toFixed(1)}" y="${(eodPillY + 12.2).toFixed(1)}" text-anchor="middle" fill="#e9d5ff" font-size="8.6" font-weight="700" font-family="ui-monospace, monospace">EOD ${escSvg(cfg.eod_flatten_time_et)} ET</text>
+        </g>`);
+    }
+
+    // 2) Y-axis grid ticks
+    const tickStep = ySpan > 34 ? 5 : (ySpan > 18 ? 4 : 2);
+    const tickSet = new Set([0]);
+    for (let t = Math.ceil(yMin / tickStep) * tickStep; t <= yMax; t += tickStep) {
+        tickSet.add(Math.round(t));
+    }
+    [...tickSet].sort((a, b) => b - a).forEach((t) => {
+        const yy = yOf(t);
+        if (yy < PY_TOP + 6 || yy > PY_BOT - 6) return;
+        const isZero = t === 0;
+        els.push(`<line x1="${PX0}" y1="${yy.toFixed(1)}" x2="${PX1}" y2="${yy.toFixed(1)}" stroke="${isZero ? '#475569' : '#1e293b'}" stroke-width="${isZero ? 1.5 : 0.8}"/>`);
+        els.push(`<text x="${PX0 - 7}" y="${(yy + 3.5).toFixed(1)}" text-anchor="end" fill="${isZero ? '#f8fafc' : '#94a3b8'}" font-size="10" font-weight="${isZero ? '700' : '400'}" font-family="ui-monospace, monospace">${t > 0 ? '+' : ''}${t}%</text>`);
+    });
+    els.push(`<text x="${PX0 + 8}" y="${(y0 - 5).toFixed(1)}" fill="#94a3b8" font-size="9" font-weight="700" font-family="ui-monospace, monospace">ENTRY 0.0%</text>`);
+
+    // 3) Build threshold callout list from active parms.ini
+    const activeTierPk = (liveDyn && liveDyn.active_ratchet_tier) ? safeNum(liveDyn.active_ratchet_tier.peak_pct) : null;
+    const threshItems = [];
+
+    if (dynActive && tiers.length) {
+        tiers.forEach((t, idx) => {
+            const pk = t[0];
+            const dd = t[1];
+            const floorClamped = dd < cfg.dynamic_min_drawdown_floor_pct;
+            const effDd = Math.max(cfg.dynamic_min_drawdown_floor_pct, dd);
+            const isActiveTier = activeTierPk !== null && Math.abs(activeTierPk - pk) < 0.01;
+            const sub = floorClamped
+                ? `dynamic_ratchet_tiers=${pk}:${dd} (floor ${effDd.toFixed(1)}%)`
+                : `dynamic_ratchet_tiers=${pk}:${dd} (-${effDd.toFixed(1)}% dd)`;
+            threshItems.push({
+                tierId: 'tier3',
+                subKey: 'ratchet',
+                itemId: `ratchet_${idx}`,
+                glow: 'rgba(16,185,129,0.88)',
+                pct: pk,
+                lineY: yOf(pk),
+                color: isActiveTier ? '#34d399' : '#10b981',
+                bg: isActiveTier ? '#065f46' : '#052e22',
+                dash: isActiveTier ? '' : '6,4',
+                thick: isActiveTier ? 2.4 : 1.5,
+                title: `RATCHET Tier${idx + 1} +${pk}%${isActiveTier ? ' [ACTIVE]' : ''}`,
+                sub,
+            });
+        });
+    }
+
+    if (cfg.trailing_stop_enabled && cfg.trailing_activation_pct > 0) {
+        const preempted = dynActive && tiers.length && lowestTierPk < cfg.trailing_activation_pct;
+        threshItems.push({
+            tierId: 'tier3',
+            subKey: 'static_ts',
+            itemId: 'static_ts',
+            glow: preempted ? 'rgba(148,163,184,0.8)' : 'rgba(56,189,248,0.85)',
+            pct: cfg.trailing_activation_pct,
+            lineY: yOf(cfg.trailing_activation_pct),
+            color: preempted ? '#64748b' : '#38bdf8',
+            bg: preempted ? '#1e293b' : '#0c4a6e',
+            dash: '3,4',
+            thick: preempted ? 1.2 : 1.8,
+            title: `STATIC TS +${cfg.trailing_activation_pct}%`,
+            sub: preempted
+                ? `trailing_activation_pct=${cfg.trailing_activation_pct} (preempted)`
+                : `trailing_activation_pct=${cfg.trailing_activation_pct}, dd=${cfg.trailing_drawdown_pct}`,
+        });
+    }
+
+    if (dynActive && cfg.dynamic_breakeven_activation_pct > 0) {
+        threshItems.push({
+            tierId: 'tier3',
+            subKey: 'breakeven',
+            itemId: 'be_arm',
+            glow: 'rgba(6,182,212,0.88)',
+            pct: cfg.dynamic_breakeven_activation_pct,
+            lineY: yOf(cfg.dynamic_breakeven_activation_pct),
+            color: '#06b6d4',
+            bg: '#082f49',
+            dash: '5,3',
+            thick: 1.7,
+            title: `Break-Even +${cfg.dynamic_breakeven_activation_pct}%`,
+            sub: `dynamic_breakeven_activation_pct=${cfg.dynamic_breakeven_activation_pct} -> +${cfg.dynamic_breakeven_floor_pct}%`,
+            kind: 'be_arm',
+        });
+        threshItems.push({
+            tierId: 'tier3',
+            subKey: 'breakeven',
+            itemId: 'be_floor',
+            glow: 'rgba(34,211,238,0.88)',
+            pct: cfg.dynamic_breakeven_floor_pct,
+            lineY: yOf(cfg.dynamic_breakeven_floor_pct),
+            color: '#22d3ee',
+            bg: '#083344',
+            dash: '3,3',
+            thick: 1.4,
+            title: `Break-Even Floor +${cfg.dynamic_breakeven_floor_pct}%`,
+            sub: `armed if peak >= ${cfg.dynamic_breakeven_activation_pct}%`,
+            kind: 'be_floor',
+        });
+    }
+
+    if (cfg.take_profit_require_profit && cfg.take_profit_min_pnl_pct > 0) {
+        threshItems.push({
+            tierId: 'tier2',
+            subKey: '',
+            itemId: 'rsi_tp_min',
+            glow: 'rgba(56,189,248,0.88)',
+            pct: cfg.take_profit_min_pnl_pct,
+            lineY: yOf(cfg.take_profit_min_pnl_pct),
+            color: '#38bdf8',
+            bg: '#0c4a6e',
+            dash: '4,4',
+            thick: 1.5,
+            title: `RSI Take-Profit MIN +${cfg.take_profit_min_pnl_pct}%`,
+            sub: `take_profit_min_pnl_pct=${cfg.take_profit_min_pnl_pct} (rsi_high=${cfg.rsi_high})`,
+        });
+    }
+
+    if (cfg.profit_target_enabled && cfg.profit_target_pct > 0) {
+        threshItems.push({
+            tierId: 'tier1',
+            subKey: '',
+            itemId: 'profit_target',
+            glow: 'rgba(245,158,11,0.9)',
+            pct: cfg.profit_target_pct,
+            lineY: yOf(cfg.profit_target_pct),
+            color: '#f59e0b',
+            bg: '#451a03',
+            dash: '',
+            thick: ptBlocksDynamic ? 3.0 : 2.2,
+            title: ptBlocksDynamic ? `WALL Profit-Target +${cfg.profit_target_pct}%` : `PROFIT TARGET +${cfg.profit_target_pct}%`,
+            sub: ptBlocksDynamic
+                ? `profit_target_pct=${cfg.profit_target_pct} (blocks +${effTsAct}% dyn!)`
+                : `profit_target_pct=${cfg.profit_target_pct} (Tier 1 ceiling)`,
+        });
+    }
+
+    if (cfg.stop_loss_enabled && cfg.stop_loss_pct > 0) {
+        threshItems.push({
+            tierId: 'tier4b',
+            subKey: '',
+            itemId: 'soft_sl',
+            glow: 'rgba(251,113,133,0.9)',
+            pct: -cfg.stop_loss_pct,
+            lineY: yOf(-cfg.stop_loss_pct),
+            color: '#fb7185',
+            bg: '#4c0519',
+            dash: '6,4',
+            thick: 1.9,
+            title: `SOFT Stop-Loss -${cfg.stop_loss_pct}%`,
+            sub: `stop_loss_pct=${cfg.stop_loss_pct} (consec=${cfg.stop_loss_consecutive_minutes}m)`,
+        });
+    }
+
+    if (cfg.stop_loss_enabled && cfg.stop_loss_hard_pct > 0) {
+        threshItems.push({
+            tierId: 'tier4a',
+            subKey: '',
+            itemId: 'hard_sl',
+            glow: 'rgba(239,68,68,0.92)',
+            pct: -cfg.stop_loss_hard_pct,
+            lineY: yOf(-cfg.stop_loss_hard_pct),
+            color: '#ef4444',
+            bg: '#450a0a',
+            dash: '',
+            thick: 2.3,
+            title: `HARD Stop-Loss -${cfg.stop_loss_hard_pct}%`,
+            sub: `stop_loss_hard_pct=${cfg.stop_loss_hard_pct} (5s market)`,
+        });
+    }
+
+    const placed = _spreadDynBadgeYs(threshItems, PY_TOP + 14, PY_BOT - 14, 24);
+    let beArmBoxY = null;
+    let beFloorBoxY = null;
+    placed.forEach((it) => {
+        if (it.kind === 'be_arm') beArmBoxY = it.boxY;
+        if (it.kind === 'be_floor') beFloorBoxY = it.boxY;
+        const dashAttr = it.dash ? ` stroke-dasharray="${it.dash}"` : '';
+        const by = it.boxY - 10.5;
+        els.push(`<g class="dyn-svg-item" data-dyn-interactive="true" data-dyn-tiers="${escSvg(it.tierId)}" data-dyn-sub="${escSvg(it.subKey || '')}" data-dyn-item-id="${escSvg(it.itemId)}" data-dyn-label="${escSvg(it.title)}" data-dyn-detail="${escSvg(it.sub)}" data-dyn-color="${escSvg(it.color)}" style="--dyn-glow:${it.glow};" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)">
+            <line x1="${PX0}" y1="${it.lineY.toFixed(1)}" x2="${(BADGE_X - 24).toFixed(1)}" y2="${it.lineY.toFixed(1)}" stroke="transparent" stroke-width="7"/>
+            <line class="dyn-thresh-line" x1="${PX0}" y1="${it.lineY.toFixed(1)}" x2="${(BADGE_X - 24).toFixed(1)}" y2="${it.lineY.toFixed(1)}" stroke="${it.color}" stroke-width="${it.thick}"${dashAttr}/>
+            <polyline class="dyn-thresh-connector" points="${(BADGE_X - 24).toFixed(1)},${it.lineY.toFixed(1)} ${(BADGE_X - 10).toFixed(1)},${it.boxY.toFixed(1)} ${BADGE_X},${it.boxY.toFixed(1)}" fill="none" stroke="${it.color}" stroke-opacity="0.75" stroke-width="1.2"/>
+            <rect class="dyn-thresh-badge" x="${BADGE_X}" y="${by.toFixed(1)}" width="${BADGE_W}" height="21" rx="4" fill="${it.bg}" stroke="${it.color}" stroke-width="1.15"/>
+            <text x="${BADGE_X + 7}" y="${(it.boxY + 3.5).toFixed(1)}" fill="#f8fafc" font-size="9.2" font-weight="700" font-family="ui-monospace, monospace">${escSvg(it.title)}</text>
+            <text x="${BADGE_X + BADGE_W - 7}" y="${(it.boxY + 3.5).toFixed(1)}" text-anchor="end" fill="#cbd5e1" font-size="8.6" font-family="ui-monospace, monospace">${escSvg(it.sub)}</text>
+        </g>`);
+    });
+
+    // Curved dashed cyan arrow connecting Breakeven Arm -> Breakeven Floor
+    if (beArmBoxY !== null && beFloorBoxY !== null && beFloorBoxY > beArmBoxY + 12) {
+        const cx = BADGE_X - 30;
+        const arcPath = `M ${BADGE_X - 24},${(beArmBoxY + 4).toFixed(1)} C ${cx - 18},${(beArmBoxY + 26).toFixed(1)} ${cx - 18},${(beFloorBoxY - 26).toFixed(1)} ${BADGE_X - 24},${(beFloorBoxY - 2).toFixed(1)}`;
+        const beArcLabel = `Break-Even +${cfg.dynamic_breakeven_activation_pct}% -> +${cfg.dynamic_breakeven_floor_pct}%`;
+        const beArcDetail = `Peak >= +${cfg.dynamic_breakeven_activation_pct}% arms +${cfg.dynamic_breakeven_floor_pct}% floor`;
+        els.push(`<g class="dyn-svg-item" data-dyn-interactive="true" data-dyn-tiers="tier3" data-dyn-sub="breakeven" data-dyn-item-id="be_arc" data-dyn-label="${escSvg(beArcLabel)}" data-dyn-detail="${escSvg(beArcDetail)}" data-dyn-color="#22d3ee" style="--dyn-glow:rgba(34,211,238,0.88);" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)">
+            <path d="${arcPath}" fill="none" stroke="transparent" stroke-width="9"/>
+            <path class="dyn-be-arc" d="${arcPath}" fill="none" stroke="#22d3ee" stroke-width="1.5" stroke-dasharray="3,2"/>
+            <polygon points="${BADGE_X - 22},${(beFloorBoxY - 2).toFixed(1)} ${BADGE_X - 30},${(beFloorBoxY - 6).toFixed(1)} ${BADGE_X - 29},${(beFloorBoxY + 2).toFixed(1)}" fill="#22d3ee"/>
+        </g>`);
+    }
+
+    // 4) Live Armed Dynamic Trailing Stop Trigger Floor (if open contract is armed)
+    const livePeak = liveDyn ? safeNum(liveDyn.peak_pnl_pct) : (holdPts.length ? holdPts[holdPts.length - 1].peakPct : null);
+    const liveEffDd = liveDyn ? safeNum(liveDyn.eff_ts_drawdown_pct) : null;
+    if (!isClosed && liveDyn && liveDyn.ratchet_armed && livePeak !== null && liveEffDd !== null && liveEffDd > 0) {
+        const trigPct = ((1 + livePeak / 100) * (1 - liveEffDd / 100) - 1) * 100;
+        const yTrig = yOf(trigPct);
+        if (yTrig >= PY_TOP + 6 && yTrig <= PY_BOT - 6) {
+            const liveStopLabel = `LIVE RATCHET STOP ${trigPct >= 0 ? '+' : ''}${trigPct.toFixed(2)}%`;
+            const liveStopDetail = `pk ${livePeak >= 0 ? '+' : ''}${livePeak.toFixed(1)}% - ${liveEffDd.toFixed(1)}% dd`;
+            els.push(`<g class="dyn-svg-item" data-dyn-interactive="true" data-dyn-tiers="tier3" data-dyn-sub="ratchet" data-dyn-item-id="live_ratchet_stop" data-dyn-label="${escSvg(liveStopLabel)}" data-dyn-detail="${escSvg(liveStopDetail)}" data-dyn-color="#34d399" style="--dyn-glow:rgba(52,211,153,0.9);" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)">
+                <line x1="${PX0}" y1="${yTrig.toFixed(1)}" x2="${PLOT_X_MAX}" y2="${yTrig.toFixed(1)}" stroke="transparent" stroke-width="8"/>
+                <line class="dyn-thresh-line" x1="${PX0}" y1="${yTrig.toFixed(1)}" x2="${PLOT_X_MAX}" y2="${yTrig.toFixed(1)}" stroke="#34d399" stroke-width="1.8" stroke-dasharray="3,2"/>
+                <text x="${PLOT_X_MAX - 4}" y="${(yTrig - 4).toFixed(1)}" text-anchor="end" fill="#6ee7b7" font-size="9" font-weight="700" font-family="ui-monospace, monospace">${escSvg(liveStopLabel)} (${escSvg(liveStopDetail)})</text>
+            </g>`);
+        }
+    }
+
+    // 5) Minute-by-Minute Contract P/L% Trajectory
+    const plottedCoords = [];
+    if (holdPts.length > 0) {
+        holdPts.forEach((pt) => {
+            plottedCoords.push({ ...pt, x: xOfMin(pt.holdMin), y: yOf(pt.pnlPct) });
+        });
+        const polyPts = plottedCoords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+        const strokeCol = isClosed
+            ? ((plottedCoords[plottedCoords.length - 1].pnlPct >= 0) ? '#38bdf8' : '#fb7185')
+            : '#38bdf8';
+        els.push(`<polyline points="${polyPts}" fill="none" stroke="${strokeCol}" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>`);
+        // Entry star (matches red BUY star on other charts)
+        const entryStarPts = _dynExitStarPoints(plottedCoords[0].x, plottedCoords[0].y, 7.0, 3.0);
+        els.push(`<polygon points="${entryStarPts}" fill="#ef4444" stroke="#020617" stroke-width="1.1"><title>BUY / Entry (${plottedCoords[0].pnlPct >= 0 ? '+' : ''}${plottedCoords[0].pnlPct.toFixed(2)}%)</title></polygon>`);
+        // Latest / Exit star (matches amber SELL star on other charts)
+        const lastPt = plottedCoords[plottedCoords.length - 1];
+        const endFill = isClosed ? '#f59e0b' : (lastPt.pnlPct >= 0 ? '#34d399' : '#fb7185');
+        const endStarPts = _dynExitStarPoints(lastPt.x, lastPt.y, 7.8, 3.3);
+        els.push(`<polygon points="${endStarPts}" fill="${endFill}" stroke="#020617" stroke-width="1.15"><title>${isClosed ? 'SELL / Exit' : 'Live'} (${lastPt.pnlPct >= 0 ? '+' : ''}${lastPt.pnlPct.toFixed(2)}%)</title></polygon>`);
+        const fmtHoldBadge = (m) => {
+            if (!Number.isFinite(m) || m <= 0) return '0m';
+            if (m < 1) return `${Math.max(1, Math.round(m * 60))}s`;
+            return `${Math.round(m)}m`;
+        };
+        const tagTxt = `${isClosed ? 'EXIT' : 'LIVE'} ${lastPt.pnlPct >= 0 ? '+' : ''}${lastPt.pnlPct.toFixed(2)}% (${fmtHoldBadge(lastPt.holdMin)})`;
+        const tagX = Math.min(PLOT_X_MAX - 122, Math.max(PX0 + 8, lastPt.x - 56));
+        const tagY = Math.max(PY_TOP + 16, Math.min(PY_BOT - 24, lastPt.y - 22));
+        els.push(`<rect x="${tagX.toFixed(1)}" y="${(tagY - 12).toFixed(1)}" width="124" height="18" rx="4" fill="#0f172a" stroke="${endFill}" stroke-width="1.2"/>`);
+        els.push(`<text x="${(tagX + 62).toFixed(1)}" y="${(tagY + 0.5).toFixed(1)}" text-anchor="middle" fill="#f8fafc" font-size="9.2" font-weight="700" font-family="ui-monospace, monospace">${escSvg(tagTxt)}</text>`);
+    } else if (selectedContract) {
+        const curPnl = safeNum(isClosed ? selectedContract.total_pnl_pct : selectedContract.pnl_pct);
+        if (curPnl !== null) {
+            const yy = yOf(curPnl);
+            const waitStarPts = _dynExitStarPoints(PX0 + 40, yy, 7.2, 3.1);
+            els.push(`<polygon points="${waitStarPts}" fill="#38bdf8" stroke="#020617" stroke-width="1.15"/>`);
+            els.push(`<text x="${PX0 + 52}" y="${(yy + 3.5).toFixed(1)}" fill="#e2e8f0" font-size="10" font-weight="700" font-family="ui-monospace, monospace">${curPnl >= 0 ? '+' : ''}${curPnl.toFixed(2)}% (awaiting 1m bars)</text>`);
+        }
+    } else {
+        const cxMid = (PX0 + PLOT_X_MAX) / 2;
+        const cyMid = (PY_TOP + PY_BOT) / 2;
+        els.push(`<rect x="${(cxMid - 166).toFixed(1)}" y="${(cyMid - 26).toFixed(1)}" width="332" height="50" rx="6" fill="#0f172a" fill-opacity="0.94" stroke="#334155" stroke-width="1"/>`);
+        els.push(`<text x="${cxMid.toFixed(1)}" y="${(cyMid - 6).toFixed(1)}" text-anchor="middle" fill="#cbd5e1" font-size="11" font-weight="700" font-family="ui-monospace, monospace">NO CONTRACT SELECTED (THRESHOLDS ONLY)</text>`);
+        els.push(`<text x="${cxMid.toFixed(1)}" y="${(cyMid + 11).toFixed(1)}" text-anchor="middle" fill="#94a3b8" font-size="9.2" font-family="ui-monospace, monospace">Pick an open or closed contract above to plot its 1m P/L% line</text>`);
+    }
+
+    // X-axis footer markers
+    els.push(`<text x="${PX0 + 6}" y="${PY_BOT + 18}" fill="#94a3b8" font-size="9.5" font-family="ui-monospace, monospace">0m</text>`);
+    els.push(`<text x="${((PX0 + PLOT_X_MAX) / 2).toFixed(1)}" y="${PY_BOT + 18}" text-anchor="middle" fill="#64748b" font-size="9.5" font-family="ui-monospace, monospace">Hold Time (${holdPts.length}m bars) &rarr;</text>`);
+    els.push(`<text x="${PLOT_X_MAX}" y="${PY_BOT + 18}" text-anchor="end" fill="#94a3b8" font-size="9.5" font-family="ui-monospace, monospace">${Math.round(maxHoldM)}m</text>`);
+    els.push(`<text x="${BADGE_X + BADGE_W / 2}" y="${PY_BOT + 18}" text-anchor="middle" fill="#64748b" font-size="9.5" font-family="ui-monospace, monospace">${escSvg(footerSourceLabel || 'Active [option_seller] Thresholds (parms.ini)')}</text>`);
+
+    // Hover crosshair group (updated dynamically on pointer move, star marker matching other charts)
+    els.push(`<g id="dynExitMapCrosshair" style="display:none;pointer-events:none;">
+        <line id="dynExitMapCrossV" x1="0" y1="${PY_TOP}" x2="0" y2="${PY_BOT}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,3"/>
+        <line id="dynExitMapCrossH" x1="${PX0}" y1="0" x2="${PLOT_X_MAX}" y2="0" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,3"/>
+        <polygon id="dynExitMapCrossDot" points="" fill="#38bdf8" stroke="#020617" stroke-width="1.15"/>
+    </g>`);
+
+    _dynExitMapHoverState = {
+        W,
+        H,
+        PX0,
+        PLOT_X_MAX,
+        points: plottedCoords,
+        contract: selectedContract ? selectedContract.contract : null,
+        isClosed,
+    };
+
+    const mouseHandlers = plottedCoords.length
+        ? ` onmousemove="onDynExitMapHover(event)" onmouseleave="onDynExitMapLeave()"`
+        : '';
+
+    return `<svg id="dynExitMapSvg" viewBox="0 0 ${W} ${H}" class="w-full h-auto block select-none"${mouseHandlers}>${els.join('')}</svg>`;
+}
+
+function _applyDynExitMapHoverByIndex(idx) {
+    const st = _dynExitMapHoverState;
+    const readout = document.getElementById('dynExitMapHoverReadout');
+    const grp = document.getElementById('dynExitMapCrosshair');
+    if (!st || !st.points.length || !grp) return false;
+    const clampedIdx = Math.max(0, Math.min(st.points.length - 1, Number(idx)));
+    const best = st.points[clampedIdx];
+    if (!best) return false;
+    grp.style.display = '';
+    const vEl = document.getElementById('dynExitMapCrossV');
+    const hEl = document.getElementById('dynExitMapCrossH');
+    const dEl = document.getElementById('dynExitMapCrossDot');
+    if (vEl) { vEl.setAttribute('x1', best.x.toFixed(1)); vEl.setAttribute('x2', best.x.toFixed(1)); }
+    if (hEl) { hEl.setAttribute('y1', best.y.toFixed(1)); hEl.setAttribute('y2', best.y.toFixed(1)); }
+    if (dEl) {
+        dEl.setAttribute('points', _dynExitStarPoints(best.x, best.y, 7.2, 3.1));
+        dEl.setAttribute('fill', best.pnlPct >= 0 ? '#34d399' : '#fb7185');
+    }
+    if (readout) {
+        const pCls = best.pnlPct >= 0 ? 'text-emerald-400' : 'text-rose-400';
+        readout.innerHTML = `
+            <span class="text-slate-300 font-semibold">${escSvg(fmtShortLocalTs(best.tsIso))}</span>
+            <span class="text-slate-500 mx-1.5">&middot;</span>
+            <span class="text-cyan-300">Hold ${best.holdMin.toFixed(0)}m</span>
+            <span class="text-slate-500 mx-1.5">&middot;</span>
+            <span>Opt <strong class="text-cyan-200">${best.price !== null ? '$' + best.price.toFixed(2) : '--'}</strong></span>
+            <span class="text-slate-500 mx-1.5">&middot;</span>
+            <span>Stk <strong class="text-purple-300">${best.stockPrice !== null ? '$' + best.stockPrice.toFixed(2) : '--'}</strong></span>
+            <span class="text-slate-500 mx-1.5">&middot;</span>
+            <span>P/L <strong class="${pCls}">${best.pnlPct >= 0 ? '+' : ''}${best.pnlPct.toFixed(2)}%${best.pnlDollars !== null ? ' (' + fmtSignedDollars(best.pnlDollars) + ')' : ''}</strong></span>
+            <span class="text-slate-500 mx-1.5">&middot;</span>
+            <span>Peak <strong class="text-emerald-300">${best.peakPct >= 0 ? '+' : ''}${best.peakPct.toFixed(2)}%</strong></span>
+            <span class="text-slate-500 mx-1.5">&middot;</span>
+            <span>DD <strong class="text-amber-300">-${best.ddPct.toFixed(2)}%</strong></span>
+        `;
+    }
+    return true;
+}
+
+function onDynExitMapHover(evt) {
+    const st = _dynExitMapHoverState;
+    const svg = document.getElementById('dynExitMapSvg');
+    if (!st || !svg || !st.points.length) return;
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width) return;
+    const svgX = ((evt.clientX - rect.left) / rect.width) * st.W;
+    if (svgX < st.PX0 || svgX > st.PLOT_X_MAX + 12) {
+        onDynExitMapLeave();
+        return;
+    }
+    let bestIdx = 0;
+    let bestDist = Math.abs(svgX - st.points[0].x);
+    for (let i = 1; i < st.points.length; i++) {
+        const d = Math.abs(svgX - st.points[i].x);
+        if (d < bestDist) {
+            bestDist = d;
+            bestIdx = i;
+        }
+    }
+    _dynExitMapActiveHoverIdx = bestIdx;
+    _applyDynExitMapHoverByIndex(bestIdx);
+}
+
+function onDynExitMapLeave() {
+    _dynExitMapActiveHoverIdx = null;
+    const grp = document.getElementById('dynExitMapCrosshair');
+    if (grp) grp.style.display = 'none';
+    const readout = document.getElementById('dynExitMapHoverReadout');
+    if (readout && _dynExitMapHoverState && _dynExitMapHoverState.points.length) {
+        readout.innerHTML = `<span class="text-slate-500">Hover the contract curve for minute P/L, or hover any threshold badge / Tier card to cross-highlight (click to pin).</span>`;
+    }
+}
+
+function _extractDynLinkPayload(el, source) {
+    if (!el || typeof el.getAttribute !== 'function') return null;
+    const tiers = (el.getAttribute('data-dyn-tiers') || el.getAttribute('data-dyn-tier') || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    if (!tiers.length) return null;
+    return {
+        source: source || 'left',
+        tiers,
+        sub: (el.getAttribute('data-dyn-sub') || '').trim() || null,
+        itemId: (el.getAttribute('data-dyn-item-id') || '').trim() || null,
+        loopId: (el.getAttribute('data-dyn-loop-id') || '').trim() || null,
+        label: (el.getAttribute('data-dyn-label') || '').trim(),
+        shortLabel: (el.getAttribute('data-dyn-short-label') || '').trim(),
+        detail: (el.getAttribute('data-dyn-detail') || '').trim(),
+        color: (el.getAttribute('data-dyn-color') || '#38bdf8').trim(),
+        key: `${source || 'left'}|${tiers.join(',')}|${el.getAttribute('data-dyn-item-id') || el.getAttribute('data-dyn-loop-id') || el.getAttribute('data-dyn-sub') || ''}`,
+    };
+}
+
+function onDynExitLinkEnter(el, source) {
+    const payload = _extractDynLinkPayload(el, source);
+    if (!payload) return;
+    _dynExitMapLinkHover = payload;
+    _applyDynExitMapLinkedHighlight();
+}
+
+function onDynExitLinkLeave() {
+    _dynExitMapLinkHover = null;
+    _applyDynExitMapLinkedHighlight();
+}
+
+function onDynExitLinkClick(el, source, evt) {
+    if (evt && typeof evt.stopPropagation === 'function') evt.stopPropagation();
+    const payload = _extractDynLinkPayload(el, source);
+    if (!payload) return;
+    if (_dynExitMapLinkPinned && _dynExitMapLinkPinned.key === payload.key) {
+        _dynExitMapLinkPinned = null;
+    } else {
+        _dynExitMapLinkPinned = payload;
+    }
+    _applyDynExitMapLinkedHighlight();
+}
+
+function clearDynExitLinkPin(evt) {
+    if (evt && typeof evt.stopPropagation === 'function') evt.stopPropagation();
+    _dynExitMapLinkPinned = null;
+    _dynExitMapLinkHover = null;
+    _applyDynExitMapLinkedHighlight();
+}
+
+function _applyDynExitMapLinkedHighlight() {
+    const body = document.getElementById('dynExitMapBody');
+    if (!body) return;
+    const active = _dynExitMapLinkHover || _dynExitMapLinkPinned;
+    const isPinnedOnly = Boolean(!_dynExitMapLinkHover && _dynExitMapLinkPinned);
+    const popup = document.getElementById('dynExitMapLinkPopup');
+
+    if (!active) {
+        body.classList.remove('dyn-has-highlight');
+        body.querySelectorAll('.dyn-svg-item').forEach((el) => {
+            el.classList.remove('is-dyn-highlighted', 'is-dyn-primary', 'is-dyn-sibling');
+        });
+        body.querySelectorAll('.dyn-tier-card').forEach((card) => {
+            card.classList.remove('is-dyn-highlighted');
+            const pill = card.querySelector('.dyn-tier-match-pill');
+            if (pill) pill.classList.add('hidden');
+        });
+        body.querySelectorAll('.dyn-sub-chip').forEach((ch) => ch.classList.remove('is-sub-active'));
+        body.querySelectorAll('.dyn-legend-chip').forEach((ch) => ch.classList.remove('is-dyn-highlighted'));
+        body.querySelectorAll('.dyn-loop-card').forEach((lc) => lc.classList.remove('is-dyn-highlighted'));
+        if (popup) popup.classList.add('hidden');
+        return;
+    }
+
+    body.classList.add('dyn-has-highlight');
+    const tierSet = new Set(active.tiers || []);
+    const matchedSvgLabels = [];
+    const seenSvgLabels = new Set();
+    let matchedSvgCount = 0;
+
+    // 1) Highlight matching Left SVG ladder items & zones
+    body.querySelectorAll('.dyn-svg-item').forEach((el) => {
+        const elTiers = (el.getAttribute('data-dyn-tiers') || '').split(',').filter(Boolean);
+        const matchesTier = elTiers.some((t) => tierSet.has(t));
+        el.classList.remove('is-dyn-highlighted', 'is-dyn-primary', 'is-dyn-sibling');
+        if (!matchesTier) return;
+
+        const isInteractive = el.getAttribute('data-dyn-interactive') === 'true';
+        const lbl = (el.getAttribute('data-dyn-label') || '').trim();
+        if (isInteractive) {
+            matchedSvgCount += 1;
+            if (lbl && !seenSvgLabels.has(lbl)) {
+                seenSvgLabels.add(lbl);
+                matchedSvgLabels.push(lbl);
+            }
+        }
+
+        if (active.source === 'left') {
+            const elItemId = (el.getAttribute('data-dyn-item-id') || '').trim();
+            const elSub = (el.getAttribute('data-dyn-sub') || '').trim();
+            const isExact = Boolean(active.itemId && elItemId === active.itemId)
+                || Boolean(active.sub === 'breakeven' && elSub === 'breakeven')
+                || Boolean(!active.itemId && active.sub && elSub === active.sub);
+            if (isExact) {
+                el.classList.add('is-dyn-highlighted', 'is-dyn-primary');
+            } else if (active.itemId || active.sub) {
+                el.classList.add('is-dyn-sibling');
+            } else {
+                el.classList.add('is-dyn-highlighted');
+            }
+        } else {
+            el.classList.add('is-dyn-highlighted');
+        }
+    });
+
+    // 2) Highlight matching top mini-legend chips
+    body.querySelectorAll('.dyn-legend-chip').forEach((ch) => {
+        const chTiers = (ch.getAttribute('data-dyn-tiers') || '').split(',').filter(Boolean);
+        ch.classList.toggle('is-dyn-highlighted', chTiers.some((t) => tierSet.has(t)));
+    });
+
+    // 3) Highlight matching Right Evaluation Priority Tier cards & sub-parameter chips
+    const matchedTierCodes = [];
+    body.querySelectorAll('.dyn-tier-card').forEach((card) => {
+        const tId = (card.getAttribute('data-dyn-tier') || '').trim();
+        const isMatch = tierSet.has(tId);
+        card.classList.toggle('is-dyn-highlighted', isMatch);
+        if (isMatch) {
+            const code = (card.getAttribute('data-dyn-code') || tId.toUpperCase()).trim();
+            matchedTierCodes.push(code);
+        }
+        const pill = card.querySelector('.dyn-tier-match-pill');
+        if (pill) {
+            if (isMatch) {
+                if (active.source === 'left') {
+                    pill.textContent = `← ${active.label || 'On Chart'}`;
+                } else if (active.source === 'loop') {
+                    pill.textContent = `← ${active.shortLabel || 'Loop'}`;
+                } else if (isPinnedOnly) {
+                    pill.textContent = matchedSvgCount > 0 ? `PINNED · ${matchedSvgCount} ON CHART` : 'PINNED';
+                } else {
+                    pill.textContent = matchedSvgCount > 0 ? `← ${matchedSvgCount} ON CHART` : 'NO LINE ON CHART';
+                }
+                pill.classList.remove('hidden');
+            } else {
+                pill.classList.add('hidden');
+            }
+        }
+        card.querySelectorAll('.dyn-sub-chip').forEach((chip) => {
+            const chipSub = (chip.getAttribute('data-dyn-sub-chip') || '').trim();
+            chip.classList.toggle('is-sub-active', Boolean(isMatch && active.sub && chipSub === active.sub));
+        });
+    });
+
+    // 4) Highlight active Execution Loop card (if loop hover/pin)
+    body.querySelectorAll('.dyn-loop-card').forEach((lc) => {
+        const lId = (lc.getAttribute('data-dyn-loop-id') || '').trim();
+        lc.classList.toggle('is-dyn-highlighted', Boolean(active.source === 'loop' && active.loopId === lId));
+    });
+
+    // 5) Render contextual relationship popup over the top-left of the SVG plot area
+    if (popup) {
+        const col = active.color || '#38bdf8';
+        const dirBadge = isPinnedOnly
+            ? 'PINNED'
+            : (active.source === 'right' ? 'PRIORITY → CHART' : (active.source === 'loop' ? 'LOOP → TIERS & CHART' : 'CHART → PRIORITY'));
+        let detailLine = '';
+        if (active.source === 'right') {
+            if (matchedSvgLabels.length > 0) {
+                const shown = matchedSvgLabels.slice(0, 4).join(' · ');
+                const extra = matchedSvgLabels.length > 4 ? ` (+${matchedSvgLabels.length - 4} more)` : '';
+                detailLine = `<span class="text-slate-400">On ladder:</span> <span class="text-slate-100">${escSvg(shown + extra)}</span>`;
+            } else {
+                detailLine = `<span class="text-amber-300">Not plotted on ladder:</span> <span class="text-slate-300">${escSvg(active.detail || 'Rule currently disabled or time-only')}</span>`;
+            }
+        } else if (active.source === 'loop') {
+            detailLine = `<span class="text-slate-300">${escSvg(active.detail)}</span> <span class="text-slate-400">(${matchedSvgCount} chart item${matchedSvgCount === 1 ? '' : 's'})</span>`;
+        } else {
+            const tiersText = matchedTierCodes.length ? matchedTierCodes.join(' & ') : 'Priority Rule';
+            detailLine = `<span class="text-slate-400">Matched:</span> <strong class="text-white">${escSvg(tiersText)}</strong>${active.detail ? ` <span class="text-slate-500">&middot;</span> <span class="text-slate-300">${escSvg(active.detail)}</span>` : ''}`;
+        }
+
+        popup.style.borderColor = col;
+        popup.style.boxShadow = `0 10px 28px -6px rgba(2,6,23,0.9), 0 0 0 1px ${col}66`;
+        popup.innerHTML = `
+            <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="text-[8.5px] font-bold uppercase tracking-wider mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 shrink-0" style="color:${escSvg(col)};border-color:${escSvg(col)}66;">${escSvg(dirBadge)}</span>
+                    <span class="text-[10.5px] font-bold text-white mono truncate">${escSvg(active.label || 'Linked Rule')}</span>
+                </div>
+                ${_dynExitMapLinkPinned ? `<button type="button" onclick="clearDynExitLinkPin(event)" class="pointer-events-auto text-[9px] mono px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 shrink-0 transition" title="Clear pinned highlight">Unpin &times;</button>` : ''}
+            </div>
+            <div class="text-[9.5px] mono leading-snug mt-1 text-slate-300 break-words">${detailLine}</div>
+        `;
+        popup.classList.remove('hidden');
+    }
+}
+
+function renderDynamicExitRulesModal() {
+    const modal = document.getElementById('dynamicExitRulesModal');
+    const body = document.getElementById('dynExitMapBody');
+    const selEl = document.getElementById('dynExitMapContractSelect');
+    const modeBadge = document.getElementById('dynExitMapModeBadge');
+    const syncBadge = document.getElementById('dynExitMapSyncBadge');
+    const subtitleEl = document.getElementById('dynExitMapSubtitle');
+    const btnTrade = document.getElementById('btnDynExitParmsTrade');
+    const btnLive = document.getElementById('btnDynExitParmsLive');
+    if (!modal || !body || modal.classList.contains('hidden')) return;
+
+    const liveCfg = _resolveActiveExitRulesConfig();
+    const os = latestOptionSellerStatus || {};
+    const hist = latestOptionHistory || { open_contracts: [], closed_contracts: [] };
+    const openList = hist.open_contracts || [];
+    const closedList = hist.closed_contracts || [];
+
+    // Build contract dropdown options (Open first, then Closed, plus Rules Only)
+    const opts = [];
+    openList.forEach((c) => {
+        const pnl = safeNum(c.pnl_pct);
+        opts.push({
+            val: `open:${c.contract}`,
+            label: `[OPEN] ${c.contract} (${pnl !== null ? (pnl >= 0 ? '+' : '') + pnl.toFixed(2) + '%' : '--'})`,
+            item: c,
+            isClosed: false,
+        });
+    });
+    closedList.forEach((c) => {
+        const pnl = safeNum(c.total_pnl_pct);
+        opts.push({
+            val: `closed:${c.trade_id}`,
+            label: `[CLOSED] ${c.contract} (${pnl !== null ? (pnl >= 0 ? '+' : '') + pnl.toFixed(2) + '%' : '--'})`,
+            item: c,
+            isClosed: true,
+        });
+    });
+
+    // Resolve active selection cleanly without locking into rules-only before /api/option-history arrives
+    let activeOpt = opts.find((o) => o.val === _dynExitMapSelectedTarget) || null;
+    if (!activeOpt && _dynExitMapSelectedTarget !== '__rules_only__') {
+        activeOpt = opts[0] || null;
+        if (activeOpt) {
+            _dynExitMapSelectedTarget = activeOpt.val;
+        }
+    }
+    if (activeOpt) {
+        _dynExitMapLastContractTarget = activeOpt.val;
+    }
+    const effectiveSelectVal = activeOpt ? activeOpt.val : '__rules_only__';
+    if (selEl) {
+        const nextOptsHtml = [
+            ...opts.map((o) => `<option value="${escSvg(o.val)}"${o.val === effectiveSelectVal ? ' selected' : ''}>${escSvg(o.label)}</option>`),
+            `<option value="__rules_only__"${effectiveSelectVal === '__rules_only__' ? ' selected' : ''}>No Contract (Thresholds Only)</option>`,
+        ].join('');
+        if (selEl.dataset.lastOpts !== nextOptsHtml) {
+            selEl.innerHTML = nextOptsHtml;
+            selEl.dataset.lastOpts = nextOptsHtml;
+        }
+        selEl.value = effectiveSelectVal;
+    }
+
+    const selectedContract = activeOpt ? activeOpt.item : null;
+    const isClosed = activeOpt ? activeOpt.isClosed : false;
+    const snapMeta = _extractContractParmsSnapshotMeta(selectedContract, isClosed);
+    if (snapMeta.hasSnapshot && snapMeta.snapId) {
+        _ensureFullParmsSnapshotLoaded(snapMeta.snapId);
+    }
+    const fullSnapEntry = snapMeta.snapId ? _dynExitParmsSnapshotCache[snapMeta.snapId] : null;
+    const fullSnap = (fullSnapEntry && fullSnapEntry.status === 'loaded') ? fullSnapEntry.snapshot : null;
+    const tradeCfg = snapMeta.hasSnapshot
+        ? _buildExitRulesConfigFromSnapshot(snapMeta.inlineSnap, fullSnap, liveCfg)
+        : null;
+
+    // Resolve effective source: closed contracts default to At-Trade snapshot (when available);
+    // open contracts & Rules Only default to Current Live (while still allowing manual toggle).
+    const wantTrade = (_dynExitMapParmsSource === 'trade')
+        || (_dynExitMapParmsSource === 'auto' && isClosed && snapMeta.hasSnapshot);
+    const usingTradeSnapshot = Boolean(wantTrade && tradeCfg);
+    const cfg = usingTradeSnapshot ? tradeCfg : liveCfg;
+    const parmDiffs = tradeCfg ? _diffExitRulesConfigs(tradeCfg, liveCfg) : [];
+
+    // Sync At-Trade / Current Live toggle buttons
+    if (btnTrade && btnLive) {
+        const tradeDisabled = !selectedContract || !snapMeta.hasSnapshot;
+        btnTrade.disabled = tradeDisabled;
+        if (tradeDisabled) {
+            btnTrade.className = 'px-2 py-0.5 rounded-md font-semibold transition text-slate-600 cursor-not-allowed';
+            btnTrade.title = selectedContract
+                ? 'No parms.ini snapshot was recorded on this legacy contract'
+                : 'Select a contract to inspect its at-trade parms.ini snapshot';
+        } else if (usingTradeSnapshot) {
+            btnTrade.className = 'px-2 py-0.5 rounded-md font-semibold transition bg-amber-500/25 text-amber-200 border border-amber-500/50';
+            btnTrade.title = `Showing parms.ini snapshot recorded ${snapMeta.timingLabel || 'at trade time'}${snapMeta.snapId ? ` (#${snapMeta.snapId})` : ''}`;
+        } else {
+            btnTrade.className = 'px-2 py-0.5 rounded-md font-semibold transition text-slate-400 hover:text-amber-200';
+            btnTrade.title = `Switch to parms.ini recorded ${snapMeta.timingLabel || 'at trade time'}${snapMeta.snapId ? ` (#${snapMeta.snapId})` : ''}`;
+        }
+        if (!usingTradeSnapshot) {
+            btnLive.className = 'px-2 py-0.5 rounded-md font-semibold transition bg-cyan-600/25 text-cyan-200 border border-cyan-500/40';
+        } else {
+            btnLive.className = 'px-2 py-0.5 rounded-md font-semibold transition text-slate-400 hover:text-cyan-200';
+        }
+    }
+
+    const mb = _fmtDynamicModeBadge(cfg.dynamic_rules_mode);
+    if (modeBadge) {
+        modeBadge.textContent = mb.label;
+        modeBadge.className = `text-[9.5px] px-2 py-0.5 rounded border font-bold uppercase mono ${mb.cls}`;
+        modeBadge.title = mb.desc;
+    }
+
+    if (subtitleEl) {
+        if (usingTradeSnapshot) {
+            subtitleEl.textContent = `Showing [option_seller] parms.ini snapshot recorded ${snapMeta.timingLabel || 'at trade time'}${snapMeta.snapId ? ` (#${snapMeta.snapId})` : ''} · toggle Active parms.ini to compare against today's settings`;
+        } else if (selectedContract && isClosed && snapMeta.hasSnapshot) {
+            subtitleEl.textContent = `Overlaying ACTIVE parms.ini on closed contract 1m P/L% history (what-if comparison vs. At-Trade snapshot)`;
+        } else {
+            subtitleEl.textContent = `Live [option_seller] threshold ladder, parameter relationships, Tier 0–5 evaluation order, and minute-by-minute contract P/L tracking`;
+        }
+    }
+
+    const dynMap = os.dynamic_rules_by_symbol || {};
+    const liveDyn = (selectedContract && !isClosed && !usingTradeSnapshot)
+        ? (dynMap[selectedContract.contract] || dynMap[String(selectedContract.contract || '').toUpperCase()] || null)
+        : null;
+
+    if (syncBadge) {
+        if (usingTradeSnapshot) {
+            syncBadge.textContent = `at-trade parms${snapMeta.snapId ? ` #${snapMeta.snapId.slice(0, 8)}` : ''}`;
+            syncBadge.className = 'text-[10px] mono px-2 py-0.5 rounded bg-amber-950/60 text-amber-200 border border-amber-500/50';
+        } else if (selectedContract && !isClosed) {
+            syncBadge.textContent = `1m + ${cfg.fast_pnl_exit_enabled ? '5s fast_pnl' : '1m'} live`;
+            syncBadge.className = 'text-[10px] mono px-2 py-0.5 rounded bg-emerald-950/50 text-emerald-300 border border-emerald-700/50';
+        } else if (selectedContract && isClosed) {
+            syncBadge.textContent = snapMeta.hasSnapshot ? 'live overlay' : 'closed replay';
+            syncBadge.className = 'text-[10px] mono px-2 py-0.5 rounded bg-cyan-950/60 text-cyan-200 border border-cyan-500/40';
+        } else {
+            syncBadge.textContent = 'live parms.ini';
+            syncBadge.className = 'text-[10px] mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700';
+        }
+    }
+
+    const dynActive = cfg.dynamic_rules_mode === 'view_and_act' || cfg.dynamic_rules_mode === 'view_only';
+    const tiers = cfg.dynamic_ratchet_tiers_parsed || [];
+    const lowestTierPk = tiers.length ? tiers[0][0] : cfg.trailing_activation_pct;
+    const effTsAct = (dynActive && tiers.length)
+        ? (cfg.trailing_activation_pct > 0 ? Math.min(cfg.trailing_activation_pct, lowestTierPk) : lowestTierPk)
+        : cfg.trailing_activation_pct;
+    const ptBlocksDynamic = Boolean(
+        cfg.profit_target_enabled && cfg.profit_target_pct > 0 && (
+            (dynActive && effTsAct > 0 && cfg.profit_target_pct <= effTsAct)
+            || (dynActive && cfg.dynamic_breakeven_activation_pct > 0 && cfg.profit_target_pct <= cfg.dynamic_breakeven_activation_pct)
+            || (cfg.trailing_stop_enabled && cfg.trailing_activation_pct > 0 && cfg.profit_target_pct <= cfg.trailing_activation_pct)
+        )
+    );
+    const clampedTiers = tiers.filter((t) => t[1] < cfg.dynamic_min_drawdown_floor_pct);
+
+    // Live Contract Status Banner (when a contract is selected)
+    let contractBannerHtml = '';
+    if (selectedContract) {
+        const pnlP = safeNum(isClosed ? selectedContract.total_pnl_pct : selectedContract.pnl_pct);
+        const pnlD = safeNum(isClosed ? selectedContract.total_pnl_dollars : selectedContract.pnl_dollars);
+        const pts = selectedContract.history || [];
+        const peakFromPts = pts.length ? Math.max(...pts.map((p) => safeNum(p.pnl_pct) ?? -999)) : pnlP;
+        const peakP = liveDyn && safeNum(liveDyn.peak_pnl_pct) !== null ? safeNum(liveDyn.peak_pnl_pct) : (peakFromPts > -900 ? peakFromPts : pnlP);
+        const ddP = liveDyn && safeNum(liveDyn.drawdown_pct) !== null
+            ? safeNum(liveDyn.drawdown_pct)
+            : ((peakP !== null && pnlP !== null && peakP > pnlP) ? (((1 + peakP / 100) - (1 + pnlP / 100)) / (1 + peakP / 100)) * 100 : 0);
+        const rawBuyMsB = selectedContract.purchased_at_utc ? Date.parse(selectedContract.purchased_at_utc) : NaN;
+        const sellMsB = isClosed && selectedContract.sold_at_utc ? Date.parse(selectedContract.sold_at_utc) : NaN;
+        const firstHistMsB = pts.length ? Date.parse(pts[0].timestamp || pts[0].minute_utc || '') : NaN;
+        const lastHistMsB = pts.length ? Date.parse(pts[pts.length - 1].timestamp || pts[pts.length - 1].minute_utc || '') : NaN;
+        const effBuyMsB = (Number.isFinite(rawBuyMsB) && Number.isFinite(firstHistMsB))
+            ? Math.min(rawBuyMsB, firstHistMsB)
+            : (Number.isFinite(rawBuyMsB) ? rawBuyMsB : firstHistMsB);
+        const holdM = isClosed
+            ? Math.max(
+                safeNum(selectedContract.hold_minutes) ?? 0,
+                (Number.isFinite(sellMsB) && Number.isFinite(effBuyMsB) && sellMsB > effBuyMsB) ? (sellMsB - effBuyMsB) / 60000 : 0,
+                (Number.isFinite(lastHistMsB) && Number.isFinite(firstHistMsB) && lastHistMsB > firstHistMsB) ? (lastHistMsB - firstHistMsB) / 60000 : 0
+            )
+            : (Number.isFinite(effBuyMsB) ? Math.max(0, (Date.now() - effBuyMsB) / 60000) : pts.length);
+        const sb = liveDyn ? _fmtDynamicStatusBadge(liveDyn.status, cfg.dynamic_rules_mode) : (isClosed ? { label: 'CLOSED TRADE', cls: 'bg-amber-500/20 text-amber-300 border-amber-500/40' } : { label: 'AWAITING 1M BAR', cls: 'bg-slate-800 text-slate-400 border-slate-700' });
+        const mult = liveDyn && safeNum(liveDyn.adapt_mult) !== null ? safeNum(liveDyn.adapt_mult) : 1.0;
+        const pnlCls = (pnlP ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400';
+
+        let parmsSourceBadgeHtml = '';
+        if (usingTradeSnapshot) {
+            const diffTooltip = parmDiffs.length
+                ? parmDiffs.map((d) => `${d.key}: ${d.tradeVal} -> ${d.liveVal}`).join('\n')
+                : 'Matches current live parms.ini';
+            parmsSourceBadgeHtml = `
+                <span class="text-[9.5px] px-1.5 py-0.5 rounded border font-bold bg-amber-500/15 text-amber-200 border-amber-500/40" title="${escSvg(diffTooltip)}">
+                    PARMS: ${escSvg((snapMeta.timingLabel || 'AT-TRADE').toUpperCase())}${snapMeta.snapId ? ` #${escSvg(snapMeta.snapId.slice(0, 8))}` : ''}
+                </span>
+                ${parmDiffs.length ? `<button type="button" onclick="setDynamicExitMapParmsSource('live')" class="text-[9.5px] px-1.5 py-0.5 rounded border bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-200 border-cyan-500/40 font-semibold transition" title="${escSvg(diffTooltip)}">${parmDiffs.length} changed vs Live &rarr;</button>` : ''}
+            `;
+        } else if (snapMeta.hasSnapshot) {
+            parmsSourceBadgeHtml = `
+                <span class="text-[9.5px] px-1.5 py-0.5 rounded border font-bold bg-cyan-500/15 text-cyan-200 border-cyan-500/40">
+                    PARMS: ACTIVE parms.ini${isClosed ? ' (WHAT-IF)' : ''}
+                </span>
+                ${parmDiffs.length ? `<button type="button" onclick="setDynamicExitMapParmsSource('trade')" class="text-[9.5px] px-1.5 py-0.5 rounded border bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 border-amber-500/40 font-semibold transition">&larr; View At-Trade (${parmDiffs.length} diff)</button>` : ''}
+            `;
+        } else {
+            parmsSourceBadgeHtml = `
+                <span class="text-[9.5px] px-1.5 py-0.5 rounded border font-semibold bg-slate-800/80 text-slate-300 border-slate-700" title="Older trade predating parms.ini snapshot recording — showing active live parms.ini">
+                    PARMS: ACTIVE parms.ini (NO TRADE SNAPSHOT)
+                </span>
+            `;
+        }
+
+        contractBannerHtml = `
+            <div class="px-3.5 py-2.5 rounded-xl bg-slate-950/75 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] mono">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="font-extrabold text-white text-xs">${escSvg(selectedContract.contract)}</span>
+                    <span class="text-[9.5px] px-1.5 py-0.5 rounded border font-bold ${sb.cls}">${escSvg(sb.label)}</span>
+                    ${parmsSourceBadgeHtml}
+                    <span class="text-slate-400">Hold: <strong class="text-slate-200">${fmtDurationMin(holdM)}</strong> (${pts.length}m bars)</span>
+                </div>
+                <div class="flex flex-wrap items-center gap-3">
+                    <span>P/L: <strong class="${pnlCls}">${pnlP !== null ? (pnlP >= 0 ? '+' : '') + pnlP.toFixed(2) + '%' : '--'}${pnlD !== null ? ' (' + fmtSignedDollars(pnlD) + ')' : ''}</strong></span>
+                    <span>Peak: <strong class="text-emerald-300">${peakP !== null ? (peakP >= 0 ? '+' : '') + peakP.toFixed(2) + '%' : '--'}</strong></span>
+                    <span>DD: <strong class="text-amber-300">-${ddP !== null ? ddP.toFixed(2) : '0.00'}%</strong></span>
+                    <span>Adapt: <strong class="text-cyan-300">x${mult.toFixed(2)}</strong></span>
+                </div>
+            </div>
+        `;
+    }
+
+    const svgFooterSource = usingTradeSnapshot
+        ? `At-Trade [option_seller] Thresholds (${snapMeta.timingLabel || 'Snapshot'}${snapMeta.snapId ? ` #${snapMeta.snapId.slice(0, 8)}` : ''})`
+        : 'Current Live [option_seller] Thresholds (parms.ini)';
+    const svgHtml = _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn, svgFooterSource);
+
+    // Helper for crisp parameter tags showing exact parms.ini key=<current value>
+    const pTag = (name, val) => `<span class="text-slate-400 mono">(${escSvg(name)}=<span class="text-cyan-300 font-semibold">${escSvg(val)}</span>)</span>`;
+    const forecastsVal = (Array.isArray(cfg.allowed_forecasts) && cfg.allowed_forecasts.length)
+        ? cfg.allowed_forecasts.join(',')
+        : 'none';
+
+    // Tier 0-5 Evaluation Priority Cards with exact parms.ini key=<current value> on EVERY item
+    const tierCards = [
+        {
+            id: 'tier0',
+            code: 'TIER 0',
+            title: 'EOD Flatten [Exit all Open contracts]',
+            cadence: cfg.fast_pnl_exit_enabled ? '5s + 1m' : '1m only',
+            enabled: cfg.eod_flatten_enabled,
+            color: '#a855f7',
+            ring: 'rgba(192,132,252,0.9)',
+            glow: 'rgba(168,85,247,0.45)',
+            summary: cfg.eod_flatten_enabled
+                ? `Time-based exit at ${cfg.eod_flatten_time_et} ET (force_market=${cfg.eod_flatten_force_market})`
+                : 'Disabled (eod_flatten_enabled=false)',
+            border: cfg.eod_flatten_enabled ? 'border-purple-500/60 bg-purple-950/25' : 'border-slate-800 bg-slate-950/40 opacity-60',
+            pill: 'text-purple-300 border-purple-500/60 bg-slate-950',
+            detail: cfg.eod_flatten_enabled
+                ? `Exit at <strong>${escSvg(cfg.eod_flatten_time_et)} ET</strong> ${pTag('eod_flatten_time_et', cfg.eod_flatten_time_et)} · ${pTag('eod_flatten_enabled', 'true')} · ${pTag('eod_flatten_force_market', cfg.eod_flatten_force_market)} · ${pTag('eod_flatten_min_profit_hold_pct', cfg.eod_flatten_min_profit_hold_pct.toFixed(1))}`
+                : `Disabled ${pTag('eod_flatten_enabled', 'false')}`,
+        },
+        {
+            id: 'tier1',
+            code: 'TIER 1',
+            title: ptBlocksDynamic ? 'Fixed Profit Target [BLOCKING WALL]' : 'Fixed Profit Target',
+            cadence: cfg.fast_pnl_exit_enabled ? '5s + 1m' : '1m only',
+            enabled: cfg.profit_target_enabled && cfg.profit_target_pct > 0,
+            color: '#f59e0b',
+            ring: 'rgba(251,191,36,0.92)',
+            glow: 'rgba(245,158,11,0.45)',
+            summary: (cfg.profit_target_enabled && cfg.profit_target_pct > 0)
+                ? `P/L >= +${cfg.profit_target_pct.toFixed(1)}% (profit_target_pct=${cfg.profit_target_pct.toFixed(1)})`
+                : 'Disabled (profit_target_enabled=false) — winners run freely into Tiers 2 & 3',
+            border: (cfg.profit_target_enabled && cfg.profit_target_pct > 0)
+                ? (ptBlocksDynamic ? 'border-amber-400 bg-amber-950/35 ring-1 ring-amber-400/40' : 'border-amber-500/60 bg-amber-950/20')
+                : 'border-slate-800 bg-slate-950/40 opacity-60',
+            pill: 'text-amber-300 border-amber-500/70 bg-slate-950',
+            detail: (cfg.profit_target_enabled && cfg.profit_target_pct > 0)
+                ? `P/L &ge; <strong>+${cfg.profit_target_pct.toFixed(1)}%</strong> ${pTag('profit_target_pct', cfg.profit_target_pct.toFixed(1))} · ${pTag('profit_target_enabled', 'true')}${ptBlocksDynamic ? ' · <span class="text-amber-300 font-semibold">Fires BEFORE Tiers 2 &amp; 3 can arm!</span>' : ''}`
+                : `Disabled ${pTag('profit_target_enabled', 'false')} · ${pTag('profit_target_pct', cfg.profit_target_pct.toFixed(1))} — winners run freely into Tiers 2 &amp; 3`,
+        },
+        {
+            id: 'tier2',
+            code: 'TIER 2',
+            title: 'RSI Overbought Take-Profit',
+            cadence: '1m only',
+            enabled: true,
+            color: '#38bdf8',
+            ring: 'rgba(56,189,248,0.92)',
+            glow: 'rgba(56,189,248,0.42)',
+            summary: cfg.take_profit_require_profit
+                ? `RSI >= ${cfg.rsi_high.toFixed(1)} + bearish forecast + P/L >= +${cfg.take_profit_min_pnl_pct.toFixed(1)}%`
+                : `RSI >= ${cfg.rsi_high.toFixed(1)} + bearish forecast (no P/L% floor required)`,
+            border: 'border-sky-500/60 bg-sky-950/25',
+            pill: 'text-sky-300 border-sky-500/60 bg-slate-950',
+            detail: `RSI &ge; <strong>${cfg.rsi_high.toFixed(1)}</strong> ${pTag('rsi_high', cfg.rsi_high.toFixed(1))} + bearish forecast ${pTag('allowed_forecasts', forecastsVal)}${cfg.take_profit_require_profit ? ` + P/L &ge; <strong>+${cfg.take_profit_min_pnl_pct.toFixed(1)}%</strong> ${pTag('take_profit_min_pnl_pct', cfg.take_profit_min_pnl_pct.toFixed(1))} · ${pTag('take_profit_require_profit', 'true')}` : ` · ${pTag('take_profit_require_profit', 'false')}`}`,
+        },
+        {
+            id: 'tier3',
+            code: 'TIER 3',
+            title: 'Dynamic Ratchet TS &amp; Break-Even',
+            cadence: cfg.fast_pnl_exit_enabled ? '5s + 1m' : '1m only',
+            enabled: cfg.trailing_stop_enabled,
+            color: '#10b981',
+            ring: 'rgba(52,211,153,0.92)',
+            glow: 'rgba(16,185,129,0.45)',
+            summary: cfg.trailing_stop_enabled
+                ? `Ratchet (${cfg.dynamic_ratchet_tiers || 'none'}) · Break-Even +${cfg.dynamic_breakeven_activation_pct.toFixed(1)}% -> +${cfg.dynamic_breakeven_floor_pct.toFixed(1)}% · Static +${cfg.trailing_activation_pct.toFixed(1)}%`
+                : 'Disabled (trailing_stop_enabled=false)',
+            border: cfg.trailing_stop_enabled ? 'border-emerald-500/60 bg-emerald-950/25' : 'border-slate-800 bg-slate-950/40 opacity-60',
+            pill: 'text-emerald-300 border-emerald-500/60 bg-slate-950',
+            detail: cfg.trailing_stop_enabled
+                ? `${pTag('dynamic_rules_mode', cfg.dynamic_rules_mode)} · <span class="dyn-sub-chip" data-dyn-sub-chip="ratchet">${pTag('dynamic_ratchet_tiers', cfg.dynamic_ratchet_tiers || 'none')}</span> · <span class="dyn-sub-chip" data-dyn-sub-chip="breakeven">Break-Even &rarr; +${cfg.dynamic_breakeven_floor_pct.toFixed(1)}% ${pTag('dynamic_breakeven_activation_pct', cfg.dynamic_breakeven_activation_pct.toFixed(1))}</span> · <span class="dyn-sub-chip" data-dyn-sub-chip="static_ts">Static ${pTag('trailing_activation_pct', cfg.trailing_activation_pct.toFixed(1))} ${pTag('trailing_drawdown_pct', cfg.trailing_drawdown_pct.toFixed(1))}</span> · ${pTag('trailing_require_negative_velocity', cfg.trailing_require_negative_velocity)} · ${pTag('dynamic_vol_adapt_enabled', cfg.dynamic_vol_adapt_enabled)}`
+                : `Disabled ${pTag('trailing_stop_enabled', 'false')}`,
+        },
+        {
+            id: 'tier4a',
+            code: 'TIER 4a',
+            title: 'Hard Emergency Stop-Loss',
+            cadence: cfg.fast_pnl_exit_enabled ? '5s + 1m' : '1m only',
+            enabled: cfg.stop_loss_enabled && cfg.stop_loss_hard_pct > 0,
+            color: '#ef4444',
+            ring: 'rgba(248,113,113,0.92)',
+            glow: 'rgba(239,68,68,0.48)',
+            summary: (cfg.stop_loss_enabled && cfg.stop_loss_hard_pct > 0)
+                ? `P/L < -${cfg.stop_loss_hard_pct.toFixed(1)}% after ${cfg.min_hold_minutes}m grace (5s market)`
+                : 'Disabled (stop_loss_enabled=false)',
+            border: (cfg.stop_loss_enabled && cfg.stop_loss_hard_pct > 0) ? 'border-red-500/70 bg-red-950/30' : 'border-slate-800 bg-slate-950/40 opacity-60',
+            pill: 'text-red-300 border-red-500/70 bg-slate-950',
+            detail: (cfg.stop_loss_enabled && cfg.stop_loss_hard_pct > 0)
+                ? `P/L &lt; <strong>-${cfg.stop_loss_hard_pct.toFixed(1)}%</strong> ${pTag('stop_loss_hard_pct', cfg.stop_loss_hard_pct.toFixed(1))} <span class="dyn-sub-chip" data-dyn-sub-chip="grace">after <strong>${cfg.min_hold_minutes}m</strong> grace ${pTag('min_hold_minutes', cfg.min_hold_minutes)}</span> · ${pTag('stop_loss_force_market', cfg.stop_loss_force_market)} · ${pTag('stop_loss_enabled', 'true')}`
+                : `Disabled ${pTag('stop_loss_enabled', cfg.stop_loss_enabled)} · ${pTag('stop_loss_hard_pct', cfg.stop_loss_hard_pct.toFixed(1))}`,
+        },
+        {
+            id: 'tier4b',
+            code: 'TIER 4b',
+            title: 'Soft Stop-Loss',
+            cadence: '1m only',
+            enabled: cfg.stop_loss_enabled && cfg.stop_loss_pct > 0,
+            color: '#fb7185',
+            ring: 'rgba(251,113,133,0.92)',
+            glow: 'rgba(244,63,94,0.45)',
+            summary: (cfg.stop_loss_enabled && cfg.stop_loss_pct > 0)
+                ? `P/L < -${cfg.stop_loss_pct.toFixed(1)}% for ${cfg.stop_loss_consecutive_minutes}m after ${cfg.min_hold_minutes}m grace`
+                : 'Disabled (stop_loss_enabled=false)',
+            border: (cfg.stop_loss_enabled && cfg.stop_loss_pct > 0) ? 'border-rose-500/60 bg-rose-950/25' : 'border-slate-800 bg-slate-950/40 opacity-60',
+            pill: 'text-rose-300 border-rose-500/60 bg-slate-950',
+            detail: (cfg.stop_loss_enabled && cfg.stop_loss_pct > 0)
+                ? `P/L &lt; <strong>-${cfg.stop_loss_pct.toFixed(1)}%</strong> ${pTag('stop_loss_pct', cfg.stop_loss_pct.toFixed(1))} <span class="dyn-sub-chip" data-dyn-sub-chip="grace">after <strong>${cfg.min_hold_minutes}m</strong> grace ${pTag('min_hold_minutes', cfg.min_hold_minutes)}</span> · ${pTag('stop_loss_consecutive_minutes', cfg.stop_loss_consecutive_minutes)} · ${pTag('stop_loss_require_kinematics', cfg.stop_loss_require_kinematics)}`
+                : `Disabled ${pTag('stop_loss_enabled', cfg.stop_loss_enabled)} · ${pTag('stop_loss_pct', cfg.stop_loss_pct.toFixed(1))}`,
+        },
+        {
+            id: 'tier5',
+            code: 'TIER 5',
+            title: 'Stagnant / Dead-Money Time-Stop',
+            cadence: '1m only',
+            enabled: cfg.stagnant_exit_enabled,
+            color: '#94a3b8',
+            ring: 'rgba(203,213,225,0.88)',
+            glow: 'rgba(148,163,184,0.42)',
+            summary: cfg.stagnant_exit_enabled
+                ? `Hold >= ${cfg.stagnant_exit_minutes}m inside ${cfg.stagnant_exit_min_pnl_pct.toFixed(1)}%..+${cfg.stagnant_exit_max_pnl_pct.toFixed(1)}% P/L band`
+                : 'Disabled (stagnant_exit_enabled=false)',
+            border: cfg.stagnant_exit_enabled ? 'border-slate-500/60 bg-slate-800/40' : 'border-slate-800 bg-slate-950/40 opacity-60',
+            pill: 'text-slate-300 border-slate-500/60 bg-slate-950',
+            detail: cfg.stagnant_exit_enabled
+                ? `Hold &ge; <strong>${cfg.stagnant_exit_minutes}m</strong> ${pTag('stagnant_exit_minutes', cfg.stagnant_exit_minutes)} AND <strong>${cfg.stagnant_exit_min_pnl_pct.toFixed(1)}%</strong> &le; P/L &le; <strong>+${cfg.stagnant_exit_max_pnl_pct.toFixed(1)}%</strong> ${pTag('stagnant_exit_min_pnl_pct', cfg.stagnant_exit_min_pnl_pct.toFixed(1))} ${pTag('stagnant_exit_max_pnl_pct', cfg.stagnant_exit_max_pnl_pct.toFixed(1))} · ${pTag('stagnant_exit_require_nonpositive_velocity', cfg.stagnant_exit_require_nonpositive_velocity)} · ${pTag('stagnant_exit_enabled', 'true')}`
+                : `Disabled ${pTag('stagnant_exit_enabled', 'false')}`,
+        },
+    ];
+
+    // Auto-detected parms.ini diagnostics
+    const diagNotes = [];
+    if (parmDiffs.length && selectedContract) {
+        const diffChips = parmDiffs.map((d) => `<code>${escSvg(d.key)}: <span class="text-amber-300">${escSvg(d.tradeVal)}</span> &rarr; <span class="text-cyan-300">${escSvg(d.liveVal)}</span></code>`).join(' · ');
+        diagNotes.push({
+            cls: 'border-indigo-500/45 bg-indigo-950/25 text-indigo-100',
+            html: `<strong>Parms changed since trade (${parmDiffs.length} diff${parmDiffs.length === 1 ? '' : 's'}, At-Trade &rarr; Current Live):</strong> ${diffChips}`,
+        });
+    }
+    if (ptBlocksDynamic) {
+        diagNotes.push({
+            cls: 'border-amber-500/50 bg-amber-950/25 text-amber-200',
+            html: `<strong>Profit Target wall (+${cfg.profit_target_pct.toFixed(1)}%) blocks Dynamic Rules:</strong> Because <code class="text-amber-300">profit_target_pct=${cfg.profit_target_pct.toFixed(1)}</code> sits at or below dynamic arming (+${effTsAct.toFixed(1)}%), Tier 1 sells winners before Ratchet or Break-Even can ever arm. Set <code class="text-emerald-300">profit_target_enabled=false</code> or raise <code class="text-emerald-300">profit_target_pct</code> above your tiers.`,
+        });
+    } else if (!cfg.profit_target_enabled) {
+        diagNotes.push({
+            cls: 'border-emerald-500/40 bg-emerald-950/20 text-emerald-200',
+            html: `<strong>Fixed Profit Target is OFF (profit_target_enabled=false):</strong> Winners can run freely into Tier 2 (rsi_high=${cfg.rsi_high.toFixed(1)}) and Tier 3 (Dynamic Ratchet arming at +${effTsAct.toFixed(1)}%, Break-Even at +${cfg.dynamic_breakeven_activation_pct.toFixed(1)}%).`,
+        });
+    }
+    if (dynActive && clampedTiers.length) {
+        const listStr = clampedTiers.map((t) => `${t[0]}:${t[1]}`).join(', ');
+        diagNotes.push({
+            cls: 'border-cyan-500/35 bg-cyan-950/20 text-cyan-100',
+            html: `<strong>Minimum 1.5% drawdown floor active:</strong> Ratchet tier(s) <code>${escSvg(listStr)}</code> in <code>dynamic_ratchet_tiers=${escSvg(cfg.dynamic_ratchet_tiers)}</code> clamp to the <code>1.5%</code> noise floor in <code>dynamic_rules.py</code>.`,
+        });
+    }
+    if (dynActive && !cfg.dynamic_vol_adapt_enabled) {
+        diagNotes.push({
+            cls: 'border-slate-700 bg-slate-900/60 text-slate-300',
+            html: `<strong>Volatility/spread scaling OFF:</strong> <code>dynamic_vol_adapt_enabled=false</code> keeps <code>adapt_mult</code> locked at <code>x1.00</code>.`,
+        });
+    }
+
+    const nextBodyHtml = `
+        ${contractBannerHtml}
+        <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+            <!-- Left: Live Interactive P/L Ladder & Minute-by-Minute Contract Chart -->
+            <div class="xl:col-span-7 bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="text-[11px] font-bold uppercase tracking-wider text-slate-200">
+                        Live P/L % Threshold Ladder &amp; Minute-by-Minute Progress
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2.5 text-[10px] mono text-slate-400">
+                        ${selectedContract ? `
+                            <span class="inline-flex items-center gap-1 text-sky-300"><span class="w-2.5 h-0.5 bg-sky-400 inline-block"></span>Contract 1m P/L%</span>
+                            <span class="inline-flex items-center gap-1 text-red-400"><span>&#9733;</span>Buy</span>
+                            <span class="inline-flex items-center gap-1 text-amber-400"><span>&#9733;</span>Exit</span>
+                        ` : ''}
+                        <span class="dyn-legend-chip inline-flex items-center gap-1 text-emerald-300" data-dyn-tiers="tier3" data-dyn-sub="ratchet" data-dyn-label="Ratchet Tiers" data-dyn-detail="dynamic_ratchet_tiers=${escSvg(cfg.dynamic_ratchet_tiers || 'none')}" data-dyn-color="#10b981" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)" title="Hover to highlight Ratchet Tiers (click to pin)"><span class="w-2.5 h-0.5 bg-emerald-400 inline-block"></span>Ratchet Tiers</span>
+                        <span class="dyn-legend-chip inline-flex items-center gap-1 text-amber-300" data-dyn-tiers="tier1" data-dyn-label="Profit Target" data-dyn-detail="profit_target_pct=${cfg.profit_target_pct.toFixed(1)}%" data-dyn-color="#f59e0b" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)" title="Hover to highlight Fixed Profit Target (click to pin)"><span class="w-2.5 h-0.5 bg-amber-400 inline-block"></span>Profit Target</span>
+                        <span class="dyn-legend-chip inline-flex items-center gap-1 text-rose-300" data-dyn-tiers="tier4a,tier4b" data-dyn-label="Stop-Loss Rules" data-dyn-detail="Hard -${cfg.stop_loss_hard_pct.toFixed(1)}% / Soft -${cfg.stop_loss_pct.toFixed(1)}%" data-dyn-color="#fb7185" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)" title="Hover to highlight Stop-Loss Tiers 4a &amp; 4b (click to pin)"><span class="w-2.5 h-0.5 bg-rose-400 inline-block"></span>Stop-Loss</span>
+                    </div>
+                </div>
+                <div id="dynExitMapHoverReadout" class="text-[10.5px] mono bg-slate-900/90 border border-slate-800 rounded-lg px-3 py-1.5 min-h-[26px] flex flex-wrap items-center">
+                    <span class="text-slate-500">${selectedContract ? 'Hover the contract curve for minute P/L, or hover any threshold badge / Tier card to cross-highlight (click to pin).' : 'No contract selected. Hover any threshold badge or Tier card to cross-highlight relationships (click to pin).'}</span>
+                </div>
+                <div class="relative w-full overflow-x-auto">
+                    <div id="dynExitMapLinkPopup" class="hidden pointer-events-none absolute top-2 left-2 sm:left-[7%] max-w-[92%] sm:max-w-[40%] z-20 rounded-xl border bg-slate-950/95 backdrop-blur-md px-3 py-2 shadow-2xl"></div>
+                    ${svgHtml}
+                </div>
+            </div>
+
+            <!-- Right: Tier 0-5 Evaluation Priority Order + Loop Cadence + Live Diagnostics -->
+            <div class="xl:col-span-5 space-y-3">
+                <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                        <div>
+                            <div class="text-[11px] font-bold uppercase tracking-wider text-white">Evaluation Priority Order (Top Wins First)</div>
+                            <div class="text-[10px] text-slate-400">First qualifying tier wins. Hover any tier or chart badge to cross-highlight (click to pin).</div>
+                        </div>
+                    </div>
+                    <div class="space-y-1.5">
+                        ${tierCards.map((tc) => `
+                            <div class="dyn-tier-card px-2.5 py-2 rounded-lg border ${tc.border} space-y-1" data-dyn-tier="${escSvg(tc.id)}" data-dyn-tiers="${escSvg(tc.id)}" data-dyn-code="${escSvg(tc.code)}" data-dyn-label="${escSvg(tc.code + ' · ' + tc.title.replace(/&amp;/g, '&'))}" data-dyn-detail="${escSvg(tc.summary)}" data-dyn-color="${escSvg(tc.color)}" data-dyn-enabled="${tc.enabled ? 'true' : 'false'}" style="--dyn-ring:${tc.ring};--dyn-glow:${tc.glow};" onmouseenter="onDynExitLinkEnter(this,'right')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'right',event)">
+                                <div class="flex items-center justify-between gap-2">
+                                    <div class="flex items-center gap-2 min-w-0">
+                                        <span class="text-[9.5px] px-1.5 py-0.5 rounded border font-bold mono shrink-0 ${tc.pill}">${escSvg(tc.code)}</span>
+                                        <span class="text-[11.5px] font-bold text-white truncate">${tc.title}</span>
+                                    </div>
+                                    <div class="flex items-center gap-1.5 shrink-0">
+                                        <span class="dyn-tier-match-pill hidden text-[9px] px-1.5 py-0.5 rounded-full font-bold mono border bg-slate-950/95 text-white shadow-md max-w-[155px] truncate" style="border-color:${escSvg(tc.color)};color:${escSvg(tc.color)};"></span>
+                                        <span class="text-[9.5px] px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 mono font-semibold shrink-0 ${tc.cadence.includes('5s') ? 'text-amber-300' : 'text-slate-400'}">${escSvg(tc.cadence)}</span>
+                                    </div>
+                                </div>
+                                <div class="text-[10.5px] text-slate-200 leading-snug break-words">${tc.detail}</div>
+                            </div>
+                        `).join('')}
+                    </div>
+                </div>
+
+                <!-- Execution Loops -->
+                <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2">
+                    <div class="text-[10.5px] font-bold uppercase tracking-wider text-slate-200">
+                        Execution Loops ${pTag('fast_pnl_exit_enabled', cfg.fast_pnl_exit_enabled)}
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10px]">
+                        <div class="dyn-loop-card p-2 rounded-lg bg-slate-900/80 border ${cfg.fast_pnl_exit_enabled ? 'border-amber-500/40' : 'border-slate-800 opacity-60'}" data-dyn-loop-id="loop_5s" data-dyn-tiers="tier0,tier1,tier3,tier4a" data-dyn-label="5-SECOND [fast_pnl] LOOP" data-dyn-short-label="5s LOOP" data-dyn-detail="${cfg.fast_pnl_exit_enabled ? 'Evaluates Tiers 0, 1, 3, 4a every 5 seconds' : 'Disabled — all checks run on 1m bars'}" data-dyn-color="#f59e0b" style="--dyn-ring:rgba(251,191,36,0.85);--dyn-glow:rgba(245,158,11,0.4);" onmouseenter="onDynExitLinkEnter(this,'loop')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'loop',event)">
+                            <div class="mono font-bold ${cfg.fast_pnl_exit_enabled ? 'text-amber-300' : 'text-slate-400'}">5-SECOND [fast_pnl] LOOP</div>
+                            <div class="text-slate-300 mt-0.5">${cfg.fast_pnl_exit_enabled ? 'Evaluates Tiers <strong>0, 1, 3, 4a</strong> every 5s' : 'Disabled — all checks run on 1m bars'}</div>
+                        </div>
+                        <div class="dyn-loop-card p-2 rounded-lg bg-slate-900/80 border border-sky-500/40" data-dyn-loop-id="loop_1m" data-dyn-tiers="tier0,tier1,tier2,tier3,tier4a,tier4b,tier5" data-dyn-label="1-MINUTE BAR LOOP" data-dyn-short-label="1m LOOP" data-dyn-detail="Evaluates all Tiers 0-5 (1m-exclusive: Tier 2 RSI, Tier 4b Soft SL, Tier 5 Stagnant)" data-dyn-color="#38bdf8" style="--dyn-ring:rgba(56,189,248,0.85);--dyn-glow:rgba(56,189,248,0.4);" onmouseenter="onDynExitLinkEnter(this,'loop')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'loop',event)">
+                            <div class="mono font-bold text-sky-300">1-MINUTE BAR LOOP</div>
+                            <div class="text-slate-300 mt-0.5">Evaluates All Tiers <strong>0 – 5</strong> (RSI, Soft SL streak &amp; Stagnant)</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Live Config Diagnostics -->
+                ${diagNotes.length ? `
+                    <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-1.5">
+                        <div class="text-[10.5px] font-bold uppercase tracking-wider text-amber-300">Active parms.ini Interactions</div>
+                        ${diagNotes.map((n) => `<div class="px-2.5 py-1.5 rounded-lg border text-[10.5px] leading-snug ${n.cls}">${n.html}</div>`).join('')}
+                    </div>
+                ` : ''}
+            </div>
+        </div>
+    `;
+
+    // Skip DOM replacement when nothing changed so hover readout & crosshair never flicker or vanish on live polls
+    if (body.dataset.lastHtml !== nextBodyHtml) {
+        const prevScrollTop = body.scrollTop;
+        const prevScrollLeft = body.scrollLeft;
+        body.innerHTML = nextBodyHtml;
+        body.dataset.lastHtml = nextBodyHtml;
+        body.scrollTop = prevScrollTop;
+        body.scrollLeft = prevScrollLeft;
+    }
+    if (_dynExitMapActiveHoverIdx !== null) {
+        _applyDynExitMapHoverByIndex(_dynExitMapActiveHoverIdx);
+    }
+    _applyDynExitMapLinkedHighlight();
+}
+
 
 

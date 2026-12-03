@@ -24,7 +24,10 @@ from lib.multistream.brokers import (
     _build_tastytrade_quote_client,
     diagnose_trading_client_config,
 )
-from lib.multistream.config import _provider_priority_order
+from lib.multistream.config import (
+    _provider_priority_order,
+    _resolve_parms_snapshot_for_timestamp,
+)
 from lib.multistream.occ_utils import (
     _is_option_contract_symbol,
     _opt_safe_float,
@@ -981,6 +984,20 @@ class OptionHistoryBackfillMixin:
                                 for pt in existing_hist
                             )
                         )
+                        prev_snap = (
+                            dict(prev_entry.get("parms_snapshot"))
+                            if (prev_entry and isinstance(prev_entry.get("parms_snapshot"), dict))
+                            else None
+                        )
+                        prev_snap_id = (
+                            (prev_entry.get("parms_snapshot_id") if prev_entry else None)
+                            or (prev_snap.get("parms_snapshot_id") if prev_snap else None)
+                        )
+                        if prev_snap is None and not prev_snap_id:
+                            rec_buy_snap = _resolve_parms_snapshot_for_timestamp(purchased_dt)
+                            if isinstance(rec_buy_snap, dict):
+                                prev_snap = rec_buy_snap
+                                prev_snap_id = rec_buy_snap.get("parms_snapshot_id")
                         self.open_contracts[sym] = {
                             "contract": sym,
                             "underlying": und,
@@ -1012,6 +1029,8 @@ class OptionHistoryBackfillMixin:
                             "history_source": (
                                 "backfilled+live" if has_hist_src else "live"
                             ),
+                            "parms_snapshot_id": prev_snap_id,
+                            "parms_snapshot": prev_snap,
                             "pre_entry_history": pre_hist,
                             "history": hist,
                         }
@@ -1137,6 +1156,34 @@ class OptionHistoryBackfillMixin:
                     proceeds = round(xp * q * mult, 2)
                     pnl_d = round(proceeds - cost_b, 2)
                     pnl_p = round((pnl_d / cost_b) * 100.0, 2) if cost_b > 0 else 0.0
+                    ex_sell_snap = (
+                        dict(existing_closed.get("parms_snapshot"))
+                        if (existing_closed and isinstance(existing_closed.get("parms_snapshot"), dict))
+                        else None
+                    )
+                    ex_sell_snap_id = (
+                        (existing_closed.get("parms_snapshot_id") if existing_closed else None)
+                        or (ex_sell_snap.get("parms_snapshot_id") if ex_sell_snap else None)
+                    )
+                    ex_buy_snap = (
+                        dict(existing_closed.get("parms_snapshot_buy"))
+                        if (existing_closed and isinstance(existing_closed.get("parms_snapshot_buy"), dict))
+                        else None
+                    )
+                    ex_buy_snap_id = (
+                        (existing_closed.get("parms_snapshot_buy_id") if existing_closed else None)
+                        or (ex_buy_snap.get("parms_snapshot_id") if ex_buy_snap else None)
+                    )
+                    if ex_sell_snap is None and not ex_sell_snap_id:
+                        rec_sell_snap = _resolve_parms_snapshot_for_timestamp(s_dt)
+                        if isinstance(rec_sell_snap, dict):
+                            ex_sell_snap = rec_sell_snap
+                            ex_sell_snap_id = rec_sell_snap.get("parms_snapshot_id")
+                    if ex_buy_snap is None and not ex_buy_snap_id:
+                        rec_buy_snap = _resolve_parms_snapshot_for_timestamp(p_dt)
+                        if isinstance(rec_buy_snap, dict):
+                            ex_buy_snap = rec_buy_snap
+                            ex_buy_snap_id = rec_buy_snap.get("parms_snapshot_id")
                     rec = {
                         "trade_id": trade_id,
                         "contract": sym,
@@ -1174,6 +1221,10 @@ class OptionHistoryBackfillMixin:
                         "history_source": (
                             "backfilled" if (opt_map or c_marks_map) else "order_fills"
                         ),
+                        "parms_snapshot_buy_id": ex_buy_snap_id,
+                        "parms_snapshot_buy": ex_buy_snap,
+                        "parms_snapshot_id": ex_sell_snap_id,
+                        "parms_snapshot": ex_sell_snap,
                         "pre_entry_history": pre_hist,
                         "history": hist,
                     }

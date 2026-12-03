@@ -686,7 +686,7 @@ function updateCountdown() {
     const diff = Math.max(0, Math.ceil((nextMinuteUtc.getTime() - serverNowMs) / 1000));
     const label = formatCountdownSeconds(diff);
     const cls = diff <= 5 ? 'mono font-semibold text-rose-400 animate-pulse' : 'mono font-semibold text-amber-300';
-    ['minuteCountdown', 'optLogsMinuteCountdown', 'optDrilldownMinuteCountdown'].forEach((id) => {
+    ['minuteCountdown', 'optLogsMinuteCountdown', 'optDrilldownMinuteCountdown', 'dynExitMapMinuteCountdown'].forEach((id) => {
         const el = document.getElementById(id);
         if (el) {
             el.textContent = label;
@@ -718,11 +718,13 @@ async function fetchAllData(manual = false) {
         ];
         const contractsModal = document.getElementById('optionDrilldownModal');
         const contractsOpen = contractsModal && !contractsModal.classList.contains('hidden');
+        const dynExitModal = document.getElementById('dynamicExitRulesModal');
+        const dynExitOpen = dynExitModal && !dynExitModal.classList.contains('hidden');
         const logsModal = document.getElementById('optionLogsModal');
         const logsOpen = logsModal && !logsModal.classList.contains('hidden');
         const shouldPollLogs = logsOpen && !_optionLogsInFlight;
         const logsFetchSeq = shouldPollLogs ? ++_optionLogsReqSeq : 0;
-        if (contractsOpen) {
+        if (contractsOpen || dynExitOpen) {
             jobs.push(_fetchWithTimeout('/api/option-history', { cache: 'no-store' }, 15000).then(_jsonIfOk).catch(() => null));
         } else {
             jobs.push(Promise.resolve(null));
@@ -747,9 +749,14 @@ async function fetchAllData(manual = false) {
             refreshDetailBuySellMiniLog(Boolean(manual));
         }
 
-        if (contractsOpen && optRes && optRes.status === 'ok') {
+        if ((contractsOpen || dynExitOpen) && optRes && optRes.status === 'ok') {
             latestOptionHistory = optRes;
-            renderOptionDrilldown();
+            if (contractsOpen) renderOptionDrilldown();
+            if (dynExitOpen && typeof renderDynamicExitRulesModal === 'function') {
+                renderDynamicExitRulesModal();
+            }
+        } else if (dynExitOpen && typeof renderDynamicExitRulesModal === 'function') {
+            renderDynamicExitRulesModal();
         }
         if (shouldPollLogs && optLogsRes && optLogsRes.status === 'ok' && logsFetchSeq === _optionLogsReqSeq) {
             latestOptionLogs = optLogsRes;
