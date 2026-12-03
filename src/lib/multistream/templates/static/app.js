@@ -30,6 +30,8 @@ if (STRIKE_ANALYZER_ENABLED) {
     if (strikeBtn) strikeBtn.classList.remove('hidden');
     const strikeRow = document.getElementById('telemetryStrikeAnalyzerRow');
     if (strikeRow) strikeRow.classList.remove('hidden');
+    const hubStrikeRow = document.getElementById('hubTelemetryStrikeAnalyzerRow');
+    if (hubStrikeRow) hubStrikeRow.classList.remove('hidden');
 }
 if (ANALYZE_DAY_ENABLED) {
     const analyzeDayBtn = document.getElementById('btnAnalyzeDay');
@@ -67,13 +69,32 @@ function _rsi30ColorClass(val) {
     return n > RSI_30D_MIN ? 'text-emerald-300' : 'text-rose-400';
 }
 
+function _hubId(id) {
+    return id ? `hub${id.charAt(0).toUpperCase()}${id.slice(1)}` : id;
+}
+
+function _getPairedEls(legacyId) {
+    return [
+        document.getElementById(legacyId),
+        document.getElementById(_hubId(legacyId)),
+    ].filter(Boolean);
+}
+
+function _syncLegacyQueueSummary() {
+    const qEl = document.getElementById('hubLegacyQueueSummary');
+    if (!qEl) return;
+    const pending = window._latestPendingQueueSize ?? 0;
+    const late = window._latestLateRecordsCount ?? 0;
+    qEl.textContent = `Queue: ${pending} · Late: ${late}`;
+}
+
 function renderNasdaqAndRsi30Telemetry(nq, rsi30Info) {
     const hdrBadge = document.getElementById('nasdaqHeaderBadge');
-    const symEl = document.getElementById('telemetryNasdaqSym');
-    const gateEl = document.getElementById('telemetryNasdaqGateBadge');
-    const diffEl = document.getElementById('telemetryNasdaqDiff');
-    const pxEl = document.getElementById('telemetryNasdaqPrices');
-    const metaEl = document.getElementById('telemetryNasdaqMeta');
+    const symEls = _getPairedEls('telemetryNasdaqSym');
+    const gateEls = _getPairedEls('telemetryNasdaqGateBadge');
+    const diffEls = _getPairedEls('telemetryNasdaqDiff');
+    const pxEls = _getPairedEls('telemetryNasdaqPrices');
+    const metaEls = _getPairedEls('telemetryNasdaqMeta');
 
     if (nq && typeof nq === 'object') {
         const sym = nq.symbol || NASDAQ_SYMBOL || 'QQQ';
@@ -90,8 +111,8 @@ function renderNasdaqAndRsi30Telemetry(nq, rsi30Info) {
         const isDown = diff !== null && diff <= 0;
         const dirArrow = diff !== null ? (isPos ? '▲' : (isNeg ? '▼' : '•')) : '';
 
-        if (symEl) symEl.textContent = sym;
-        if (gateEl) {
+        symEls.forEach(el => { el.textContent = sym; });
+        gateEls.forEach(gateEl => {
             if (gateOn) {
                 gateEl.textContent = isPos ? 'GATE PASS' : (isDown ? 'GATE BLOCK' : 'GATE WAIT');
                 gateEl.className = `text-[9px] px-1.5 py-0.5 rounded font-semibold uppercase tracking-wide border ${
@@ -103,24 +124,24 @@ function renderNasdaqAndRsi30Telemetry(nq, rsi30Info) {
                 gateEl.textContent = 'MONITOR';
                 gateEl.className = 'text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 font-semibold uppercase tracking-wide';
             }
-        }
+        });
         const diffTxt = diff !== null
             ? `${diff >= 0 ? '+' : ''}${diff.toFixed(2)}${diffPct !== null ? ` (${diffPct >= 0 ? '+' : ''}${diffPct.toFixed(2)}%)` : ''}`
             : (nq.status || 'awaiting RTH');
-        if (diffEl) {
+        diffEls.forEach(diffEl => {
             diffEl.textContent = diffTxt;
             diffEl.className = `mono text-[11px] font-semibold text-right ${
                 isPos ? 'text-emerald-400' : (isDown ? 'text-rose-400' : 'text-slate-400')
             }`;
-        }
-        if (pxEl) {
+        });
+        pxEls.forEach(pxEl => {
             pxEl.textContent = `${refLabel} ${refPx !== null ? '$' + refPx.toFixed(2) : '--'} · Now ${cPx !== null ? '$' + cPx.toFixed(2) : '--'}`;
-        }
-        if (metaEl) {
+        });
+        metaEls.forEach(metaEl => {
             const obsCount = nq.observations_today ?? nq.samples_today ?? 0;
             metaEl.textContent = `${nq.trading_date || '--'} · ${obsCount}m`;
             metaEl.title = `Source: prev_close=${refSrc}, cur=${nq.current_source || '--'} | Log: ${nq.log_file || '--'}`;
-        }
+        });
         const tooltipText = `NASDAQ Tracker (${sym}) | ${refLabel}${refDateTag}: ${refPx !== null ? '$' + refPx.toFixed(2) : '--'} | Current: ${cPx !== null ? '$' + cPx.toFixed(2) : '--'} | Change: ${diffTxt} | Buy Gate: ${gateOn ? 'ENABLED (must be > 0)' : 'MONITOR ONLY'}`;
         const badgeColorCls = isPos
             ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
@@ -152,13 +173,13 @@ function renderNasdaqAndRsi30Telemetry(nq, rsi30Info) {
         });
     }
 
-    const r30El = document.getElementById('telemetryRsi30Status');
+    const r30Els = _getPairedEls('telemetryRsi30Status');
     const r30Badge = document.getElementById('rsi30HeaderBadge');
     const enabled = Boolean((rsi30Info && rsi30Info.enabled) ?? RSI_30D_ENABLED);
     const minVal = safeNum(rsi30Info && rsi30Info.min_threshold) ?? RSI_30D_MIN;
     const seededCount = (rsi30Info && rsi30Info.seeded_count != null) ? Number(rsi30Info.seeded_count) : null;
     const seededTag = seededCount !== null ? ` · ${seededCount} seeded` : '';
-    if (r30El) {
+    r30Els.forEach(r30El => {
         if (enabled) {
             r30El.textContent = `GATE ON (> ${minVal.toFixed(1)}${seededTag})`;
             r30El.className = 'mono text-[11px] font-semibold text-purple-300 text-right';
@@ -166,7 +187,7 @@ function renderNasdaqAndRsi30Telemetry(nq, rsi30Info) {
             r30El.textContent = `MONITOR${seededTag} (gate off)`;
             r30El.className = 'mono text-[11px] font-semibold text-slate-300 text-right';
         }
-    }
+    });
     if (r30Badge) {
         if (enabled) {
             r30Badge.textContent = `30D RSI GATE > ${minVal.toFixed(1)}`;
@@ -341,6 +362,76 @@ let countdownTimer = null;
 let expandedSymbols = new Set();
 let displayTzIana = _DASH_CFG.displayTzIana || 'America/New_York';
 let displayTzAbbr = _DASH_CFG.displayTzLabel || 'ET';
+let currentWorkspaceView = 'hub'; // 'hub' | 'tracker' | 'contracts' | 'legacy'
+const _WORKSPACE_VIEW_LABELS = {
+    hub: 'Main Panel',
+    tracker: 'Symbol / Option Price Tracker',
+    contracts: 'Contract Details',
+    legacy: 'Legacy Main Panel',
+};
+
+function _resolveInitialWorkspaceView() {
+    try {
+        const h = String(window.location.hash || '').replace(/^#/, '').trim().toLowerCase();
+        if (h === 'tracker' || h === 'contracts' || h === 'legacy') return h;
+    } catch (_) {
+        // ignore hash access issues
+    }
+    return 'hub';
+}
+
+function openWorkspaceView(viewName, updateHash = true) {
+    const normalized = ['hub', 'tracker', 'contracts', 'legacy'].includes(viewName) ? viewName : 'hub';
+    currentWorkspaceView = normalized;
+
+    const panels = {
+        hub: document.getElementById('mainHubPanel'),
+        tracker: document.getElementById('trackerWorkspacePanel'),
+        contracts: document.getElementById('contractWorkspacePanel'),
+        legacy: document.getElementById('legacyMainPanel'),
+    };
+    Object.entries(panels).forEach(([key, el]) => {
+        if (el) el.classList.toggle('hidden', key !== normalized);
+    });
+
+    const bc = document.getElementById('workspaceHeaderBreadcrumb');
+    const lbl = document.getElementById('workspaceActiveLabel');
+    if (bc) bc.classList.toggle('hidden', normalized === 'hub');
+    if (lbl) lbl.textContent = _WORKSPACE_VIEW_LABELS[normalized] || '';
+
+    if (updateHash && window.history && typeof window.history.replaceState === 'function') {
+        const targetHash = normalized === 'hub'
+            ? (window.location.pathname + window.location.search)
+            : `#${normalized}`;
+        try {
+            window.history.replaceState(null, '', targetHash);
+        } catch (_) {
+            // ignore history restrictions
+        }
+    }
+
+    if (normalized === 'legacy') {
+        if (latestData) {
+            applyFilters();
+            renderSymbolDeepDive();
+        }
+        if (typeof fetchMinuteSummaries === 'function') {
+            fetchMinuteSummaries();
+        }
+    }
+
+    if (typeof window.scrollTo === 'function') {
+        try {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        } catch (_) {
+            window.scrollTo(0, 0);
+        }
+    }
+}
+
+window.addEventListener('hashchange', () => {
+    openWorkspaceView(_resolveInitialWorkspaceView(), false);
+});
 
 function syncDisplayTimezoneMeta(tzMeta) {
     if (!tzMeta || typeof tzMeta !== 'object') return;
@@ -593,9 +684,12 @@ function selectAndInspectSymbol(sym) {
         window._cxAnchorTs = null;
         window._cxHoverIdx = null;
     }
+    if (currentWorkspaceView !== 'legacy') {
+        openWorkspaceView('legacy');
+    }
     renderSymbolDeepDive();
     const el = document.getElementById('bottomInspectorSection');
-    if (el) {
+    if (el && typeof el.scrollIntoView === 'function') {
         el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
 }
@@ -775,7 +869,10 @@ function renderStatusMetrics(m) {
     const verEl = document.getElementById('appVersionBadge');
     if (verEl && m.app_version) verEl.textContent = `v${m.app_version}`;
     if (m.display_timezone) syncDisplayTimezoneMeta(m.display_timezone);
-    document.getElementById('pendingQueueSize').textContent = m.pending_queue_size ?? 0;
+    const pendingSize = m.pending_queue_size ?? 0;
+    window._latestPendingQueueSize = pendingSize;
+    document.getElementById('pendingQueueSize').textContent = pendingSize;
+    _syncLegacyQueueSummary();
 
     if (m.server_time_utc) {
         const srvMs = new Date(m.server_time_utc).getTime();
@@ -791,17 +888,20 @@ function renderStatusMetrics(m) {
 
     if (m.position_monitor) {
         const pm = m.position_monitor;
-        const pmStatusEl = document.getElementById('posMonitorStatus');
         const pmSt = pm.status || 'not_loaded';
-        pmStatusEl.textContent = pmSt;
-        pmStatusEl.className = `mono font-semibold ${
+        const pmStatusCls = `mono font-semibold ${
             (String(pmSt).includes('error') || pmSt === 'disabled')
                 ? 'text-rose-400'
                 : (pmSt === 'healthy' ? 'text-emerald-300' : 'text-slate-200')
         }`;
-        document.getElementById('posMonitorEquity').textContent = pm.active_equity_positions ?? 0;
-        document.getElementById('posMonitorOption').textContent = pm.active_option_positions ?? 0;
-        const pollEl = document.getElementById('posMonitorLastPoll');
+        _getPairedEls('posMonitorStatus').forEach(el => {
+            el.textContent = pmSt;
+            el.className = pmStatusCls;
+        });
+        _getPairedEls('posMonitorEquity').forEach(el => { el.textContent = pm.active_equity_positions ?? 0; });
+        _getPairedEls('posMonitorOption').forEach(el => { el.textContent = pm.active_option_positions ?? 0; });
+
+        const pollEls = _getPairedEls('posMonitorLastPoll');
         if (pm.last_poll_utc) {
             const dStr = fmtTzDateShort(pm.last_poll_utc);
             const tStr = fmtTzClock(pm.last_poll_utc, { second: '2-digit' });
@@ -810,15 +910,21 @@ function renderStatusMetrics(m) {
             if (safeNum(pm.poll_interval_seconds) !== null) metaParts.push(`${pm.poll_interval_seconds}s`);
             if (safeNum(pm.last_poll_duration_ms) !== null) metaParts.push(`${pm.last_poll_duration_ms}ms`);
             const suffix = metaParts.length ? ` · ${metaParts.join(' · ')}` : '';
-            pollEl.textContent = `${dStr ? dStr + ' ' : ''}${tStr} ${displayTzAbbr}${suffix}`;
-            pollEl.title = `Provider: ${String(pm.provider || '--').toUpperCase()} | Poll #${pm.poll_count ?? 0} | Cadence: ${pm.poll_interval_seconds ?? '--'}s | Latency: ${pm.last_poll_duration_ms ?? '--'}ms | UTC: ${pm.last_poll_utc}`;
+            const pollTxt = `${dStr ? dStr + ' ' : ''}${tStr} ${displayTzAbbr}${suffix}`;
+            const pollTip = `Provider: ${String(pm.provider || '--').toUpperCase()} | Poll #${pm.poll_count ?? 0} | Cadence: ${pm.poll_interval_seconds ?? '--'}s | Latency: ${pm.last_poll_duration_ms ?? '--'}ms | UTC: ${pm.last_poll_utc}`;
+            pollEls.forEach(pollEl => {
+                pollEl.textContent = pollTxt;
+                pollEl.title = pollTip;
+            });
         } else {
-            pollEl.textContent = '--';
-            pollEl.title = '';
+            pollEls.forEach(pollEl => {
+                pollEl.textContent = '--';
+                pollEl.title = '';
+            });
         }
-        const pmErrEl = document.getElementById('posMonitorErrorRow');
-        if (pmErrEl) {
-            const errTxt = pm.last_error_detail || (pm.provider && (pmSt === 'disabled' || String(pmSt).includes('error')) ? `${pm.provider}: ${pmSt}` : '');
+
+        const errTxt = pm.last_error_detail || (pm.provider && (pmSt === 'disabled' || String(pmSt).includes('error')) ? `${pm.provider}: ${pmSt}` : '');
+        _getPairedEls('posMonitorErrorRow').forEach(pmErrEl => {
             if (errTxt) {
                 pmErrEl.textContent = `[${String(pm.provider || 'broker').toUpperCase()}] ${errTxt}`;
                 pmErrEl.classList.remove('hidden');
@@ -826,93 +932,124 @@ function renderStatusMetrics(m) {
                 pmErrEl.textContent = '';
                 pmErrEl.classList.add('hidden');
             }
-        }
+        });
+
         const acct = pm.account || null;
-        const badgeEl = document.getElementById('acctProviderBadge');
-        const numEl = document.getElementById('acctNumberVal');
-        const availEl = document.getElementById('acctAvailableVal');
-        const invEl = document.getElementById('acctInvestedVal');
-        const todayPlEl = document.getElementById('acctTodayPlVal');
-        const overallPlEl = document.getElementById('acctOverallPlVal');
-        const capFootEl = document.getElementById('acctTradeCapFoot');
-        const bufFootEl = document.getElementById('acctBufferFoot');
-        if (badgeEl) {
-            const provLbl = String((acct && acct.provider) || pm.provider || '--').toUpperCase();
-            const envLbl = acct && acct.env ? ` · ${String(acct.env).toUpperCase()}` : '';
-            badgeEl.textContent = `${provLbl}${envLbl}`;
-        }
+        const badgeEls = _getPairedEls('acctProviderBadge');
+        const numEls = _getPairedEls('acctNumberVal');
+        const availEls = _getPairedEls('acctAvailableVal');
+        const invEls = _getPairedEls('acctInvestedVal');
+        const todayPlEls = _getPairedEls('acctTodayPlVal');
+        const overallPlEls = _getPairedEls('acctOverallPlVal');
+        const capFootEls = _getPairedEls('acctTradeCapFoot');
+        const bufFootEls = _getPairedEls('acctBufferFoot');
+
+        const provLbl = String((acct && acct.provider) || pm.provider || '--').toUpperCase();
+        const envLbl = acct && acct.env ? ` · ${String(acct.env).toUpperCase()}` : '';
+        badgeEls.forEach(el => { el.textContent = `${provLbl}${envLbl}`; });
+
         if (acct) {
-            if (numEl) {
-                numEl.textContent = acct.account_number || '--';
-                numEl.title = `Account: ${acct.account_number || '--'} | Equity: ${fmtCurrency(acct.equity)} | Cash: ${fmtCurrency(acct.cash)} | Buying Power: ${fmtCurrency(acct.buying_power)}`;
+            const numTip = `Account: ${acct.account_number || '--'} | Equity: ${fmtCurrency(acct.equity)} | Cash: ${fmtCurrency(acct.cash)} | Buying Power: ${fmtCurrency(acct.buying_power)}`;
+            numEls.forEach(el => {
+                el.textContent = acct.account_number || '--';
+                el.title = numTip;
+            });
+
+            const remAvail = safeNum(acct.remaining_investable_budget);
+            const netAvail = remAvail !== null ? remAvail : acct.available_to_invest;
+            const wpLbl = safeNum(acct.invest_buffer_withhold_pct);
+            const availStr = fmtCurrency(netAvail);
+            const availSrc = acct.available_to_invest_source ? ` | Source: ${acct.available_to_invest_source}` : '';
+            const availTip = `Available to invest (${wpLbl !== null ? wpLbl.toFixed(0) : 0}% buffer applied): ${availStr} | Raw Available: ${fmtCurrency(acct.available_to_invest)} | Cash: ${fmtCurrency(acct.cash)} | Buying Power: ${fmtCurrency(acct.buying_power)}${availSrc}`;
+            availEls.forEach(el => {
+                el.textContent = availStr;
+                el.title = availTip;
+            });
+
+            const invStr = fmtCurrency(acct.balance_invested);
+            const invTip = `Balance invested: ${invStr} | Max allowed (${Number(acct.invest_buffer_withhold_pct ?? 0).toFixed(1)}% buffer): ${fmtCurrency(acct.max_investable_balance)}`;
+            invEls.forEach(el => {
+                el.textContent = invStr;
+                el.title = invTip;
+            });
+
+            const tFmt = fmtSignedPl(acct.today_pl, acct.today_pl_pct);
+            const closedSources = new Set(['weekend', 'market_holiday', 'pre_session_reset']);
+            const isClosedSrc = closedSources.has(String(acct.today_pl_source || ''));
+            let tTip = `Today's P/L source: ${acct.today_pl_source || 'broker'}`;
+            if (isClosedSrc && safeNum(acct.last_session_pl) !== null) {
+                const lsFmt = fmtSignedPl(acct.last_session_pl, acct.last_session_pl_pct);
+                tTip = `Market closed (${acct.today_pl_source}) | Last trading session: ${lsFmt.text}`;
             }
-            if (availEl) {
-                const remAvail = safeNum(acct.remaining_investable_budget);
-                const netAvail = remAvail !== null ? remAvail : acct.available_to_invest;
-                const wpLbl = safeNum(acct.invest_buffer_withhold_pct);
-                availEl.textContent = fmtCurrency(netAvail);
-                const availSrc = acct.available_to_invest_source ? ` | Source: ${acct.available_to_invest_source}` : '';
-                availEl.title = `Available to invest (${wpLbl !== null ? wpLbl.toFixed(0) : 0}% buffer applied): ${fmtCurrency(netAvail)} | Raw Available: ${fmtCurrency(acct.available_to_invest)} | Cash: ${fmtCurrency(acct.cash)} | Buying Power: ${fmtCurrency(acct.buying_power)}${availSrc}`;
-            }
-            if (invEl) {
-                invEl.textContent = fmtCurrency(acct.balance_invested);
-                invEl.title = `Balance invested: ${fmtCurrency(acct.balance_invested)} | Max allowed (${Number(acct.invest_buffer_withhold_pct ?? 0).toFixed(1)}% buffer): ${fmtCurrency(acct.max_investable_balance)}`;
-            }
-            if (todayPlEl) {
-                const tFmt = fmtSignedPl(acct.today_pl, acct.today_pl_pct);
-                const closedSources = new Set(['weekend', 'market_holiday', 'pre_session_reset']);
-                const isClosedSrc = closedSources.has(String(acct.today_pl_source || ''));
-                todayPlEl.textContent = tFmt.text;
-                todayPlEl.className = isClosedSrc ? 'font-semibold text-slate-300' : tFmt.cls;
-                let tTip = `Today's P/L source: ${acct.today_pl_source || 'broker'}`;
-                if (isClosedSrc && safeNum(acct.last_session_pl) !== null) {
-                    const lsFmt = fmtSignedPl(acct.last_session_pl, acct.last_session_pl_pct);
-                    tTip = `Market closed (${acct.today_pl_source}) | Last trading session: ${lsFmt.text}`;
-                }
-                todayPlEl.title = tTip;
-            }
-            if (overallPlEl) {
-                const oFmt = fmtSignedPl(acct.overall_pl, acct.overall_pl_pct);
-                overallPlEl.textContent = oFmt.text;
-                overallPlEl.className = oFmt.cls;
-                if (acct.overall_pl_source === 'alpaca_portfolio_history') {
-                    overallPlEl.title = `Alpaca Portfolio History | Base: ${fmtCurrency(acct.overall_base_value)} | Equity: ${fmtCurrency(acct.equity)} | Open Unrealized: ${fmtCurrency(acct.open_unrealized_pl)}`;
-                } else {
-                    overallPlEl.title = `Open Unrealized: ${fmtCurrency(acct.open_unrealized_pl)} | Closed Realized: ${fmtCurrency(acct.closed_realized_pl)}`;
-                }
-            }
-            if (capFootEl) {
-                const cap = safeNum(acct.max_single_trade_dollars);
-                capFootEl.textContent = cap !== null && cap > 0 ? `Trade Cap ${fmtCurrency(cap)}` : 'Trade Cap Off';
-            }
-            if (bufFootEl) {
-                const wp = safeNum(acct.invest_buffer_withhold_pct);
-                const rem = safeNum(acct.remaining_investable_budget);
-                bufFootEl.textContent = `Buf ${wp !== null ? wp.toFixed(0) : 0}%`;
-                bufFootEl.title = `Buffer withhold: ${wp !== null ? wp.toFixed(1) : '0.0'}% | Max Investable: ${fmtCurrency(acct.max_investable_balance)} | Available to Invest: ${fmtCurrency(rem)}`;
-            }
+            todayPlEls.forEach(el => {
+                el.textContent = tFmt.text;
+                const isHub = el.id === 'hubAcctTodayPlVal';
+                el.className = (isClosedSrc ? 'font-semibold text-slate-300' : tFmt.cls) + (isHub ? ' mono text-sm' : '');
+                el.title = tTip;
+            });
+
+            const oFmt = fmtSignedPl(acct.overall_pl, acct.overall_pl_pct);
+            const oTip = acct.overall_pl_source === 'alpaca_portfolio_history'
+                ? `Alpaca Portfolio History | Base: ${fmtCurrency(acct.overall_base_value)} | Equity: ${fmtCurrency(acct.equity)} | Open Unrealized: ${fmtCurrency(acct.open_unrealized_pl)}`
+                : `Open Unrealized: ${fmtCurrency(acct.open_unrealized_pl)} | Closed Realized: ${fmtCurrency(acct.closed_realized_pl)}`;
+            overallPlEls.forEach(el => {
+                el.textContent = oFmt.text;
+                const isHub = el.id === 'hubAcctOverallPlVal';
+                el.className = oFmt.cls + (isHub ? ' mono text-sm' : '');
+                el.title = oTip;
+            });
+
+            const cap = safeNum(acct.max_single_trade_dollars);
+            const capTxt = cap !== null && cap > 0 ? `Trade Cap ${fmtCurrency(cap)}` : 'Trade Cap Off';
+            capFootEls.forEach(el => { el.textContent = capTxt; });
+
+            const wp = safeNum(acct.invest_buffer_withhold_pct);
+            const rem = safeNum(acct.remaining_investable_budget);
+            const bufTxt = `Buf ${wp !== null ? wp.toFixed(0) : 0}%`;
+            const bufTip = `Buffer withhold: ${wp !== null ? wp.toFixed(1) : '0.0'}% | Max Investable: ${fmtCurrency(acct.max_investable_balance)} | Available to Invest: ${fmtCurrency(rem)}`;
+            bufFootEls.forEach(el => {
+                el.textContent = bufTxt;
+                el.title = bufTip;
+            });
         } else {
-            if (numEl) numEl.textContent = '--';
-            if (availEl) availEl.textContent = '--';
-            if (invEl) invEl.textContent = '--';
-            if (todayPlEl) { todayPlEl.textContent = '--'; todayPlEl.className = 'font-semibold text-slate-400'; }
-            if (overallPlEl) { overallPlEl.textContent = '--'; overallPlEl.className = 'font-semibold text-slate-400'; }
+            numEls.forEach(el => { el.textContent = '--'; });
+            availEls.forEach(el => { el.textContent = '--'; });
+            invEls.forEach(el => { el.textContent = '--'; });
+            todayPlEls.forEach(el => {
+                el.textContent = '--';
+                el.className = el.id === 'hubAcctTodayPlVal' ? 'mono font-semibold text-slate-400 text-sm' : 'font-semibold text-slate-400';
+            });
+            overallPlEls.forEach(el => {
+                el.textContent = '--';
+                el.className = el.id === 'hubAcctOverallPlVal' ? 'mono font-semibold text-slate-400 text-sm' : 'font-semibold text-slate-400';
+            });
         }
     }
+
     if (m.option_buyer) {
         const ob = m.option_buyer;
-        const obEl = document.getElementById('optionBuyerStatus');
         const obStatusLabel = ob.status || 'not_loaded';
         const obRunBuys = ob.orders_submitted ?? 0;
         const obRunDry = ob.dry_run_orders ?? 0;
-        obEl.textContent = obStatusLabel;
-        obEl.className = `mono font-semibold truncate text-right min-w-0 ${
+        const obSum = ob.history_summary || {};
+        const cnt = obSum.open_count ?? 0;
+        const overallBuys = obSum.overall_buy_orders ?? cnt;
+        const runOpen = obSum.run_open_count ?? 0;
+        const obTitle = ob.last_error_detail
+            ? `${obStatusLabel} — ${ob.last_error_detail}`
+            : `${obStatusLabel} · Overall: ${cnt} open, ${overallBuys} buys · This Run: ${runOpen} open, ${obRunBuys} buys (${obRunDry} dry)`;
+        const obCls = `mono font-semibold truncate text-right min-w-0 ${
             String(ob.status || '').includes('error')
                 ? 'text-rose-400'
                 : (ob.status === 'watching_live' ? 'text-emerald-300' : 'text-slate-200')
         }`;
-        const obErrEl = document.getElementById('optionBuyerErrorRow');
-        if (obErrEl) {
+
+        _getPairedEls('optionBuyerStatus').forEach(el => {
+            el.textContent = obStatusLabel;
+            el.className = obCls;
+            el.title = obTitle;
+        });
+        _getPairedEls('optionBuyerErrorRow').forEach(obErrEl => {
             if (ob.last_error_detail && String(ob.status || '').includes('error')) {
                 obErrEl.textContent = ob.last_error_detail;
                 obErrEl.classList.remove('hidden');
@@ -920,58 +1057,75 @@ function renderStatusMetrics(m) {
                 obErrEl.textContent = '';
                 obErrEl.classList.add('hidden');
             }
-        }
-        document.getElementById('optionBuyerLast').textContent = ob.last_order_contract || '--';
-        const obSum = ob.history_summary || {};
-        const cnt = obSum.open_count ?? 0;
-        const overallBuys = obSum.overall_buy_orders ?? cnt;
-        const runOpen = obSum.run_open_count ?? 0;
-        obEl.title = ob.last_error_detail
-            ? `${obStatusLabel} — ${ob.last_error_detail}`
-            : `${obStatusLabel} · Overall: ${cnt} open, ${overallBuys} buys · This Run: ${runOpen} open, ${obRunBuys} buys (${obRunDry} dry)`;
-        const obCountEl = document.getElementById('optionBuyerContractsCount');
-        const obDeltaEl = document.getElementById('optionBuyerValueDelta');
-        const obOverallEl = document.getElementById('optionBuyerOverallCounts');
-        const obRunEl = document.getElementById('optionBuyerRunCounts');
-        if (obCountEl) {
-            obCountEl.textContent = `${cnt} open contract${cnt === 1 ? '' : 's'}`;
-        }
-        if (obOverallEl) {
-            obOverallEl.textContent = `${cnt} open · ${overallBuys} ${overallBuys === 1 ? 'buy' : 'buys'}`;
-            obOverallEl.title = 'Total currently open contracts and total filled buy orders across broker history + this run';
-        }
-        if (obRunEl) {
-            obRunEl.textContent = `${runOpen} open · ${obRunBuys} ${obRunBuys === 1 ? 'buy' : 'buys'} · ${obRunDry} dry`;
-            obRunEl.title = 'Open contracts purchased and buy orders (live / dry-run) executed since this server run started';
-        }
-        if (obDeltaEl) {
-            const pnlD = safeNum(obSum.total_pnl_dollars);
-            const pnlP = safeNum(obSum.total_pnl_pct);
-            if (cnt > 0 && pnlD !== null) {
-                const sign = pnlD >= 0 ? '+' : '-';
-                const pSign = (pnlP ?? 0) >= 0 ? '+' : '';
-                obDeltaEl.textContent = `${sign}$${Math.abs(pnlD).toFixed(2)} (${pSign}${(pnlP ?? 0).toFixed(2)}%)`;
-                obDeltaEl.className = pnlD >= 0 ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold';
+        });
+        _getPairedEls('optionBuyerLast').forEach(el => { el.textContent = ob.last_order_contract || '--'; });
+        _getPairedEls('optionBuyerContractsCount').forEach(el => {
+            el.textContent = `${cnt} open contract${cnt === 1 ? '' : 's'}`;
+        });
+        _getPairedEls('optionBuyerOverallCounts').forEach(el => {
+            el.textContent = `${cnt} open · ${overallBuys} ${overallBuys === 1 ? 'buy' : 'buys'}`;
+            el.title = 'Total currently open contracts and total filled buy orders across broker history + this run';
+        });
+        _getPairedEls('optionBuyerRunCounts').forEach(el => {
+            el.textContent = `${runOpen} open · ${obRunBuys} ${obRunBuys === 1 ? 'buy' : 'buys'} · ${obRunDry} dry`;
+            el.title = 'Open contracts purchased and buy orders (live / dry-run) executed since this server run started';
+        });
+
+        const pnlD = safeNum(obSum.total_pnl_dollars);
+        const pnlP = safeNum(obSum.total_pnl_pct);
+        const hasOpenPnl = cnt > 0 && pnlD !== null;
+        const openDeltaText = hasOpenPnl
+            ? `${pnlD >= 0 ? '+' : '-'}$${Math.abs(pnlD).toFixed(2)} (${(pnlP ?? 0) >= 0 ? '+' : ''}${(pnlP ?? 0).toFixed(2)}%)`
+            : 'Click to inspect';
+        const openDeltaCls = hasOpenPnl
+            ? (pnlD >= 0 ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold')
+            : 'text-slate-500';
+        _getPairedEls('optionBuyerValueDelta').forEach(el => {
+            el.textContent = openDeltaText;
+            el.className = openDeltaCls;
+        });
+
+        ['hubCardOpenCount', 'wsContractOpenCount'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.textContent = String(cnt);
+        });
+        ['hubCardOpenDelta', 'wsContractOpenDelta'].forEach(id => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            if (hasOpenPnl) {
+                el.textContent = openDeltaText;
+                el.className = `mono font-semibold truncate mt-0.5 ${id === 'wsContractOpenDelta' ? 'text-xl mt-1 ' : 'text-sm '}${pnlD >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
             } else {
-                obDeltaEl.textContent = 'Click to inspect';
-                obDeltaEl.className = 'text-slate-500';
+                el.textContent = '--';
+                el.className = `mono font-semibold truncate ${id === 'wsContractOpenDelta' ? 'text-xl text-slate-400 mt-1' : 'text-sm text-slate-400 mt-0.5'}`;
             }
-        }
+        });
     }
+
     if (m.option_seller) {
         const os = m.option_seller;
-        const osEl = document.getElementById('optionSellerStatus');
         const osStatusLabel = os.status || 'not_loaded';
         const osRunSells = os.orders_submitted ?? 0;
         const osRunDry = os.dry_run_orders ?? 0;
-        osEl.textContent = osStatusLabel;
-        osEl.className = `mono font-semibold truncate text-right min-w-0 ${
+        const osSum = os.history_summary || {};
+        const cnt = osSum.closed_count ?? 0;
+        const overallSells = osSum.overall_sell_orders ?? cnt;
+        const runClosed = osSum.run_closed_count ?? 0;
+        const osTitle = os.last_error_detail
+            ? `${osStatusLabel} — ${os.last_error_detail}`
+            : `${osStatusLabel} · Overall: ${cnt} closed, ${overallSells} sells · This Run: ${runClosed} closed, ${osRunSells} sells (${osRunDry} dry)`;
+        const osCls = `mono font-semibold truncate text-right min-w-0 ${
             String(os.status || '').includes('error')
                 ? 'text-rose-400'
                 : (os.status === 'watching_live' ? 'text-emerald-300' : 'text-slate-200')
         }`;
-        const osErrEl = document.getElementById('optionSellerErrorRow');
-        if (osErrEl) {
+
+        _getPairedEls('optionSellerStatus').forEach(el => {
+            el.textContent = osStatusLabel;
+            el.className = osCls;
+            el.title = osTitle;
+        });
+        _getPairedEls('optionSellerErrorRow').forEach(osErrEl => {
             if (os.last_error_detail && String(os.status || '').includes('error')) {
                 osErrEl.textContent = os.last_error_detail;
                 osErrEl.classList.remove('hidden');
@@ -979,76 +1133,76 @@ function renderStatusMetrics(m) {
                 osErrEl.textContent = '';
                 osErrEl.classList.add('hidden');
             }
-        }
-        document.getElementById('optionSellerLast').textContent = os.last_order_contract || '--';
-        const osSum = os.history_summary || {};
-        const cnt = osSum.closed_count ?? 0;
-        const overallSells = osSum.overall_sell_orders ?? cnt;
-        const runClosed = osSum.run_closed_count ?? 0;
-        osEl.title = os.last_error_detail
-            ? `${osStatusLabel} — ${os.last_error_detail}`
-            : `${osStatusLabel} · Overall: ${cnt} closed, ${overallSells} sells · This Run: ${runClosed} closed, ${osRunSells} sells (${osRunDry} dry)`;
-        const osCountEl = document.getElementById('optionSellerContractsCount');
-        const osDeltaEl = document.getElementById('optionSellerValueDelta');
-        const osOverallEl = document.getElementById('optionSellerOverallCounts');
-        const osRunEl = document.getElementById('optionSellerRunCounts');
-        if (osCountEl) {
-            osCountEl.textContent = `${cnt} closed contract${cnt === 1 ? '' : 's'}`;
-        }
-        if (osOverallEl) {
-            osOverallEl.textContent = `${cnt} closed · ${overallSells} ${overallSells === 1 ? 'sell' : 'sells'}`;
-            osOverallEl.title = 'Total closed contracts and total filled sell orders across broker history + this run';
-        }
-        if (osRunEl) {
-            osRunEl.textContent = `${runClosed} closed · ${osRunSells} ${osRunSells === 1 ? 'sell' : 'sells'} · ${osRunDry} dry`;
-            osRunEl.title = 'Closed contracts and sell orders (live / dry-run) executed since this server run started';
-        }
-        if (osDeltaEl) {
-            const pnlD = safeNum(osSum.total_pnl_dollars);
-            const pnlP = safeNum(osSum.total_pnl_pct);
-            if (cnt > 0 && pnlD !== null) {
-                const sign = pnlD >= 0 ? '+' : '-';
-                const pSign = (pnlP ?? 0) >= 0 ? '+' : '';
-                osDeltaEl.textContent = `${sign}$${Math.abs(pnlD).toFixed(2)} (${pSign}${(pnlP ?? 0).toFixed(2)}%)`;
-                osDeltaEl.className = pnlD >= 0 ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold';
+        });
+        _getPairedEls('optionSellerLast').forEach(el => { el.textContent = os.last_order_contract || '--'; });
+        _getPairedEls('optionSellerContractsCount').forEach(el => {
+            el.textContent = `${cnt} closed contract${cnt === 1 ? '' : 's'}`;
+        });
+        _getPairedEls('optionSellerOverallCounts').forEach(el => {
+            el.textContent = `${cnt} closed · ${overallSells} ${overallSells === 1 ? 'sell' : 'sells'}`;
+            el.title = 'Total closed contracts and total filled sell orders across broker history + this run';
+        });
+        _getPairedEls('optionSellerRunCounts').forEach(el => {
+            el.textContent = `${runClosed} closed · ${osRunSells} ${osRunSells === 1 ? 'sell' : 'sells'} · ${osRunDry} dry`;
+            el.title = 'Closed contracts and sell orders (live / dry-run) executed since this server run started';
+        });
+
+        const pnlD = safeNum(osSum.total_pnl_dollars);
+        const pnlP = safeNum(osSum.total_pnl_pct);
+        const hasClosedPnl = cnt > 0 && pnlD !== null;
+        const closedDeltaText = hasClosedPnl
+            ? `${pnlD >= 0 ? '+' : '-'}$${Math.abs(pnlD).toFixed(2)} (${(pnlP ?? 0) >= 0 ? '+' : ''}${(pnlP ?? 0).toFixed(2)}%)`
+            : 'Click to inspect';
+        const closedDeltaCls = hasClosedPnl
+            ? (pnlD >= 0 ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold')
+            : 'text-slate-500';
+        _getPairedEls('optionSellerValueDelta').forEach(el => {
+            el.textContent = closedDeltaText;
+            el.className = closedDeltaCls;
+        });
+
+        ['hubCardClosedCount', 'wsContractClosedCount'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.textContent = String(cnt);
+        });
+        ['hubCardClosedDelta', 'wsContractClosedDelta'].forEach(id => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            if (hasClosedPnl) {
+                el.textContent = closedDeltaText;
+                el.className = `mono font-semibold truncate ${id === 'wsContractClosedDelta' ? 'text-xl mt-1 ' : 'text-sm mt-0.5 '}${pnlD >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
             } else {
-                osDeltaEl.textContent = 'Click to inspect';
-                osDeltaEl.className = 'text-slate-500';
+                el.textContent = '--';
+                el.className = `mono font-semibold truncate ${id === 'wsContractClosedDelta' ? 'text-xl text-slate-400 mt-1' : 'text-sm text-slate-400 mt-0.5'}`;
             }
-        }
-        const slEl = document.getElementById('optionSellerStopLoss');
-        if (slEl) {
-            const watches = Object.entries(os.stop_loss_watches || {});
-            const slOrders = os.stop_loss_orders ?? 0;
-            if (watches.length > 0) {
-                slEl.textContent = watches.map(([sym, w]) => `${sym} ${w.streak ?? 0}m (${safeNum(w.pnl_pct) !== null ? safeNum(w.pnl_pct).toFixed(1) : '--'}%)`).join(', ');
-            } else {
-                slEl.textContent = slOrders > 0 ? `0 active (${slOrders} triggered)` : '0 active';
-            }
-        }
+        });
+
+        const watches = Object.entries(os.stop_loss_watches || {});
+        const slOrders = os.stop_loss_orders ?? 0;
+        const slTxt = watches.length > 0
+            ? watches.map(([sym, w]) => `${sym} ${w.streak ?? 0}m (${safeNum(w.pnl_pct) !== null ? safeNum(w.pnl_pct).toFixed(1) : '--'}%)`).join(', ')
+            : (slOrders > 0 ? `0 active (${slOrders} triggered)` : '0 active');
+        _getPairedEls('optionSellerStopLoss').forEach(el => { el.textContent = slTxt; });
+
         latestOptionSellerStatus = os;
-        const ppEl = document.getElementById('optionSellerPeakProfit');
-        if (ppEl) {
-            const peaks = Object.entries(os.peak_profit_watches || {});
-            const ptOrders = (os.profit_target_orders ?? 0) + (os.trailing_stop_orders ?? 0);
-            if (peaks.length > 0) {
-                ppEl.textContent = peaks.map(([sym, w]) => `${sym} pk ${safeNum(w.peak_pnl_pct) !== null ? safeNum(w.peak_pnl_pct).toFixed(1) : '--'}% (dd ${safeNum(w.drawdown_pct) !== null ? safeNum(w.drawdown_pct).toFixed(1) : '0.0'}%)`).join(', ');
-            } else {
-                ppEl.textContent = ptOrders > 0 ? `0 tracked (${ptOrders} exited)` : '0 tracked';
-            }
-        }
+        const peaks = Object.entries(os.peak_profit_watches || {});
+        const ptOrders = (os.profit_target_orders ?? 0) + (os.trailing_stop_orders ?? 0);
+        const ppTxt = peaks.length > 0
+            ? peaks.map(([sym, w]) => `${sym} pk ${safeNum(w.peak_pnl_pct) !== null ? safeNum(w.peak_pnl_pct).toFixed(1) : '--'}% (dd ${safeNum(w.drawdown_pct) !== null ? safeNum(w.drawdown_pct).toFixed(1) : '0.0'}%)`).join(', ')
+            : (ptOrders > 0 ? `0 tracked (${ptOrders} exited)` : '0 tracked');
+        _getPairedEls('optionSellerPeakProfit').forEach(el => { el.textContent = ppTxt; });
+
         renderOptionSellerDynamicRulesCard(os);
     }
+
     renderNasdaqAndRsi30Telemetry(m.nasdaq_market || null, m.rsi_30d || null);
+
     if (m.chart_capture) {
         const cc = m.chart_capture;
         chartCaptureEnabledState = Boolean(cc.enabled);
-        const ccEl = document.getElementById('chartCaptureStatus');
-        if (ccEl) {
-            ccEl.textContent = `${cc.status || 'not_loaded'} (${cc.captures_total ?? 0} PNGs)`;
-        }
-        const btnCc = document.getElementById('btnChartCaptureToggle');
-        if (btnCc) {
+        const ccTxt = `${cc.status || 'not_loaded'} (${cc.captures_total ?? 0} PNGs)`;
+        _getPairedEls('chartCaptureStatus').forEach(el => { el.textContent = ccTxt; });
+        _getPairedEls('btnChartCaptureToggle').forEach(btnCc => {
             if (chartCaptureEnabledState) {
                 btnCc.textContent = 'Stop';
                 btnCc.className = 'px-2 py-0.5 rounded text-[10px] font-semibold border border-rose-700/60 bg-rose-950/50 text-rose-300 hover:bg-rose-900/60 transition';
@@ -1056,31 +1210,38 @@ function renderStatusMetrics(m) {
                 btnCc.textContent = 'Start';
                 btnCc.className = 'px-2 py-0.5 rounded text-[10px] font-semibold border border-emerald-700/60 bg-emerald-950/50 text-emerald-300 hover:bg-emerald-900/60 transition';
             }
-        }
+        });
     }
 
     // Connected Feeds & Coverage
-    const feedsContainer = document.getElementById('connectedFeedsList');
-    if (feedsContainer && m.connected_providers) {
-        feedsContainer.innerHTML = '';
+    const feedsContainers = _getPairedEls('connectedFeedsList');
+    if (feedsContainers.length > 0 && m.connected_providers) {
         const providers = Object.entries(m.connected_providers);
         const covMap = (latestData && latestData.provider_coverage) ? latestData.provider_coverage : {};
-        document.getElementById('activeProvidersCount').textContent = `${providers.filter(([_, c]) => c).length} Providers Online`;
-        providers.forEach(([prov, connected]) => {
-            const cov = covMap[prov];
-            const covLabel = cov ? ` (${cov.reporting_count}/${cov.configured_count})` : '';
-            const covSyms = cov && cov.reporting_symbols && cov.reporting_symbols.length > 0
-                ? `Reporting: ${cov.reporting_symbols.join(', ')}`
-                : (prov === 'TRADINGVIEW' ? 'No TradingView webhooks received yet' : 'No symbols reporting yet');
-            const badge = document.createElement('span');
-            badge.className = `px-1.5 py-0.5 rounded text-[10px] font-mono font-medium border ${
-                connected 
-                    ? 'bg-emerald-950/40 text-emerald-300 border-emerald-800' 
-                    : 'bg-rose-950/40 text-rose-300 border-rose-800'
-            }`;
-            badge.title = covSyms;
-            badge.textContent = `${prov}: ${connected ? 'ONLINE' : 'OFFLINE'}${covLabel}`;
-            feedsContainer.appendChild(badge);
+        const onlineCount = providers.filter(([_, c]) => c).length;
+        const apcEl = document.getElementById('activeProvidersCount');
+        if (apcEl) apcEl.textContent = `${onlineCount} Providers Online`;
+        const legacyProvEl = document.getElementById('hubLegacyProvidersSummary');
+        if (legacyProvEl) legacyProvEl.textContent = `Providers: ${onlineCount}/${providers.length} Online`;
+
+        feedsContainers.forEach(feedsContainer => {
+            feedsContainer.innerHTML = '';
+            providers.forEach(([prov, connected]) => {
+                const cov = covMap[prov];
+                const covLabel = cov ? ` (${cov.reporting_count}/${cov.configured_count})` : '';
+                const covSyms = cov && cov.reporting_symbols && cov.reporting_symbols.length > 0
+                    ? `Reporting: ${cov.reporting_symbols.join(', ')}`
+                    : (prov === 'TRADINGVIEW' ? 'No TradingView webhooks received yet' : 'No symbols reporting yet');
+                const badge = document.createElement('span');
+                badge.className = `px-1.5 py-0.5 rounded text-[10px] font-mono font-medium border ${
+                    connected
+                        ? 'bg-emerald-950/40 text-emerald-300 border-emerald-800'
+                        : 'bg-rose-950/40 text-rose-300 border-rose-800'
+                }`;
+                badge.title = covSyms;
+                badge.textContent = `${prov}: ${connected ? 'ONLINE' : 'OFFLINE'}${covLabel}`;
+                feedsContainer.appendChild(badge);
+            });
         });
     }
 }
@@ -1120,31 +1281,47 @@ function renderKinematics(data) {
     document.getElementById('streamFeedsCount').textContent = streamsCount;
     document.getElementById('tabConsolidatedCount').textContent = uniqueCount;
     document.getElementById('tabStreamsCount').textContent = streamsCount;
+    ['hubTrackerUniqueCount', 'wsTrackerUniqueCount'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = String(uniqueCount);
+    });
+    ['hubTrackerStreamsCount', 'wsTrackerStreamsCount'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = String(streamsCount);
+    });
     const lateEl = document.getElementById('lateRecordsCount');
-    if (lateEl && data.total_late_records !== undefined) {
-        lateEl.textContent = data.total_late_records;
+    if (data.total_late_records !== undefined) {
+        window._latestLateRecordsCount = data.total_late_records;
+        if (lateEl) lateEl.textContent = data.total_late_records;
+        _syncLegacyQueueSummary();
     }
 
     // Update Connected Feeds coverage counts immediately when kinematics updates
-    const feedsContainer = document.getElementById('connectedFeedsList');
-    if (feedsContainer && data.provider_coverage) {
+    const feedsContainers = _getPairedEls('connectedFeedsList');
+    if (feedsContainers.length > 0 && data.provider_coverage) {
         const covEntries = Object.entries(data.provider_coverage);
         if (covEntries.length > 0) {
-            feedsContainer.innerHTML = '';
-            covEntries.forEach(([prov, cov]) => {
-                const connected = Boolean(cov.connected);
-                const covSyms = cov.reporting_symbols && cov.reporting_symbols.length > 0
-                    ? `Reporting (${cov.reporting_count}/${cov.configured_count}): ${cov.reporting_symbols.join(', ')}`
-                    : (prov === 'TRADINGVIEW' ? 'Listener online — no matching TradingView webhooks received yet' : 'No symbols reporting yet');
-                const badge = document.createElement('span');
-                badge.className = `px-1.5 py-0.5 rounded text-[10px] font-mono font-medium border ${
-                    connected
-                        ? 'bg-emerald-950/40 text-emerald-300 border-emerald-800'
-                        : 'bg-rose-950/40 text-rose-300 border-rose-800'
-                }`;
-                badge.title = covSyms;
-                badge.textContent = `${prov}: ${connected ? 'ONLINE' : 'OFFLINE'} (${cov.reporting_count}/${cov.configured_count})`;
-                feedsContainer.appendChild(badge);
+            const onlineCov = covEntries.filter(([, cov]) => Boolean(cov && cov.connected)).length;
+            const legacyProvEl = document.getElementById('hubLegacyProvidersSummary');
+            if (legacyProvEl) legacyProvEl.textContent = `Providers: ${onlineCov}/${covEntries.length} Online`;
+
+            feedsContainers.forEach(feedsContainer => {
+                feedsContainer.innerHTML = '';
+                covEntries.forEach(([prov, cov]) => {
+                    const connected = Boolean(cov.connected);
+                    const covSyms = cov.reporting_symbols && cov.reporting_symbols.length > 0
+                        ? `Reporting (${cov.reporting_count}/${cov.configured_count}): ${cov.reporting_symbols.join(', ')}`
+                        : (prov === 'TRADINGVIEW' ? 'Listener online — no matching TradingView webhooks received yet' : 'No symbols reporting yet');
+                    const badge = document.createElement('span');
+                    badge.className = `px-1.5 py-0.5 rounded text-[10px] font-mono font-medium border ${
+                        connected
+                            ? 'bg-emerald-950/40 text-emerald-300 border-emerald-800'
+                            : 'bg-rose-950/40 text-rose-300 border-rose-800'
+                    }`;
+                    badge.title = covSyms;
+                    badge.textContent = `${prov}: ${connected ? 'ONLINE' : 'OFFLINE'} (${cov.reporting_count}/${cov.configured_count})`;
+                    feedsContainer.appendChild(badge);
+                });
             });
         }
     }
@@ -1162,6 +1339,11 @@ function renderKinematics(data) {
     document.getElementById('bullCount').textContent = `${bull} Bull`;
     document.getElementById('bearCount').textContent = `${bear} Bear`;
     document.getElementById('neutralCount').textContent = `${neutral} Neutral`;
+    const hubSplitEl = document.getElementById('hubTrackerRegimeSplit');
+    if (hubSplitEl) {
+        hubSplitEl.textContent = `${bull}B / ${bear}S / ${neutral}N`;
+        hubSplitEl.title = `${bull} Bull · ${bear} Bear · ${neutral} Neutral`;
+    }
 
     // 3. Peak values across instruments
     let maxRsiVel = null, maxRsiVelSym = null, maxRsiRegime = 'Bull';
@@ -1190,10 +1372,23 @@ function renderKinematics(data) {
         document.getElementById('peakRsiVel').textContent = fmtNum(maxRsiVel, 2, '+');
         document.getElementById('peakRsiVelSymbol').textContent = maxRsiVelSym || 'None';
         document.getElementById('peakRsiVelRegime').textContent = maxRsiRegime;
+        const peakTxt = `${fmtNum(maxRsiVel, 2, '+')} (${maxRsiVelSym || '--'})`;
+        ['hubTrackerPeakRsi', 'wsTrackerPeakRsi'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) {
+                el.textContent = peakTxt;
+                el.className = `mono font-bold ${id === 'wsTrackerPeakRsi' ? 'text-2xl mt-1 ' : 'text-sm mt-0.5 '}${maxRsiVel >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
+            }
+        });
     }
     if (maxPriceVel !== null) {
         document.getElementById('peakPriceVel').textContent = fmtNum(maxPriceVel, 2, '+');
         document.getElementById('peakPriceVelSymbol').textContent = maxPriceVelSym || 'None';
+        const wsPriceEl = document.getElementById('wsTrackerPeakPrice');
+        if (wsPriceEl) {
+            wsPriceEl.textContent = `${fmtNum(maxPriceVel, 2, '+')}% (${maxPriceVelSym || '--'})`;
+            wsPriceEl.className = `mono text-2xl font-extrabold mt-1 ${maxPriceVel >= 0 ? 'text-cyan-300' : 'text-rose-400'}`;
+        }
     }
     if (maxRsiAccel !== null) {
         document.getElementById('peakRsiAccel').textContent = fmtNum(maxRsiAccel, 2, '+');
@@ -1210,9 +1405,9 @@ function renderKinematics(data) {
 }
 
 async function toggleChartCapture() {
-    const btn = document.getElementById('btnChartCaptureToggle');
+    const btns = _getPairedEls('btnChartCaptureToggle');
     const action = chartCaptureEnabledState ? 'stop' : 'start';
-    if (btn) btn.disabled = true;
+    btns.forEach(btn => { btn.disabled = true; });
     try {
         const res = await fetch('/cli/chart-capture', {
             method: 'POST',
@@ -1231,7 +1426,7 @@ async function toggleChartCapture() {
     } catch (err) {
         showToast(`Network error: ${err.message}`, 'error');
     } finally {
-        if (btn) btn.disabled = false;
+        btns.forEach(btn => { btn.disabled = false; });
     }
 }
 
@@ -2152,6 +2347,7 @@ function copySummaryJson(idx) {
 
 // Initialize engine telemetry loop once all dashboard script modules are loaded
 function initDashboardApp() {
+    openWorkspaceView(_resolveInitialWorkspaceView(), false);
     fetchAllData();
     fetchMinuteSummaries();
     _fetchDataTimer = setInterval(fetchAllData, 2500);

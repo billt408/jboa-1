@@ -77,74 +77,82 @@ function _fmtDynamicStatusBadge(status, mode) {
 }
 
 function renderOptionSellerDynamicRulesCard(os) {
-    const rowEl = document.getElementById('optionSellerDynamicRulesRow');
-    const badgeEl = document.getElementById('optionSellerDynamicRulesBadge');
-    const metaEl = document.getElementById('optionSellerDynamicRulesMeta');
-    const bodyEl = document.getElementById('optionSellerDynamicRulesBody');
-    if (!rowEl || !badgeEl || !metaEl || !bodyEl) return;
-
     const mode = _normalizeDynMode(os && os.dynamic_rules_mode);
     const mb = _fmtDynamicModeBadge(mode);
-    badgeEl.textContent = mb.shortLabel || mb.label;
-    badgeEl.className = `text-[9px] px-1.5 py-0.5 rounded border font-semibold uppercase tracking-wide shrink-0 ${mb.cls}`;
-    badgeEl.title = mb.desc;
-
-    if (mode === 'off') {
-        rowEl.className = 'p-2 rounded-xl bg-slate-950/50 border border-slate-800/80 space-y-1';
-        metaEl.textContent = 'static rules';
-        metaEl.className = 'mono text-[10px] text-slate-500 truncate text-right';
-        bodyEl.innerHTML = '';
-        bodyEl.classList.add('hidden');
-        return;
-    }
-
-    rowEl.className = mode === 'view_and_act'
-        ? 'p-2 rounded-xl bg-emerald-950/15 border border-emerald-700/40 space-y-1.5'
-        : 'p-2 rounded-xl bg-amber-950/15 border border-amber-700/40 space-y-1.5';
-    bodyEl.classList.remove('hidden');
-
     const dynMap = (os && os.dynamic_rules_by_symbol) || {};
     const entries = Object.entries(dynMap);
     const shadowAlerts = Number((os && os.dynamic_shadow_alerts) || 0);
     const actionOrders = Number((os && os.dynamic_action_orders) || 0);
 
-    if (mode === 'view_and_act') {
-        metaEl.textContent = `${entries.length} live · ${actionOrders} act`;
-        metaEl.className = 'mono text-[10px] text-emerald-300 truncate text-right';
-    } else {
-        metaEl.textContent = `${entries.length} live · ${shadowAlerts} shadow`;
-        metaEl.className = 'mono text-[10px] text-amber-300 truncate text-right';
+    let bodyHtml = '';
+    if (mode !== 'off') {
+        if (entries.length === 0) {
+            const tiersStr = (os && os.dynamic_ratchet_tiers) ? String(os.dynamic_ratchet_tiers) : '--';
+            bodyHtml = `<div class="text-[9.5px] text-slate-500 truncate" title="Tiers: ${escSvg(tiersStr)}">No open contracts evaluated yet · tiers ${escSvg(tiersStr)}</div>`;
+        } else {
+            bodyHtml = entries.map(([sym, st]) => {
+                const sb = _fmtDynamicStatusBadge(st.status, mode);
+                const effDd = safeNum(st.eff_ts_drawdown_pct);
+                const effSl = safeNum(st.eff_sl_pct);
+                const mult = safeNum(st.adapt_mult);
+                const pk = safeNum(st.peak_pnl_pct);
+                const dd = safeNum(st.drawdown_pct);
+                const pnl = safeNum(st.pnl_pct);
+                const tierTxt = st.active_ratchet_tier ? `T≥${Number(st.active_ratchet_tier.peak_pct).toFixed(0)}%` : 'Base';
+                const tooltip = `${sym} | ${sb.label} | P/L ${pnl !== null ? (pnl >= 0 ? '+' : '') + pnl.toFixed(2) + '%' : '--'} | Peak ${pk !== null ? (pk >= 0 ? '+' : '') + pk.toFixed(2) + '%' : '--'} (dd ${dd !== null ? dd.toFixed(2) : '0.00'}%) | Dyn TS DD -${effDd !== null ? effDd.toFixed(2) : '--'}% (static -${safeNum(st.static_ts_drawdown_pct) !== null ? safeNum(st.static_ts_drawdown_pct).toFixed(1) : '--'}%) | Dyn SL -${effSl !== null ? effSl.toFixed(2) : '--'}% | Adapt x${mult !== null ? mult.toFixed(2) : '1.00'}${st.trigger_reason ? ' | ' + st.trigger_reason : ''}`;
+                return `
+                    <div role="button" tabindex="0" onclick="openOptionDrilldown('buyer','${escSvg(sym)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer','${escSvg(sym)}');}" title="${escSvg(tooltip)}" class="cursor-pointer px-2 py-1 rounded-lg bg-slate-950/75 hover:bg-slate-900 border border-slate-800/80 hover:border-cyan-500/40 transition space-y-0.5">
+                        <div class="flex items-center justify-between gap-1.5">
+                            <span class="text-slate-200 font-semibold truncate">${escSvg(sym)}</span>
+                            <span class="text-[8.5px] px-1.5 py-0.5 rounded border font-bold whitespace-nowrap shrink-0 ${sb.cls}">${escSvg(sb.label)}</span>
+                        </div>
+                        <div class="flex items-center justify-between gap-1 text-[9.5px] text-slate-400">
+                            <span>${escSvg(tierTxt)} · TS -${effDd !== null ? effDd.toFixed(1) : '--'}% · SL -${effSl !== null ? effSl.toFixed(1) : '--'}%</span>
+                            <span class="text-cyan-300 shrink-0">x${mult !== null ? mult.toFixed(2) : '1.00'}</span>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
     }
 
-    if (entries.length === 0) {
-        const tiersStr = (os && os.dynamic_ratchet_tiers) ? String(os.dynamic_ratchet_tiers) : '--';
-        bodyEl.innerHTML = `<div class="text-[9.5px] text-slate-500 truncate" title="Tiers: ${escSvg(tiersStr)}">No open contracts evaluated yet · tiers ${escSvg(tiersStr)}</div>`;
-        return;
-    }
+    ['optionSellerDynamicRules', 'hubOptionSellerDynamicRules'].forEach(prefix => {
+        const rowEl = document.getElementById(`${prefix}Row`);
+        const badgeEl = document.getElementById(`${prefix}Badge`);
+        const metaEl = document.getElementById(`${prefix}Meta`);
+        const bodyEl = document.getElementById(`${prefix}Body`);
+        if (!rowEl || !badgeEl || !metaEl || !bodyEl) return;
 
-    bodyEl.innerHTML = entries.map(([sym, st]) => {
-        const sb = _fmtDynamicStatusBadge(st.status, mode);
-        const effDd = safeNum(st.eff_ts_drawdown_pct);
-        const effSl = safeNum(st.eff_sl_pct);
-        const mult = safeNum(st.adapt_mult);
-        const pk = safeNum(st.peak_pnl_pct);
-        const dd = safeNum(st.drawdown_pct);
-        const pnl = safeNum(st.pnl_pct);
-        const tierTxt = st.active_ratchet_tier ? `T≥${Number(st.active_ratchet_tier.peak_pct).toFixed(0)}%` : 'Base';
-        const tooltip = `${sym} | ${sb.label} | P/L ${pnl !== null ? (pnl >= 0 ? '+' : '') + pnl.toFixed(2) + '%' : '--'} | Peak ${pk !== null ? (pk >= 0 ? '+' : '') + pk.toFixed(2) + '%' : '--'} (dd ${dd !== null ? dd.toFixed(2) : '0.00'}%) | Dyn TS DD -${effDd !== null ? effDd.toFixed(2) : '--'}% (static -${safeNum(st.static_ts_drawdown_pct) !== null ? safeNum(st.static_ts_drawdown_pct).toFixed(1) : '--'}%) | Dyn SL -${effSl !== null ? effSl.toFixed(2) : '--'}% | Adapt x${mult !== null ? mult.toFixed(2) : '1.00'}${st.trigger_reason ? ' | ' + st.trigger_reason : ''}`;
-        return `
-            <div role="button" tabindex="0" onclick="openOptionDrilldown('buyer','${escSvg(sym)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer','${escSvg(sym)}');}" title="${escSvg(tooltip)}" class="cursor-pointer px-2 py-1 rounded-lg bg-slate-950/75 hover:bg-slate-900 border border-slate-800/80 hover:border-cyan-500/40 transition space-y-0.5">
-                <div class="flex items-center justify-between gap-1.5">
-                    <span class="text-slate-200 font-semibold truncate">${escSvg(sym)}</span>
-                    <span class="text-[8.5px] px-1.5 py-0.5 rounded border font-bold whitespace-nowrap shrink-0 ${sb.cls}">${escSvg(sb.label)}</span>
-                </div>
-                <div class="flex items-center justify-between gap-1 text-[9.5px] text-slate-400">
-                    <span>${escSvg(tierTxt)} · TS -${effDd !== null ? effDd.toFixed(1) : '--'}% · SL -${effSl !== null ? effSl.toFixed(1) : '--'}%</span>
-                    <span class="text-cyan-300 shrink-0">x${mult !== null ? mult.toFixed(2) : '1.00'}</span>
-                </div>
-            </div>
-        `;
-    }).join('');
+        badgeEl.textContent = mb.shortLabel || mb.label;
+        badgeEl.className = `text-[9px] px-1.5 py-0.5 rounded border font-semibold uppercase tracking-wide shrink-0 ${mb.cls}`;
+        badgeEl.title = mb.desc;
+
+        if (mode === 'off') {
+            rowEl.className = 'p-2 rounded-xl bg-slate-950/50 border border-slate-800/80 space-y-1';
+            metaEl.textContent = 'static rules';
+            metaEl.className = 'mono text-[10px] text-slate-500 truncate text-right';
+            bodyEl.innerHTML = '';
+            bodyEl.classList.add('hidden');
+            return;
+        }
+
+        rowEl.className = mode === 'view_and_act'
+            ? 'p-2 rounded-xl bg-emerald-950/15 border border-emerald-700/40 space-y-1.5'
+            : 'p-2 rounded-xl bg-amber-950/15 border border-amber-700/40 space-y-1.5';
+        bodyEl.classList.remove('hidden');
+
+        if (mode === 'view_and_act') {
+            metaEl.textContent = `${entries.length} live · ${actionOrders} act`;
+            metaEl.className = 'mono text-[10px] text-emerald-300 truncate text-right';
+        } else {
+            metaEl.textContent = `${entries.length} live · ${shadowAlerts} shadow`;
+            metaEl.className = 'mono text-[10px] text-amber-300 truncate text-right';
+        }
+
+        if (bodyEl.innerHTML !== bodyHtml) {
+            bodyEl.innerHTML = bodyHtml;
+        }
+    });
 }
 let optionLogStreamFilter = 'all'; // 'all' | 'BUY' | 'SELL'
 let optionLogDecisionFilter = 'all'; // 'all' | 'QUALIFIED' | 'REJECTED'

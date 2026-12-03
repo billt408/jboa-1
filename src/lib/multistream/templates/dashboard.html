@@ -12,88 +12,490 @@
 </head>
 <body class="bg-[#080d19] text-slate-100 min-h-screen flex flex-col antialiased selection:bg-indigo-500 selection:text-white">
 
-    <!-- Top Navigation Bar -->
-    <header class="border-b border-slate-800/80 bg-slate-900/70 backdrop-blur sticky top-0 z-40">
+    <!-- Top Navigation Bar & Dedicated Action Bar -->
+    <header class="border-b border-slate-800/80 bg-slate-900/80 backdrop-blur sticky top-0 z-40">
         __INSTANCE_OWNER_STRIPE_HTML__
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
-            <div class="flex items-center gap-3">
-                <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center font-black text-white text-lg shadow-md shadow-indigo-500/20">
-                    K
-                </div>
-                <div>
-                    <div class="flex flex-wrap items-center gap-2">
-                        <h1 class="text-sm sm:text-base font-bold tracking-tight text-white">RSI & Price Kinematics Engine</h1>
-                        <button type="button" id="appVersionBadge" onclick="openDocsModal('docs/CHANGELOG.md')" class="mono text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-300 hover:text-white border border-indigo-500/30 hover:border-indigo-400/60 transition cursor-pointer" title="Application Version — Click to view Changelog (docs/CHANGELOG.md)">v__APP_VERSION__</button>
-                        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
-                            ACTIVE
-                        </span>
-                        <span id="nasdaqHeaderBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80" title="NASDAQ intraday tracker vs. 09:30 ET open (always collected)">
-                            __NASDAQ_SYMBOL__ --
-                        </span>
-                        <span id="rsi30HeaderBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30" title="30-day daily RSI (always collected &amp; displayed)">
-                            30D RSI
-                        </span>
-                        __INSTANCE_OWNER_HEADER_BADGE_HTML__
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 space-y-2.5">
+            <!-- Row 1: Brand Identity, Market Telemetry & Sub-Panel Return -->
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                    <button type="button" onclick="openWorkspaceView('hub')" class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center font-black text-white text-lg shadow-md shadow-indigo-500/20 shrink-0 hover:brightness-110 transition cursor-pointer" title="Return to Main Panel">
+                        K
+                    </button>
+                    <div class="min-w-0">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <h1 class="text-sm sm:text-base font-bold tracking-tight text-white whitespace-nowrap">RSI & Price Kinematics Engine</h1>
+                            <button type="button" id="appVersionBadge" onclick="openDocsModal('docs/CHANGELOG.md')" class="mono text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-300 hover:text-white border border-indigo-500/30 hover:border-indigo-400/60 transition cursor-pointer whitespace-nowrap shrink-0" title="Application Version — Click to view Changelog (docs/CHANGELOG.md)">v__APP_VERSION__</button>
+                            <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 whitespace-nowrap shrink-0">
+                                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
+                                ACTIVE
+                            </span>
+                            <span id="nasdaqHeaderBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80 whitespace-nowrap shrink-0" title="NASDAQ intraday tracker vs. 09:30 ET open (always collected)">
+                                __NASDAQ_SYMBOL__ --
+                            </span>
+                            <span id="rsi30HeaderBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30 whitespace-nowrap shrink-0" title="30-day daily RSI (always collected &amp; displayed)">
+                                30D RSI
+                            </span>
+                            __INSTANCE_OWNER_HEADER_BADGE_HTML__
+                        </div>
+                        <p class="text-[11px] text-slate-400 truncate">Multi-Stream Aggregation &bull; 1m Velocities &bull; Accelerations &bull; Dynamic Phase Regimes</p>
                     </div>
-                    <p class="text-[11px] text-slate-400">Multi-Stream Aggregation &bull; 1m Velocities &bull; Accelerations &bull; Dynamic Phase Regimes</p>
+                </div>
+
+                <div id="workspaceHeaderBreadcrumb" class="hidden flex items-center gap-2 shrink-0">
+                    <span id="workspaceActiveLabel" class="text-[11px] mono text-slate-400 hidden sm:inline whitespace-nowrap"></span>
+                    <button id="hubBackNavBtn" type="button" onclick="openWorkspaceView('hub')" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-100 hover:text-white border border-slate-700 hover:border-cyan-500/50 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5 whitespace-nowrap shrink-0" title="Return to Main Panel">
+                        <svg class="w-3.5 h-3.5 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" /></svg>
+                        Main Panel
+                    </button>
                 </div>
             </div>
 
-            <!-- Engine Controls -->
-            <div class="flex flex-wrap items-center gap-2">
-                <div class="hidden lg:flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs">
-                    <span class="text-slate-400">Run:</span>
-                    <span id="runIdBadge" class="mono font-semibold text-indigo-300">__RUN_ID__</span>
+            <!-- Row 2: Dedicated Engine Action Bar -->
+            <div class="pt-2 border-t border-slate-800/70 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                    <div class="hidden lg:flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs whitespace-nowrap">
+                        <span class="text-slate-400">Run:</span>
+                        <span id="runIdBadge" class="mono font-semibold text-indigo-300">__RUN_ID__</span>
+                    </div>
+
+                    <div class="hidden md:flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs whitespace-nowrap">
+                        <span class="text-slate-400">TZ:</span>
+                        <span id="displayTzBadge" class="mono font-semibold text-cyan-300">__DISPLAY_TZ_LABEL__</span>
+                    </div>
+
+                    <div class="flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs whitespace-nowrap">
+                        <span class="text-slate-400">Next Minute:</span>
+                        <span id="minuteCountdown" class="mono font-semibold text-amber-300">--s</span>
+                    </div>
                 </div>
 
-                <div class="hidden md:flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs">
-                    <span class="text-slate-400">TZ:</span>
-                    <span id="displayTzBadge" class="mono font-semibold text-cyan-300">__DISPLAY_TZ_LABEL__</span>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button id="btnFlush" onclick="forceFinalize()" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                        <svg class="w-3.5 h-3.5 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
+                        Flush Minute
+                    </button>
+
+                    <button id="btnToggleInject" onclick="toggleInjectModal()" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold transition flex items-center gap-1.5 shadow-md shadow-indigo-600/20 whitespace-nowrap shrink-0">
+                        <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" /></svg>
+                        Inject Bar
+                    </button>
+
+                    <button id="btnOpenDocs" onclick="openDocsModal()" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap shrink-0" title="View Project Documentation (.md)">
+                        <svg class="w-3.5 h-3.5 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" /></svg>
+                        Docs
+                    </button>
+
+                    <button id="btnAnalyzeDay" onclick="openAnalyzeDayModal()" class="hidden px-3 py-1.5 bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 hover:text-white border border-amber-500/40 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap shrink-0" title="Analyze all round-trip trades executed in the selected date range using Find Best logic">
+                        <svg class="w-3.5 h-3.5 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+                        Analyze Trades
+                    </button>
+
+                    <button id="btnRefresh" onclick="fetchAllData(true)" class="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 rounded-lg transition shrink-0" title="Refresh Now">
+                        <svg id="refreshIcon" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
+                    </button>
+
+                    <button id="btnLogout" onclick="signOutDashboard()" class="hidden px-3 py-1.5 bg-slate-800 hover:bg-rose-950/60 text-slate-300 hover:text-rose-200 border border-slate-700 hover:border-rose-500/40 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap shrink-0" title="Lock Dashboard / Sign Out">
+                        <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>
+                        Lock
+                    </button>
                 </div>
-
-                <div class="flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs">
-                    <span class="text-slate-400">Next Minute:</span>
-                    <span id="minuteCountdown" class="mono font-semibold text-amber-300">--s</span>
-                </div>
-
-                <button id="btnFlush" onclick="forceFinalize()" class="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 rounded-lg text-xs font-semibold transition flex items-center gap-1">
-                    <svg class="w-3.5 h-3.5 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
-                    Flush Minute
-                </button>
-
-                <button id="btnToggleInject" onclick="toggleInjectModal()" class="px-3 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold transition flex items-center gap-1 shadow-md shadow-indigo-600/20">
-                    <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" /></svg>
-                    Inject Bar
-                </button>
-
-                <button id="btnOpenDocs" onclick="openDocsModal()" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 rounded-lg text-xs font-semibold transition flex items-center gap-1" title="View Project Documentation (.md)">
-                    <svg class="w-3.5 h-3.5 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" /></svg>
-                    Docs
-                </button>
-
-                <button id="btnAnalyzeDay" onclick="openAnalyzeDayModal()" class="hidden px-2.5 py-1 bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 hover:text-white border border-amber-500/40 rounded-lg text-xs font-semibold transition flex items-center gap-1" title="Analyze all round-trip trades executed in the selected date range using Find Best logic">
-                    <svg class="w-3.5 h-3.5 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
-                    Analyze Trades
-                </button>
-
-                <button id="btnRefresh" onclick="fetchAllData(true)" class="p-1 bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-200 border border-slate-700 rounded-lg transition" title="Refresh Now">
-                    <svg id="refreshIcon" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
-                </button>
-
-                <button id="btnLogout" onclick="signOutDashboard()" class="hidden px-2.5 py-1 bg-slate-800 hover:bg-rose-950/60 text-slate-300 hover:text-rose-200 border border-slate-700 hover:border-rose-500/40 rounded-lg text-xs font-semibold transition flex items-center gap-1" title="Lock Dashboard / Sign Out">
-                    <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>
-                    Lock
-                </button>
             </div>
         </div>
     </header>
 
     <!-- Main Content Container -->
-    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 flex-1 space-y-5">
+    <main class="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 flex-1 space-y-5">
 
         <!-- Banner Toast for Actions -->
         <div id="statusToast" class="hidden transition-all duration-300 p-2.5 rounded-xl text-xs font-medium border"></div>
+
+        <!-- ========================================================================================= -->
+        <!-- PHASE 1: NEW COMMAND HUB MAIN PANEL                                                       -->
+        <!-- ========================================================================================= -->
+        <section id="mainHubPanel" class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <!-- Left Column: Symbol/Option Price Tracker Card, Account Details Data Panel, Legacy Main Panel Card -->
+            <div class="lg:col-span-6 space-y-5">
+                <!-- Card 1: Symbol / Option Price Tracker -->
+                <button type="button" onclick="openWorkspaceView('tracker')" class="w-full text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-cyan-500/55 rounded-2xl p-5 transition duration-150 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 cursor-pointer">
+                    <div class="flex items-start justify-between gap-3">
+                        <div class="min-w-0">
+                            <div class="text-xs font-medium text-cyan-400">Phase 2 &middot; Stream &amp; Kinematics Workspace</div>
+                            <h2 class="text-lg font-bold text-white tracking-tight mt-0.5 group-hover:text-cyan-200 transition">Symbol / Option Price Tracker</h2>
+                            <p class="text-xs text-slate-400 mt-1">Cross-provider price kinematics, 4-quadrant velocity/acceleration regimes, and 1m RSI projections.</p>
+                        </div>
+                        <span class="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800/90 group-hover:bg-cyan-500/15 text-slate-200 group-hover:text-cyan-200 border border-slate-700/80 group-hover:border-cyan-500/40 text-xs font-semibold transition whitespace-nowrap">
+                            Open <span>&rarr;</span>
+                        </span>
+                    </div>
+                    <div class="pt-3 border-t border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                        <div>
+                            <div class="text-slate-400">Tracked Symbols</div>
+                            <div id="hubTrackerUniqueCount" class="mono font-bold text-white text-sm mt-0.5">0</div>
+                        </div>
+                        <div>
+                            <div class="text-slate-400">Active Streams</div>
+                            <div id="hubTrackerStreamsCount" class="mono font-bold text-indigo-300 text-sm mt-0.5">0</div>
+                        </div>
+                        <div>
+                            <div class="text-slate-400">Regime Split</div>
+                            <div id="hubTrackerRegimeSplit" class="mono font-semibold text-slate-200 text-sm mt-0.5">0 / 0 / 0</div>
+                        </div>
+                        <div>
+                            <div class="text-slate-400">Peak &Delta;RSI</div>
+                            <div id="hubTrackerPeakRsi" class="mono font-bold text-emerald-400 text-sm mt-0.5">--</div>
+                        </div>
+                    </div>
+                </button>
+
+                <!-- Data Display Panel 1: Account Details (display only) -->
+                <section id="hubAccountDetailsPanel" aria-label="Account Details" class="bg-slate-900/55 border border-slate-800/90 rounded-2xl p-5 space-y-3.5">
+                    <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80">
+                        <div>
+                            <h2 class="text-sm font-bold text-white tracking-tight">Account Details</h2>
+                            <p class="text-[11px] text-slate-400">Broker balance, investable buying power &amp; session P/L</p>
+                        </div>
+                        <div class="flex items-center gap-2 mono text-xs">
+                            <span id="hubAcctProviderBadge" class="text-indigo-300 font-semibold uppercase">--</span>
+                            <span class="text-slate-600">&middot;</span>
+                            <span id="hubAcctNumberVal" class="font-semibold text-slate-200">--</span>
+                        </div>
+                    </div>
+
+                    <div class="divide-y divide-slate-800/70 text-xs">
+                        <div class="py-2 flex items-center justify-between gap-3">
+                            <span class="text-slate-300">Available to Invest <span class="text-[11px] text-slate-500">(Available - Reserve %)</span></span>
+                            <span id="hubAcctAvailableVal" class="mono font-bold text-cyan-300 text-sm">--</span>
+                        </div>
+                        <div class="py-2 flex items-center justify-between gap-3">
+                            <span class="text-slate-300">Balance Invested</span>
+                            <span id="hubAcctInvestedVal" class="mono font-bold text-slate-100 text-sm">--</span>
+                        </div>
+                        <div class="py-2 flex items-center justify-between gap-3">
+                            <span class="text-slate-300">Today's P/L</span>
+                            <span id="hubAcctTodayPlVal" class="mono font-semibold text-slate-400 text-sm">--</span>
+                        </div>
+                        <div class="py-2 flex items-center justify-between gap-3">
+                            <span class="text-slate-300">Overall P/L</span>
+                            <span id="hubAcctOverallPlVal" class="mono font-semibold text-slate-400 text-sm">--</span>
+                        </div>
+                    </div>
+
+                    <div class="pt-2 border-t border-slate-800/70 flex items-center justify-between gap-3 text-[11px] mono text-slate-400">
+                        <span id="hubAcctTradeCapFoot">Trade Cap --</span>
+                        <span id="hubAcctBufferFoot">Buf --</span>
+                    </div>
+                </section>
+
+                <!-- Card 2: Legacy Main Panel -->
+                <button type="button" onclick="openWorkspaceView('legacy')" class="w-full text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-indigo-500/55 rounded-2xl p-5 transition duration-150 space-y-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer">
+                    <div class="flex items-start justify-between gap-3">
+                        <div class="min-w-0">
+                            <div class="text-xs font-medium text-indigo-400">Classic View &middot; Unchanged Full Dashboard</div>
+                            <h2 class="text-lg font-bold text-white tracking-tight mt-0.5 group-hover:text-indigo-200 transition">Legacy Main Panel</h2>
+                            <p class="text-xs text-slate-400 mt-1">Opens the complete original RSI &amp; Price Kinematics Engine view: KPI grid, 4-Quadrant Phase Matrix, Instruments Table, Deep-Dive Inspector, Emitted Minute Summaries &amp; Engine Telemetry.</p>
+                        </div>
+                        <span class="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800/90 group-hover:bg-indigo-500/20 text-slate-200 group-hover:text-indigo-200 border border-slate-700/80 group-hover:border-indigo-500/40 text-xs font-semibold transition whitespace-nowrap">
+                            Open <span>&rarr;</span>
+                        </span>
+                    </div>
+                    <div class="pt-2.5 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] mono text-slate-400">
+                        <span id="hubLegacyProvidersSummary">Providers: Checking...</span>
+                        <span id="hubLegacyQueueSummary">Queue: 0 &middot; Late: 0</span>
+                    </div>
+                </button>
+            </div>
+
+            <!-- Right Column: Contract Details Card, jboa Engine Details Data Panel -->
+            <div class="lg:col-span-6 space-y-5">
+                <!-- Card 3: Contract Details -->
+                <button type="button" onclick="openWorkspaceView('contracts')" class="w-full text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-amber-500/55 rounded-2xl p-5 transition duration-150 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 cursor-pointer">
+                    <div class="flex items-start justify-between gap-3">
+                        <div class="min-w-0">
+                            <div class="text-xs font-medium text-amber-400">Phase 3 &middot; Positions &amp; Exit Lifecycle</div>
+                            <h2 class="text-lg font-bold text-white tracking-tight mt-0.5 group-hover:text-amber-200 transition">Contract Details</h2>
+                            <p class="text-xs text-slate-400 mt-1">Open option positions, closed round-trip P/L breakdowns, execution audits &amp; Dynamic Exit rule mapping.</p>
+                        </div>
+                        <span class="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800/90 group-hover:bg-amber-500/15 text-slate-200 group-hover:text-amber-200 border border-slate-700/80 group-hover:border-amber-500/40 text-xs font-semibold transition whitespace-nowrap">
+                            Open <span>&rarr;</span>
+                        </span>
+                    </div>
+                    <div class="pt-3 border-t border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                        <div>
+                            <div class="text-slate-400">Open Contracts</div>
+                            <div id="hubCardOpenCount" class="mono font-bold text-cyan-300 text-sm mt-0.5">0</div>
+                        </div>
+                        <div>
+                            <div class="text-slate-400">Open Value &Delta;</div>
+                            <div id="hubCardOpenDelta" class="mono font-semibold text-slate-300 text-sm mt-0.5 truncate">--</div>
+                        </div>
+                        <div>
+                            <div class="text-slate-400">Closed Trades</div>
+                            <div id="hubCardClosedCount" class="mono font-bold text-amber-300 text-sm mt-0.5">0</div>
+                        </div>
+                        <div>
+                            <div class="text-slate-400">Realized P/L</div>
+                            <div id="hubCardClosedDelta" class="mono font-semibold text-slate-300 text-sm mt-0.5 truncate">--</div>
+                        </div>
+                    </div>
+                </button>
+
+                <!-- Data Display Panel 2: jboa Engine Details (display only telemetry panel) -->
+                <section id="hubEngineDetailsPanel" aria-label="jboa Engine Details" class="bg-slate-900/55 border border-slate-800/90 rounded-2xl p-5 space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80">
+                        <div>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <h2 class="text-sm font-bold text-white tracking-tight">jboa Engine Details</h2>
+                                <span class="text-[11px] font-medium text-slate-400">&middot; Engine Diagnostic Telemetry</span>
+                                <span class="nasdaq-panel-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80 whitespace-nowrap" title="Latest NASDAQ proxy price &amp; daily % vs previous close">__NASDAQ_SYMBOL__ --</span>
+                                __INSTANCE_OWNER_PANEL_TAG_HTML__
+                            </div>
+                            <p class="text-[11px] text-slate-400 mt-0.5">Positions monitor, execution status, exit rules &amp; feed heartbeat</p>
+                        </div>
+                    </div>
+
+                    <div class="space-y-2 text-xs">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div class="flex justify-between items-center px-3 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                                <span class="text-slate-400">Position Monitor</span>
+                                <span id="hubPosMonitorStatus" class="mono font-semibold text-slate-200">not_loaded</span>
+                            </div>
+                            <div class="flex justify-between items-center gap-2 px-3 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                                <span class="text-slate-400 shrink-0">Last Telemetry Poll</span>
+                                <span id="hubPosMonitorLastPoll" class="mono text-[11px] text-slate-300 text-right truncate">--</span>
+                            </div>
+                            <div class="flex justify-between items-center px-3 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                                <span class="text-slate-400">Active Equity Positions</span>
+                                <span id="hubPosMonitorEquity" class="mono font-semibold text-slate-200">0</span>
+                            </div>
+                            <div class="flex justify-between items-center px-3 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                                <span class="text-slate-400">Active Option Positions</span>
+                                <span id="hubPosMonitorOption" class="mono font-semibold text-slate-200">0</span>
+                            </div>
+                        </div>
+
+                        <div id="hubPosMonitorErrorRow" class="hidden px-2.5 py-1.5 rounded-lg bg-rose-950/40 border border-rose-800/60 text-[10px] font-mono text-rose-300 break-words"></div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div onclick="openOptionDrilldown('buyer')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer');}" class="group cursor-pointer p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 hover:border-cyan-500/50 hover:bg-slate-900/80 transition space-y-1">
+                                <div class="flex justify-between items-center gap-2">
+                                    <span class="text-slate-300 group-hover:text-white shrink-0 font-medium">Option Buyer (1m Sync)</span>
+                                    <span id="hubOptionBuyerStatus" class="mono font-semibold text-slate-200 truncate text-right min-w-0">not_loaded</span>
+                                </div>
+                                <div class="flex justify-between items-center text-[10px] mono">
+                                    <span id="hubOptionBuyerContractsCount" class="text-slate-400">0 open contracts</span>
+                                    <span id="hubOptionBuyerValueDelta" class="text-slate-400">--</span>
+                                </div>
+                                <div class="pt-1 border-t border-slate-800/70 space-y-0.5 text-[10px] mono">
+                                    <div class="flex justify-between items-center gap-2">
+                                        <span class="text-slate-500">Overall</span>
+                                        <span id="hubOptionBuyerOverallCounts" class="text-slate-300">0 open &middot; 0 buys</span>
+                                    </div>
+                                    <div class="flex justify-between items-center gap-2">
+                                        <span class="text-slate-500">This Run</span>
+                                        <span id="hubOptionBuyerRunCounts" class="text-cyan-300/90">0 open &middot; 0 buys &middot; 0 dry</span>
+                                    </div>
+                                    <div class="flex justify-between items-center gap-2">
+                                        <span class="text-slate-500">Last Order</span>
+                                        <span id="hubOptionBuyerLast" class="text-cyan-300 truncate max-w-[140px] text-right">--</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div onclick="openOptionDrilldown('seller')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('seller');}" class="group cursor-pointer p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 hover:border-amber-500/50 hover:bg-slate-900/80 transition space-y-1">
+                                <div class="flex justify-between items-center gap-2">
+                                    <span class="text-slate-300 group-hover:text-white shrink-0 font-medium">Option Seller (1m Sync)</span>
+                                    <span id="hubOptionSellerStatus" class="mono font-semibold text-slate-200 truncate text-right min-w-0">not_loaded</span>
+                                </div>
+                                <div class="flex justify-between items-center text-[10px] mono">
+                                    <span id="hubOptionSellerContractsCount" class="text-slate-400">0 closed contracts</span>
+                                    <span id="hubOptionSellerValueDelta" class="text-slate-400">--</span>
+                                </div>
+                                <div class="pt-1 border-t border-slate-800/70 space-y-0.5 text-[10px] mono">
+                                    <div class="flex justify-between items-center gap-2">
+                                        <span class="text-slate-500">Overall</span>
+                                        <span id="hubOptionSellerOverallCounts" class="text-slate-300">0 closed &middot; 0 sells</span>
+                                    </div>
+                                    <div class="flex justify-between items-center gap-2">
+                                        <span class="text-slate-500">This Run</span>
+                                        <span id="hubOptionSellerRunCounts" class="text-amber-300/90">0 closed &middot; 0 sells &middot; 0 dry</span>
+                                    </div>
+                                    <div class="flex justify-between items-center gap-2">
+                                        <span class="text-slate-500">Last Sell</span>
+                                        <span id="hubOptionSellerLast" class="text-amber-300 truncate max-w-[140px] text-right">--</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div id="hubOptionBuyerErrorRow" class="hidden px-2.5 py-1.5 rounded-lg bg-rose-950/40 border border-rose-800/60 text-[10px] font-mono text-rose-300 break-words"></div>
+                        <div id="hubOptionSellerErrorRow" class="hidden px-2.5 py-1.5 rounded-lg bg-rose-950/40 border border-rose-800/60 text-[10px] font-mono text-rose-300 break-words"></div>
+
+                        <div class="flex justify-between items-center px-3 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80 gap-2">
+                            <span class="text-slate-400 shrink-0">Stop Loss Watches</span>
+                            <span id="hubOptionSellerStopLoss" class="mono text-[11px] text-rose-300 truncate text-right">0 active</span>
+                        </div>
+
+                        <div class="flex justify-between items-center px-3 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80 gap-2">
+                            <span class="text-slate-400 shrink-0">Peak Profit Guard</span>
+                            <span id="hubOptionSellerPeakProfit" class="mono text-[11px] text-emerald-300 truncate text-right">0 tracked</span>
+                        </div>
+
+                        <div id="hubOptionSellerDynamicRulesRow" class="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-1.5">
+                            <div class="flex justify-between items-center gap-1.5">
+                                <span onclick="openDynamicExitRulesModal()" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openDynamicExitRulesModal();}" title="Open live Dynamic Exit Rules &amp; parms.ini positioning map" class="cursor-pointer text-slate-300 hover:text-white font-medium flex items-center gap-1.5 min-w-0 transition">
+                                    <span class="truncate">Dynamic Exit Rules</span>
+                                    <span id="hubOptionSellerDynamicRulesBadge" class="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 font-semibold uppercase tracking-wide shrink-0">OFF</span>
+                                </span>
+                                <div class="flex items-center gap-1.5 shrink-0">
+                                    <span id="hubOptionSellerDynamicRulesMeta" class="mono text-[10px] text-slate-400 truncate text-right">static rules</span>
+                                    <button type="button" onclick="openDynamicExitRulesModal()" title="Visualize active [option_seller] parms.ini thresholds &amp; minute-by-minute contract progress" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap">
+                                        Visualize Parms
+                                    </button>
+                                </div>
+                            </div>
+                            <div id="hubOptionSellerDynamicRulesBody" class="space-y-1 text-[10px] mono text-slate-400"></div>
+                        </div>
+
+                        <div class="flex justify-between items-center px-3 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80 gap-2">
+                            <span class="text-slate-400">Chart Capture (1m PNG)</span>
+                            <div class="flex items-center gap-2">
+                                <span id="hubChartCaptureStatus" class="mono text-[11px] text-indigo-300 truncate max-w-[160px]">not_loaded</span>
+                                <button id="hubBtnChartCaptureToggle" onclick="toggleChartCapture()" class="px-2 py-0.5 rounded text-[10px] font-semibold border border-slate-700 bg-slate-800 text-slate-300 hover:text-white transition">
+                                    ...
+                                </button>
+                            </div>
+                        </div>
+
+                        <div id="hubTelemetryNasdaqRow" class="px-3 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-1">
+                            <div class="flex justify-between items-center gap-2">
+                                <span class="text-slate-300 font-medium flex items-center gap-1.5">
+                                    <span>NASDAQ (<span id="hubTelemetryNasdaqSym">__NASDAQ_SYMBOL__</span>)</span>
+                                    <span id="hubTelemetryNasdaqGateBadge" class="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 font-semibold uppercase tracking-wide">MONITOR</span>
+                                </span>
+                                <span id="hubTelemetryNasdaqDiff" class="mono text-[11px] font-semibold text-slate-300 text-right">--</span>
+                            </div>
+                            <div class="flex justify-between items-center text-[10px] mono text-slate-400 gap-2">
+                                <span id="hubTelemetryNasdaqPrices">Open -- &middot; Now --</span>
+                                <span id="hubTelemetryNasdaqMeta" class="text-slate-500 truncate">--</span>
+                            </div>
+                        </div>
+
+                        <div id="hubTelemetryRsi30Row" class="flex justify-between items-center px-3 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80 gap-2">
+                            <span class="text-slate-400">30-Day RSI Filter</span>
+                            <span id="hubTelemetryRsi30Status" class="mono text-[11px] text-slate-400 text-right">disabled</span>
+                        </div>
+
+                        <div id="hubTelemetryStrikeAnalyzerRow" onclick="openStrikeAnalysisPanel('')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openStrikeAnalysisPanel('');}" class="hidden group cursor-pointer flex justify-between items-center px-3 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80 hover:border-indigo-500/50 hover:bg-slate-900/80 transition gap-2">
+                            <span class="text-slate-300 group-hover:text-white font-medium">Option Chain Strike Analyzer</span>
+                            <span class="text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-semibold mono">Analyze &#9656;</span>
+                        </div>
+                    </div>
+
+                    <div class="pt-2 border-t border-slate-800/80">
+                        <h3 class="text-[11px] font-semibold text-slate-300 mb-1.5">Connected Feeds</h3>
+                        <div id="hubConnectedFeedsList" class="flex flex-wrap gap-1 text-[11px]">
+                            <span class="text-slate-500">Checking feeds...</span>
+                        </div>
+                    </div>
+                </section>
+            </div>
+        </section>
+
+        <!-- ========================================================================================= -->
+        <!-- PHASE 2 WORKSPACE SHELL: SYMBOL / OPTION PRICE TRACKER                                    -->
+        <!-- ========================================================================================= -->
+        <section id="trackerWorkspacePanel" class="hidden space-y-5">
+            <div class="bg-slate-900/60 border border-slate-800/90 rounded-2xl p-6 space-y-5">
+                <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
+                    <div>
+                        <div class="text-xs font-medium text-cyan-400">Phase 2 Workspace</div>
+                        <h2 class="text-xl font-bold text-white tracking-tight mt-0.5">Symbol / Option Price Tracker</h2>
+                        <p class="text-xs text-slate-400 mt-1">Dedicated Symbol &amp; Option Price Tracker workflow is queued for Phase 2 implementation.</p>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" onclick="openWorkspaceView('legacy')" class="px-3.5 py-2 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-200 border border-indigo-500/40 text-xs font-semibold transition whitespace-nowrap">
+                            View Legacy Kinematics Table
+                        </button>
+                        <button type="button" onclick="openWorkspaceView('hub')" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 text-xs font-semibold transition whitespace-nowrap">
+                            &larr; Back to Main Panel
+                        </button>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+                    <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                        <div class="text-slate-400">Tracked Symbols</div>
+                        <div id="wsTrackerUniqueCount" class="mono text-2xl font-extrabold text-white mt-1">0</div>
+                    </div>
+                    <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                        <div class="text-slate-400">Provider Streams</div>
+                        <div id="wsTrackerStreamsCount" class="mono text-2xl font-extrabold text-indigo-300 mt-1">0</div>
+                    </div>
+                    <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                        <div class="text-slate-400">Peak RSI Velocity</div>
+                        <div id="wsTrackerPeakRsi" class="mono text-2xl font-extrabold text-emerald-400 mt-1">--</div>
+                    </div>
+                    <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                        <div class="text-slate-400">Peak Price Velocity</div>
+                        <div id="wsTrackerPeakPrice" class="mono text-2xl font-extrabold text-cyan-300 mt-1">--</div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ========================================================================================= -->
+        <!-- PHASE 3 WORKSPACE SHELL: CONTRACT DETAILS                                                 -->
+        <!-- ========================================================================================= -->
+        <section id="contractWorkspacePanel" class="hidden space-y-5">
+            <div class="bg-slate-900/60 border border-slate-800/90 rounded-2xl p-6 space-y-5">
+                <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
+                    <div>
+                        <div class="text-xs font-medium text-amber-400">Phase 3 Workspace</div>
+                        <h2 class="text-xl font-bold text-white tracking-tight mt-0.5">Contract Details</h2>
+                        <p class="text-xs text-slate-400 mt-1">Dedicated Contract Details workflow is queued for Phase 3 implementation. Existing drilldowns remain available below.</p>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" onclick="openOptionDrilldown('buyer')" class="px-3.5 py-2 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/35 text-cyan-200 border border-cyan-500/40 text-xs font-semibold transition whitespace-nowrap">
+                            Option Buyer (Open)
+                        </button>
+                        <button type="button" onclick="openOptionDrilldown('seller')" class="px-3.5 py-2 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 text-amber-200 border border-amber-500/40 text-xs font-semibold transition whitespace-nowrap">
+                            Option Seller (Closed)
+                        </button>
+                        <button type="button" onclick="openDynamicExitRulesModal()" class="px-3.5 py-2 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-200 border border-indigo-500/40 text-xs font-semibold transition whitespace-nowrap">
+                            Visualize Parms
+                        </button>
+                        <button type="button" onclick="openWorkspaceView('hub')" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 text-xs font-semibold transition whitespace-nowrap">
+                            &larr; Back to Main Panel
+                        </button>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+                    <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                        <div class="text-slate-400">Open Contracts</div>
+                        <div id="wsContractOpenCount" class="mono text-2xl font-extrabold text-cyan-300 mt-1">0</div>
+                    </div>
+                    <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                        <div class="text-slate-400">Open P/L</div>
+                        <div id="wsContractOpenDelta" class="mono text-xl font-bold text-slate-200 mt-1 truncate">--</div>
+                    </div>
+                    <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                        <div class="text-slate-400">Closed Trades</div>
+                        <div id="wsContractClosedCount" class="mono text-2xl font-extrabold text-amber-300 mt-1">0</div>
+                    </div>
+                    <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                        <div class="text-slate-400">Realized P/L</div>
+                        <div id="wsContractClosedDelta" class="mono text-xl font-bold text-slate-200 mt-1 truncate">--</div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ========================================================================================= -->
+        <!-- LEGACY MAIN PANEL: UNCHANGED EXISTING DASHBOARD ACCESSIBLE VIA LEGACY MAIN PANEL CARD     -->
+        <!-- ========================================================================================= -->
+        <div id="legacyMainPanel" class="hidden space-y-5">
 
         <!-- KPI Metric Cards Grid -->
         <div class="grid grid-cols-2 md:grid-cols-4 gap-3.5">
@@ -796,6 +1198,7 @@
                 </div>
             </div>
         </div>
+        </div><!-- End #legacyMainPanel -->
     </main>
 
     <!-- Bar Injection Modal -->

@@ -23,6 +23,7 @@
    - [2.2 Multi-Instance Owner Visual Branding](#22-multi-instance-owner-visual-branding)
    - [2.3 Cross-Tab Inactivity Timeout and `401` Recovery](#23-cross-tab-inactivity-timeout-and-401-recovery)
 3. [Live Operational Dashboard: Panel-by-Panel, Field-by-Field and Button Reference](#3-live-operational-dashboard-panel-by-panel-field-by-field-and-button-reference)
+   - [3.0 Phase 1 Main Hub Panel (`mainHubPanel`) and Workspace Views](#30-phase-1-main-hub-panel-mainhubpanel-and-workspace-views)
    - [3.1 Top Header Bar and Action Controls](#31-top-header-bar-and-action-controls)
    - [3.2 Four Top-Line KPI Metric Cards](#32-four-top-line-kpi-metric-cards)
    - [3.3 Kinematics 4-Quadrant Phase Matrix](#33-kinematics-4-quadrant-phase-matrix)
@@ -121,22 +122,39 @@ Implemented in `lib/multistream/templates/dashboard.html` (`DASHBOARD_HTML_TEMPL
 
 ## 3. Live Operational Dashboard: Panel-by-Panel, Field-by-Field and Button Reference
 
+### 3.0 Phase 1 Main Hub Panel (`mainHubPanel`) and Workspace Views
+
+Beginning in `v0.1.80` (Phase 1 of the dashboard redesign), logging in or loading `/` opens the **Command Hub (`#mainHubPanel`)** rather than jumping directly into the legacy all-in-one scroll page. The legacy dashboard remains **completely intact and unchanged** inside `#legacyMainPanel` and opens via the **Legacy Main Panel** card (or URL hash `#legacy`).
+
+| Component / Panel | Element ID | Interaction | Live Content Displayed |
+| :--- | :--- | :--- | :--- |
+| **Symbol / Option Price Tracker Card** | `#mainHubPanel` (Top-Left Card) | Clickable &rarr; `openWorkspaceView('tracker')` (Phase 2 Workspace `#trackerWorkspacePanel`) | Live summary of tracked unique symbols (`#hubTrackerUniqueCount`), active provider streams (`#hubTrackerStreamsCount`), Bull/Bear/Neutral regime split (`#hubTrackerRegimeSplit`), and peak 1m `&Delta;RSI` (`#hubTrackerPeakRsi`). |
+| **Contract Details Card** | `#mainHubPanel` (Top-Right Card) | Clickable &rarr; `openWorkspaceView('contracts')` (Phase 3 Workspace `#contractWorkspacePanel`) | Live summary of open option contracts (`#hubCardOpenCount`), open unrealized P/L (`#hubCardOpenDelta`), closed round-trip trades (`#hubCardClosedCount`), and realized P/L (`#hubCardClosedDelta`). |
+| **Account Details Panel** | `#hubAccountDetailsPanel` (Middle-Left) | **Display only** (non-navigating) | Live broker provider/account badge (`#hubAcctProviderBadge`, `#hubAcctNumberVal`), Available to Invest (`#hubAcctAvailableVal`), Balance Invested (`#hubAcctInvestedVal`), Today's P/L (`#hubAcctTodayPlVal`), Overall P/L (`#hubAcctOverallPlVal`), and Trade Cap / Buffer footer (`#hubAcctTradeCapFoot`, `#hubAcctBufferFoot`). |
+| **jboa Engine Details Panel** | `#hubEngineDetailsPanel` (Right) | **Display only** summary surface with existing telemetry drilldown triggers (`Option Buyer`, `Option Seller`, `Visualize Parms`, `Chart Capture Start/Stop`, `Strike Analyzer`) | Full live Engine Diagnostic Telemetry: Position Monitor status & poll latency (`#hubPosMonitor*`), Option Buyer/Seller 1m sync counts (`#hubOptionBuyer*`, `#hubOptionSeller*`), Stop-Loss & Peak Profit watches (`#hubOptionSellerStopLoss`, `#hubOptionSellerPeakProfit`), Dynamic Exit Rules badges & cards (`#hubOptionSellerDynamicRules*`), Chart Capture 1m PNG status (`#hubChartCaptureStatus`), NASDAQ gate (`#hubTelemetryNasdaq*`), 30-Day RSI filter (`#hubTelemetryRsi30Status`), Strike Analyzer link (`#hubTelemetryStrikeAnalyzerRow`), and Connected Feeds (`#hubConnectedFeedsList`). |
+| **Legacy Main Panel Card** | `#mainHubPanel` (Bottom-Left Card) | Clickable &rarr; `openWorkspaceView('legacy')` (`#legacyMainPanel`) | Live online provider count (`#hubLegacyProvidersSummary`) and ingestion queue/late counts (`#hubLegacyQueueSummary`). Opens the unchanged existing dashboard panels (Sections 3.2–3.8). |
+| **Workspace Shells & Return Bar** | `#trackerWorkspacePanel`, `#contractWorkspacePanel`, `#workspaceHeaderBreadcrumb` | Top-header **`← Main Panel`** button (`#hubBackNavBtn`) or clicking `[K]` returns to `#mainHubPanel` | Phase 2/3 workspace shells display live metric snapshots plus quick-access buttons while full Phase 2 & 3 workflows are built in subsequent phases. |
+
+---
+
 ### 3.1 Top Header Bar and Action Controls
 
-Located at the top of `lib/multistream/templates/dashboard.html` (`DASHBOARD_HTML_TEMPLATE`). Always visible as the global command strip.
+Located at the top of `lib/multistream/templates/dashboard.html` (`DASHBOARD_HTML_TEMPLATE`). Organized into two rows: **Row 1** holds brand identity, live header badges, and the sub-panel **`← Main Panel`** return breadcrumb (`#workspaceHeaderBreadcrumb`), while **Row 2** holds the dedicated engine **Action Bar** (`Run`, `TZ`, `Next Minute`, `Flush Minute`, `Inject Bar`, `Docs`, `Analyze Trades`, `Refresh`, `Lock`).
 
 | Control / Field | Element ID | Type | Detailed Description & Action |
 | :--- | :--- | :--- | :--- |
+| **Brand Logo (`K`) & Title** | `#workspaceHeaderBreadcrumb`, `#hubBackNavBtn` | Navigation / Header | Clicking **`K`** or **`← Main Panel`** (visible whenever a card workspace or Legacy Main Panel is open) calls `openWorkspaceView('hub')` to return to the Command Hub. |
 | **Engine Title & Live Status Pill** | — | Badge | Shows `RSI & Price Kinematics Engine`, live `ACTIVE` indicator pill, and the instance owner badge (`owner - transactionprovider`). |
-| **App Version Badge** | `appVersionBadge` | Button (`openDocsModal('docs/CHANGELOG.md')`) | Displays the running `APP_VERSION` (`major.minor.build`, e.g., `v0.1.8`), kept synchronized with `/cli/status` (`metrics.app_version`). Clicking the badge opens `docs/CHANGELOG.md` directly inside the Docs viewer modal. |
-| **Run ID Badge** | `runIdBadge` | Readout | Displays the unique `RUN_ID` (`YYYYMMDD-HHMMSS-<pid>-<hex>`) identifying the current process's log files (`minute-summary-<RUN_ID>.jsonl`, etc.). |
-| **Display Timezone Badge** | `displayTzBadge` | Readout | Active display timezone abbreviation configured via `[general] timezone` (default `PST`/`PDT`, mapped via `DISPLAY_TZ_IANA`). All chart axes, timestamps, and log times render in this zone. |
-| **NASDAQ Market Badge & Panel Chips** | `nasdaqHeaderBadge` & `.nasdaq-panel-chip` | Live Readout | Always visible in the global header and on every panel/modal header (Kinematics Matrix, Watchlist Table, Symbol Inspector, Minute Summaries, Telemetry, Bar Injection, Option Drilldown, Buy/Sell Log Details, Buy/Sell Logs, Strike Analyzer, Find Best); shows the live `[general] nasdaq_symbol` (default `QQQ`) price, directional arrow & daily `%` vs. previous trading day's close (`QQQ $XXX.XX ▲ +X.XX%` / `▼ -X.XX%`), and buy-gate indicator in the top header when `[general] nasdaq_must_be_positive = true`. |
-| **30-Day RSI Badge** | `rsi30HeaderBadge` | Badge | Always visible; shows `30D RSI MONITOR` when `[general] rsi_30d_enabled = false` or `30D RSI GATE > <rsi_30d_min>` when enabled. `30D RSI` is always collected, logged, and displayed across all dashboard panels (Watchlist Table, Quadrant Matrix, Symbol Inspector & Crossover Chart HUD, Provider Comparison, Minute Summaries, Telemetry, Buy/Sell Log Details, Buy/Sell Logs, Find Best, and Strike Analyzer). |
-| **Next Minute Countdown** | `minuteCountdown` | Live Timer | Counts down (1s tick via `updateCountdown()`, L19880) to `next_finalize_utc` (`next_minute + 60s + SUMMARY_DELAY_SECONDS`), synchronized against `server_time_utc` via `serverClockOffsetMs`. |
-| **`Docs` Button** | `btnOpenDocs` | Button (`openDocsModal()`) | Opens the two-pane **Documentation Viewer Modal** (`docsModal`) backed by `GET /api/docs` to browse `README.md` and `docs/*.md` (including `docs/CHANGELOG.md`) directly from the host. |
-| **`Flush Minute` Button** | `btnFlush` | Button (`forceFinalize()`) | Sends `POST /cli/finalize` to force `MinuteCoordinator.finalize_due()` immediately. Used during testing or after manual bar injection to emit pending minute summaries without waiting for the 45-second delay window. |
+| **App Version Badge** | `appVersionBadge` | Button (`openDocsModal('docs/CHANGELOG.md')`) | Displays the running `APP_VERSION` (`major.minor.build`, e.g., `v0.1.80`), kept synchronized with `/cli/status` (`metrics.app_version`). Clicking the badge opens `docs/CHANGELOG.md` directly inside the Docs viewer modal. |
+| **Run ID Badge** | `runIdBadge` | Readout (Action Bar) | Displays the unique `RUN_ID` (`YYYYMMDD-HHMMSS-<pid>-<hex>`) identifying the current process's log files (`minute-summary-<RUN_ID>.jsonl`, etc.). |
+| **Display Timezone Badge** | `displayTzBadge` | Readout (Action Bar) | Active display timezone abbreviation configured via `[general] timezone` (default `PST`/`PDT`, mapped via `DISPLAY_TZ_IANA`). All chart axes, timestamps, and log times render in this zone. |
+| **NASDAQ Market Badge & Panel Chips** | `nasdaqHeaderBadge` & `.nasdaq-panel-chip` | Live Readout | Always visible in the global header and on panel/modal headers; shows the live `[general] nasdaq_symbol` (default `QQQ`) price, directional arrow & daily `%` vs. previous trading day's close (`QQQ $XXX.XX ▲ +X.XX%` / `▼ -X.XX%`), and buy-gate indicator in the top header when `[general] nasdaq_must_be_positive = true`. |
+| **30-Day RSI Badge** | `rsi30HeaderBadge` | Badge | Always visible; shows `30D RSI MONITOR` when `[general] rsi_30d_enabled = false` or `30D RSI GATE > <rsi_30d_min>` when enabled. `30D RSI` is always collected, logged, and displayed across all dashboard panels. |
+| **Next Minute Countdown** | `minuteCountdown` | Live Timer (Action Bar) | Counts down (1s tick via `updateCountdown()`) to `next_finalize_utc` (`next_minute + 60s + SUMMARY_DELAY_SECONDS`), synchronized against `server_time_utc` via `serverClockOffsetMs`. |
+| **`Flush Minute` Button** | `btnFlush` | Button (`forceFinalize()`) | Sends `POST /cli/finalize` to force `MinuteCoordinator.finalize_due()` immediately without waiting for the 45-second delay window. |
 | **`+ Inject Bar` Button** | `btnToggleInject` | Button (`toggleInjectModal()`) | Opens the **Manual Bar Injection Modal** (`injectModal`) to submit a synthetic 1-minute close price for any provider/symbol. |
+| **`Docs` Button** | `btnOpenDocs` | Button (`openDocsModal()`) | Opens the two-pane **Documentation Viewer Modal** (`docsModal`) backed by `GET /api/docs` to browse `README.md` and `docs/*.md` (including `docs/CHANGELOG.md`) directly from the host. |
+| **`Analyze Trades` Button** | `btnAnalyzeDay` | Button (`openAnalyzeDayModal()`) | Visible when `[dashboard] analyze_day = true`. Opens the date-range trade analyzer using `Find Best` logic. |
 | **Refresh Icon Button** | `btnRefresh` | Icon Button (`fetchAllData()`) | Immediately triggers a full refresh of `/api/kinematics`, `/cli/status`, and (if open) `/api/option-history`. |
 | **`Lock` Button** | `btnLogout` | Button (`signOutDashboard()`) | Visible only when dashboard auth is active. Sends `POST /auth/logout`, revokes the server session token, deletes the session cookie, and redirects to `/login`. |
 

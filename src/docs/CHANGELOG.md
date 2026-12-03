@@ -17,6 +17,14 @@
 
 ---
 
+## `v0.1.80` — 2026-12-03
+- **Phase 1 UI Redesign: Command Hub Main Panel, Dedicated Action Bar & Preserved Legacy View (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/app.js`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **2-Row Header & Action Bar (`dashboard.html`):** Split the top bar into a brand/status row (with **`← Main Panel`** sub-view return navigation) and a dedicated Action Bar housing `Run`, `TZ`, `Next Minute`, `Flush Minute`, `Inject Bar`, `Docs`, `Analyze Trades`, `Refresh`, and `Lock`. Left `login.html` untouched.
+  - **New Main Hub Landing Panel (`#mainHubPanel`, `dashboard.html`, `app.js`, `trade_modals.js`):** Replaced the initial landing canvas with a two-column Command Hub featuring clickable workspace cards for **`Symbol / Option Price Tracker`** (Phase 2 workspace shell), **`Contract Details`** (Phase 3 workspace shell), and **`Legacy Main Panel`**, paired with live display-only panels for **`Account Details`** and **`jboa Engine Details`** (including live Dynamic Exit Rules cards, Position Monitor, Option Buyer/Seller status, Chart Capture, NASDAQ/30D RSI telemetry, and Connected Feeds).
+  - **Unchanged Legacy View Preserved (`#legacyMainPanel`):** Kept every existing panel, table, chart, and modal intact inside `#legacyMainPanel`, accessible via the **`Legacy Main Panel`** card (`#legacy`). Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
 ## `v0.1.79` — 2026-12-03
 - **Fixed `0m` Hold Collapse & Missing Minute Bars on Dynamic Exit Rules Chart (`multiStreamRSI.py`, `lib/multistream/trackers/history_tracker.py`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
   - **Broker Buy-Fill Reconciliation & Earliest Buy Timestamp Preservation (`history_tracker.py`):** Fixed `_reconcile_missing_open_contract()` so external/manual broker sells match the preceding filled `buy` order from the same broker query instead of stopping on the `sell` order; updated `record_positions_snapshot()` to look up known local/broker buy timestamps before defaulting to detection time; and updated `record_sell()` to preserve the earliest true `purchased_at` timestamp (preventing post-restart detection timestamps from collapsing multi-minute holds into `0m` / 2 bars).
