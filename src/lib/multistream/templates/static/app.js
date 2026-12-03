@@ -381,6 +381,9 @@ function _resolveInitialWorkspaceView() {
 }
 
 function openWorkspaceView(viewName, updateHash = true) {
+    if (typeof closeAllActionMenus === 'function') {
+        closeAllActionMenus();
+    }
     const normalized = ['hub', 'tracker', 'contracts', 'legacy'].includes(viewName) ? viewName : 'hub';
     currentWorkspaceView = normalized;
 
@@ -738,8 +741,9 @@ async function handleInjectSubmit(e) {
 
 async function forceFinalize() {
     const btn = document.getElementById('btnFlush');
-    btn.disabled = true;
-    btn.textContent = 'Flushing...';
+    const lbl = document.getElementById('btnFlushLabel');
+    if (btn) btn.disabled = true;
+    if (lbl) lbl.textContent = 'Flushing...';
 
     try {
         const res = await fetch('/cli/finalize', { method: 'POST' });
@@ -755,8 +759,8 @@ async function forceFinalize() {
     } catch (err) {
         showToast(`Error: ${err.message}`, 'error');
     } finally {
-        btn.disabled = false;
-        btn.innerHTML = `<svg class="w-3.5 h-3.5 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg> Flush Minute`;
+        if (btn) btn.disabled = false;
+        if (lbl) lbl.textContent = 'Flush Minute';
     }
 }
 
@@ -1134,7 +1138,20 @@ function renderStatusMetrics(m) {
                 osErrEl.classList.add('hidden');
             }
         });
-        _getPairedEls('optionSellerLast').forEach(el => { el.textContent = os.last_order_contract || '--'; });
+        const lastSellContract = os.last_order_contract || osSum.last_sell_contract || '--';
+        const lastSellReason = os.last_order_reason || osSum.last_sell_reason || '';
+        const lastSellUtc = os.last_order_utc || osSum.last_sell_utc || '';
+        const lastSellTitle = lastSellContract !== '--'
+            ? [
+                lastSellContract,
+                lastSellUtc ? fmtShortLocal(lastSellUtc) : '',
+                lastSellReason ? `Rule: ${lastSellReason}` : '',
+            ].filter(Boolean).join(' · ')
+            : 'No closed sell orders recorded yet';
+        _getPairedEls('optionSellerLast').forEach(el => {
+            el.textContent = lastSellContract;
+            el.title = lastSellTitle;
+        });
         _getPairedEls('optionSellerContractsCount').forEach(el => {
             el.textContent = `${cnt} closed contract${cnt === 1 ? '' : 's'}`;
         });

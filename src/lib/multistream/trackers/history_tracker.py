@@ -63,6 +63,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
     """
 
     MAX_HISTORY_POINTS = 2400
+    MAX_FAST_HISTORY_POINTS = 4800
     MAX_CLOSED_TRADES = 60
 
     def __init__(self):
@@ -361,6 +362,58 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
         cap = cls._history_cap()
         if len(history) > cap:
             del history[:-cap]
+
+    @classmethod
+    def _upsert_fast_tick(cls, fast_history, point):
+        """Append or update a sub-minute (e.g. 5s) tick without collapsing 1-minute buckets."""
+        if not point:
+            return
+        ts_dt = _opt_parse_utc(point.get("timestamp") or point.get("minute_utc"))
+        if ts_dt is None:
+            return
+        sec_epoch = int(ts_dt.timestamp())
+        priority = {
+            "order_fill": 4,
+            "live_poll": 3,
+            "position_log": 3,
+            "option_bar": 2,
+            "stock_bar": 2,
+            "carry_forward": 1,
+        }
+        new_prio = priority.get(point.get("source"), 1)
+        tick = dict(point)
+        for idx in range(len(fast_history) - 1, -1, -1):
+            existing = fast_history[idx]
+            ex_dt = _opt_parse_utc(existing.get("timestamp") or existing.get("minute_utc"))
+            if ex_dt is None:
+                continue
+            ex_sec = int(ex_dt.timestamp())
+            if abs(ex_sec - sec_epoch) <= 1:
+                old_prio = priority.get(existing.get("source"), 1)
+                merged = dict(tick)
+                if merged.get("stock_price") is None and existing.get("stock_price") is not None:
+                    merged["stock_price"] = existing.get("stock_price")
+                for qk in cls._QUOTE_ENRICH_FIELDS:
+                    if merged.get(qk) is None and existing.get(qk) is not None:
+                        merged[qk] = existing.get(qk)
+                if new_prio >= old_prio:
+                    fast_history[idx] = merged
+                else:
+                    if existing.get("stock_price") is None and tick.get("stock_price") is not None:
+                        existing["stock_price"] = tick.get("stock_price")
+                    for qk in cls._QUOTE_ENRICH_FIELDS:
+                        if existing.get(qk) is None and tick.get(qk) is not None:
+                            existing[qk] = tick.get(qk)
+                return
+            if ex_sec < sec_epoch - 1:
+                break
+        fast_history.append(tick)
+        fast_history.sort(
+            key=lambda pt: str(pt.get("timestamp") or pt.get("minute_utc") or "")
+        )
+        cap = int(cls.MAX_FAST_HISTORY_POINTS)
+        if len(fast_history) > cap:
+            del fast_history[:-cap]
 
     def enrich_minute_quotes(self, quotes_by_contract, timestamp=None):
         """Attach live bid/ask/spread/Greeks snapshots onto open contracts' current 1m history bars."""
@@ -697,21 +750,23 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                         stock_price=stk_p,
                     )
                     self._upsert_point(existing["history"], pt)
+                    self._upsert_fast_tick(existing.setdefault("fast_history", []), pt)
                 res_entry = existing
             else:
                 history = []
+                fast_history = []
                 if eff_price > 0:
-                    history.append(
-                        self._build_point(
-                            exec_dt,
-                            eff_price,
-                            eff_price,
-                            eff_qty,
-                            mult,
-                            source="order_fill",
-                            stock_price=stk_p,
-                        )
+                    buy_pt = self._build_point(
+                        exec_dt,
+                        eff_price,
+                        eff_price,
+                        eff_qty,
+                        mult,
+                        source="order_fill",
+                        stock_price=stk_p,
                     )
+                    history.append(buy_pt)
+                    fast_history.append(dict(buy_pt))
                 buy_snap = _capture_active_trade_parms_snapshot()
                 res_entry = {
                     "contract": sym,
@@ -743,6 +798,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     "parms_snapshot": buy_snap,
                     "pre_entry_history": [],
                     "history": history,
+                    "fast_history": fast_history,
                 }
                 self.open_contracts[sym] = res_entry
         self._persist_option_prices_cache(force=True)
@@ -808,6 +864,32 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     )
                 )
             entry["history"] = rebuilt
+            rebuilt_fast = []
+            for pt in entry.get("fast_history") or []:
+                pt_dt = _opt_parse_utc(pt.get("timestamp") or pt.get("minute_utc")) or (
+                    fdt or datetime.now(UTC)
+                )
+                pt_p = (
+                    fp
+                    if pt.get("source") == "order_fill"
+                    else (_opt_safe_float(pt.get("price"), cur_p) or cur_p)
+                )
+                pt_stk = pt.get("stock_price")
+                if pt_stk is None:
+                    pt_stk = self._lookup_live_stock_price(entry.get("underlying"), pt_dt)
+                rebuilt_fast.append(
+                    self._build_point(
+                        pt_dt,
+                        pt_p,
+                        fp,
+                        q,
+                        mult,
+                        source=pt.get("source") or "live_poll",
+                        minute_key_override=pt.get("minute_utc"),
+                        stock_price=pt_stk,
+                    )
+                )
+            entry["fast_history"] = rebuilt_fast
             return True
 
     def record_positions_snapshot(self, positions, timestamp=None):
@@ -989,6 +1071,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                         "history_source": "live",
                         "pre_entry_history": [],
                         "history": [],
+                        "fast_history": [],
                     }
                     self.open_contracts[sym] = existing
                     if known_buy_dt is None and self._trading_client is not None:
@@ -1030,6 +1113,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     pt["pnl_dollars"] = round(upl, 2)
                     pt["pnl_pct"] = pnl_pct
                     self._upsert_point(existing["history"], pt)
+                    self._upsert_fast_tick(existing.setdefault("fast_history", []), pt)
 
             for sym, entry in list(self.open_contracts.items()):
                 if sym not in seen_symbols:
@@ -1140,9 +1224,17 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     ]
                     if pre_cap > 0 and len(pre_hist) > pre_cap:
                         pre_hist = pre_hist[-pre_cap:]
+                    raw_fast = [
+                        dict(pt)
+                        for pt in (entry.get("fast_history") or [])
+                        if isinstance(pt, dict) and (pt.get("timestamp") or pt.get("minute_utc"))
+                    ]
+                    if len(raw_fast) > self.MAX_FAST_HISTORY_POINTS:
+                        raw_fast = raw_fast[-self.MAX_FAST_HISTORY_POINTS :]
                     restored = dict(entry)
                     restored["contract"] = s_u
                     restored["history"] = hist
+                    restored["fast_history"] = raw_fast
                     restored["pre_entry_history"] = pre_hist
                     if not restored.get("parms_snapshot_id") and not restored.get("parms_snapshot"):
                         rec_snap = _resolve_parms_snapshot_for_timestamp(restored.get("purchased_at_utc"))
@@ -1183,8 +1275,16 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     ]
                     if pre_cap > 0 and len(pre_hist) > pre_cap:
                         pre_hist = pre_hist[-pre_cap:]
+                    raw_fast = [
+                        dict(pt)
+                        for pt in (rec.get("fast_history") or [])
+                        if isinstance(pt, dict) and (pt.get("timestamp") or pt.get("minute_utc"))
+                    ]
+                    if len(raw_fast) > self.MAX_FAST_HISTORY_POINTS:
+                        raw_fast = raw_fast[-self.MAX_FAST_HISTORY_POINTS :]
                     restored_rec = dict(rec)
                     restored_rec["history"] = hist
+                    restored_rec["fast_history"] = raw_fast
                     restored_rec["pre_entry_history"] = pre_hist
                     if not restored_rec.get("parms_snapshot_id") and not restored_rec.get("parms_snapshot"):
                         rec_sell_snap = _resolve_parms_snapshot_for_timestamp(
@@ -1242,15 +1342,18 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                 if pts:
                     snap[sym] = pts
                 pre_hist = list(entry.get("pre_entry_history") or [])
+                fast_hist = list(entry.get("fast_history") or [])
                 open_state[sym] = {
                     **entry,
                     "history": hist[-cap:],
+                    "fast_history": fast_hist[-self.MAX_FAST_HISTORY_POINTS :],
                     "pre_entry_history": pre_hist[-pre_cap:] if pre_cap > 0 else [],
                 }
             for entry in self.closed_contracts[: self.MAX_CLOSED_TRADES]:
                 sym = entry.get("contract")
                 hist = list(entry.get("history") or [])
                 pre_hist = list(entry.get("pre_entry_history") or [])
+                fast_hist = list(entry.get("fast_history") or [])
                 if sym:
                     pts = snap.setdefault(sym, {})
                     for pt in hist:
@@ -1263,6 +1366,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     {
                         **entry,
                         "history": hist[-cap:],
+                        "fast_history": fast_hist[-self.MAX_FAST_HISTORY_POINTS :],
                         "pre_entry_history": pre_hist[-pre_cap:] if pre_cap > 0 else [],
                     }
                 )
@@ -2095,6 +2199,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                 eff_entry = eff_exit
 
             base_history = list(open_entry.get("history") or []) if open_entry else []
+            base_fast_history = list(open_entry.get("fast_history") or []) if open_entry else []
             pre_hist = list(open_entry.get("pre_entry_history") or []) if open_entry else []
 
             # Resolve true purchase timestamp without letting a post-restart first_seen_at
@@ -2148,6 +2253,12 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
             )
 
             trade_id = str(order_id) if order_id else f"{sym}@{sold_dt.isoformat()}"
+            if not base_fast_history and trade_id in self._closed_ids:
+                for prev_rec in self.closed_contracts:
+                    if prev_rec.get("trade_id") == trade_id and prev_rec.get("fast_history"):
+                        base_fast_history = list(prev_rec.get("fast_history") or [])
+                        break
+
             live_stk = self._lookup_live_stock_price(eff_und, sold_dt)
             stk_by_min = {minute_utc(sold_dt): live_stk} if live_stk is not None else {}
             # Seed in-memory stock closes across [eff_purchased_dt, sold_dt] for accurate tooltip context
@@ -2188,6 +2299,21 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                 is_closed=True,
                 live_marks_by_min=local_marks,
             )
+
+            fast_hist = []
+            if base_fast_history:
+                fast_hist = [dict(pt) for pt in base_fast_history if isinstance(pt, dict)]
+                if eff_exit > 0:
+                    sell_fast_pt = self._build_point(
+                        sold_dt,
+                        eff_exit,
+                        eff_entry,
+                        eff_qty,
+                        mult,
+                        source="order_fill",
+                        stock_price=live_stk,
+                    )
+                    self._upsert_fast_tick(fast_hist, sell_fast_pt)
 
             carry_only_pts = sum(
                 1 for pt in rebuilt_hist if pt.get("source") == "carry_forward"
@@ -2255,6 +2381,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                 "parms_snapshot": None,
                 "pre_entry_history": pre_hist,
                 "history": rebuilt_hist,
+                "fast_history": fast_hist,
             }
             sell_snap = _capture_active_trade_parms_snapshot()
             closed_record["parms_snapshot_id"] = sell_snap.get("parms_snapshot_id")
@@ -2562,6 +2689,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                         "parms_snapshot": removed_closed.get("parms_snapshot_buy"),
                         "pre_entry_history": list(removed_closed.get("pre_entry_history") or []),
                         "history": list(removed_closed.get("history") or []),
+                        "fast_history": list(removed_closed.get("fast_history") or []),
                     }
 
         if state_changed:
@@ -2835,6 +2963,45 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                 s_dt = _opt_parse_utc(c.get("sold_at_utc"))
                 if s_dt is not None and s_dt >= run_start:
                     run_closed += 1
+            last_sell_contract = None
+            last_sell_utc = None
+            last_sell_reason = None
+            last_sell_pnl_pct = None
+            last_sell_pnl_dollars = None
+            if items:
+                latest_closed = max(
+                    items,
+                    key=lambda c: _opt_parse_utc(c.get("sold_at_utc"))
+                    or datetime.min.replace(tzinfo=UTC),
+                )
+                last_sell_contract = latest_closed.get("contract")
+                last_sell_utc = latest_closed.get("sold_at_utc")
+                last_sell_reason = latest_closed.get("reason")
+                last_sell_pnl_pct = latest_closed.get("total_pnl_pct")
+                last_sell_pnl_dollars = latest_closed.get("total_pnl_dollars")
+            elif self.filled_orders_history:
+                sell_fills = [
+                    fo
+                    for fo in self.filled_orders_history
+                    if isinstance(fo, dict)
+                    and not fo.get("dry_run")
+                    and str(fo.get("side") or "").strip().lower() == "sell"
+                    and fo.get("contract")
+                ]
+                if sell_fills:
+                    latest_fill = max(
+                        sell_fills,
+                        key=lambda fo: _opt_parse_utc(
+                            fo.get("executed_at_utc") or fo.get("minute_utc")
+                        )
+                        or datetime.min.replace(tzinfo=UTC),
+                    )
+                    last_sell_contract = latest_fill.get("contract")
+                    last_sell_utc = latest_fill.get("executed_at_utc") or latest_fill.get(
+                        "minute_utc"
+                    )
+                    last_sell_reason = latest_fill.get("reason")
+
             provider, env = self._active_scope()
             return {
                 "provider": provider,
@@ -2848,6 +3015,11 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                 "total_proceeds": total_proc,
                 "total_pnl_dollars": total_pnl,
                 "total_pnl_pct": total_pct,
+                "last_sell_contract": last_sell_contract,
+                "last_sell_utc": last_sell_utc,
+                "last_sell_reason": last_sell_reason,
+                "last_sell_pnl_pct": last_sell_pnl_pct,
+                "last_sell_pnl_dollars": last_sell_pnl_dollars,
                 "backfill_status": self.backfill_status,
                 "backfill_last_utc": self.backfill_last_utc,
                 "backfill_error": self.backfill_error,
@@ -2860,6 +3032,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                 {
                     **c,
                     "history": list(c.get("history") or []),
+                    "fast_history": list(c.get("fast_history") or []),
                     "pre_entry_history": list(c.get("pre_entry_history") or []),
                 }
                 for c in sorted(
@@ -2872,6 +3045,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                 {
                     **c,
                     "history": list(c.get("history") or []),
+                    "fast_history": list(c.get("fast_history") or []),
                     "pre_entry_history": list(c.get("pre_entry_history") or []),
                 }
                 for c in self.closed_contracts

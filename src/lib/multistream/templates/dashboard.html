@@ -16,28 +16,14 @@
     <header class="border-b border-slate-800/80 bg-slate-900/80 backdrop-blur sticky top-0 z-40">
         __INSTANCE_OWNER_STRIPE_HTML__
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 space-y-2.5">
-            <!-- Row 1: Brand Identity, Market Telemetry & Sub-Panel Return -->
+            <!-- Row 1: Brand Identity & Sub-Panel Return -->
             <div class="flex flex-wrap items-center justify-between gap-3">
                 <div class="flex items-center gap-3 min-w-0">
                     <button type="button" onclick="openWorkspaceView('hub')" class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center font-black text-white text-lg shadow-md shadow-indigo-500/20 shrink-0 hover:brightness-110 transition cursor-pointer" title="Return to Main Panel">
                         K
                     </button>
                     <div class="min-w-0">
-                        <div class="flex flex-wrap items-center gap-2">
-                            <h1 class="text-sm sm:text-base font-bold tracking-tight text-white whitespace-nowrap">RSI & Price Kinematics Engine</h1>
-                            <button type="button" id="appVersionBadge" onclick="openDocsModal('docs/CHANGELOG.md')" class="mono text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-300 hover:text-white border border-indigo-500/30 hover:border-indigo-400/60 transition cursor-pointer whitespace-nowrap shrink-0" title="Application Version — Click to view Changelog (docs/CHANGELOG.md)">v__APP_VERSION__</button>
-                            <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 whitespace-nowrap shrink-0">
-                                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
-                                ACTIVE
-                            </span>
-                            <span id="nasdaqHeaderBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80 whitespace-nowrap shrink-0" title="NASDAQ intraday tracker vs. 09:30 ET open (always collected)">
-                                __NASDAQ_SYMBOL__ --
-                            </span>
-                            <span id="rsi30HeaderBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30 whitespace-nowrap shrink-0" title="30-day daily RSI (always collected &amp; displayed)">
-                                30D RSI
-                            </span>
-                            __INSTANCE_OWNER_HEADER_BADGE_HTML__
-                        </div>
+                        <h1 class="text-sm sm:text-base font-bold tracking-tight text-white whitespace-nowrap">RSI & Price Kinematics Engine</h1>
                         <p class="text-[11px] text-slate-400 truncate">Multi-Stream Aggregation &bull; 1m Velocities &bull; Accelerations &bull; Dynamic Phase Regimes</p>
                     </div>
                 </div>
@@ -51,7 +37,7 @@
                 </div>
             </div>
 
-            <!-- Row 2: Dedicated Engine Action Bar -->
+            <!-- Row 2: Run Context & Consolidated Drop-Down Action List -->
             <div class="pt-2 border-t border-slate-800/70 flex flex-wrap items-center justify-between gap-2">
                 <div class="flex flex-wrap items-center gap-2">
                     <div class="hidden lg:flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs whitespace-nowrap">
@@ -70,35 +56,69 @@
                     </div>
                 </div>
 
-                <div class="flex flex-wrap items-center gap-2">
-                    <button id="btnFlush" onclick="forceFinalize()" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
-                        <svg class="w-3.5 h-3.5 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
-                        Flush Minute
+                <div id="headerActionsWrap" class="relative shrink-0" data-action-menu-wrap="headerActionsMenu">
+                    <button id="btnHeaderActions" type="button" onclick="toggleActionMenu('headerActionsMenu', event)" aria-haspopup="menu" aria-expanded="false" class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 hover:border-cyan-500/50 text-xs font-semibold transition inline-flex items-center gap-2 whitespace-nowrap shadow-sm">
+                        <svg class="w-3.5 h-3.5 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h7" /></svg>
+                        <span>Actions</span>
+                        <span class="text-[10px] text-cyan-300">&#9662;</span>
                     </button>
+                    <div id="headerActionsMenu" data-action-menu role="menu" class="hidden absolute right-0 mt-1.5 w-60 rounded-xl bg-slate-950 border border-slate-700/90 shadow-2xl shadow-black/80 py-1.5 z-[90] text-xs">
+                        <button id="btnFlush" type="button" role="menuitem" onclick="closeAllActionMenus(); forceFinalize()" class="w-full text-left px-3.5 py-2 text-slate-200 hover:bg-slate-800/90 hover:text-white flex items-center justify-between gap-2 transition">
+                            <span class="flex items-center gap-2">
+                                <svg class="w-3.5 h-3.5 text-indigo-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
+                                <span id="btnFlushLabel">Flush Minute</span>
+                            </span>
+                            <span class="text-[10px] mono text-slate-500 shrink-0">finalize</span>
+                        </button>
 
-                    <button id="btnToggleInject" onclick="toggleInjectModal()" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold transition flex items-center gap-1.5 shadow-md shadow-indigo-600/20 whitespace-nowrap shrink-0">
-                        <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" /></svg>
-                        Inject Bar
-                    </button>
+                        <button id="btnToggleInject" type="button" role="menuitem" onclick="closeAllActionMenus(); toggleInjectModal()" class="w-full text-left px-3.5 py-2 text-indigo-300 hover:bg-indigo-600/20 hover:text-white flex items-center justify-between gap-2 transition">
+                            <span class="flex items-center gap-2">
+                                <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" /></svg>
+                                <span>Inject Bar</span>
+                            </span>
+                            <span class="text-[10px] mono text-slate-500 shrink-0">manual</span>
+                        </button>
 
-                    <button id="btnOpenDocs" onclick="openDocsModal()" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap shrink-0" title="View Project Documentation (.md)">
-                        <svg class="w-3.5 h-3.5 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" /></svg>
-                        Docs
-                    </button>
+                        <button id="btnOpenDocs" type="button" role="menuitem" onclick="closeAllActionMenus(); openDocsModal()" class="w-full text-left px-3.5 py-2 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="View Project Documentation (.md)">
+                            <span class="flex items-center gap-2">
+                                <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" /></svg>
+                                <span>Docs</span>
+                            </span>
+                            <span class="text-[10px] mono text-slate-500 shrink-0">.md</span>
+                        </button>
 
-                    <button id="btnAnalyzeDay" onclick="openAnalyzeDayModal()" class="hidden px-3 py-1.5 bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 hover:text-white border border-amber-500/40 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap shrink-0" title="Analyze all round-trip trades executed in the selected date range using Find Best logic">
-                        <svg class="w-3.5 h-3.5 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
-                        Analyze Trades
-                    </button>
+                        <button id="btnHeaderVisualizeParms" type="button" role="menuitem" onclick="closeAllActionMenus(); openDynamicExitRulesModal()" class="w-full text-left px-3.5 py-2 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="Open Dynamic Exit Rules &amp; Active parms.ini Map">
+                            <span class="flex items-center gap-2">
+                                <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" /></svg>
+                                <span>Visualize Parms</span>
+                            </span>
+                            <span class="text-[10px] mono text-slate-500 shrink-0">parms.ini</span>
+                        </button>
 
-                    <button id="btnRefresh" onclick="fetchAllData(true)" class="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 rounded-lg transition shrink-0" title="Refresh Now">
-                        <svg id="refreshIcon" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
-                    </button>
+                        <button id="btnAnalyzeDay" type="button" role="menuitem" onclick="closeAllActionMenus(); openAnalyzeDayModal()" class="hidden w-full text-left px-3.5 py-2 text-amber-300 hover:bg-amber-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="Analyze all round-trip trades executed in the selected date range using Find Best logic">
+                            <span class="flex items-center gap-2">
+                                <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+                                <span>Analyze Trades</span>
+                            </span>
+                            <span class="text-[10px] mono text-slate-500 shrink-0">range</span>
+                        </button>
 
-                    <button id="btnLogout" onclick="signOutDashboard()" class="hidden px-3 py-1.5 bg-slate-800 hover:bg-rose-950/60 text-slate-300 hover:text-rose-200 border border-slate-700 hover:border-rose-500/40 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap shrink-0" title="Lock Dashboard / Sign Out">
-                        <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>
-                        Lock
-                    </button>
+                        <button id="btnRefresh" type="button" role="menuitem" onclick="closeAllActionMenus(); fetchAllData(true)" class="w-full text-left px-3.5 py-2 text-slate-200 hover:bg-slate-800/90 hover:text-white flex items-center justify-between gap-2 transition" title="Refresh Now">
+                            <span class="flex items-center gap-2">
+                                <svg id="refreshIcon" class="w-3.5 h-3.5 text-emerald-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
+                                <span>Refresh</span>
+                            </span>
+                            <span class="text-[10px] mono text-slate-500 shrink-0">sync</span>
+                        </button>
+
+                        <button id="btnLogout" type="button" role="menuitem" onclick="closeAllActionMenus(); signOutDashboard()" class="hidden w-full text-left px-3.5 py-2 mt-1 border-t border-slate-800/80 text-rose-300 hover:bg-rose-950/60 hover:text-rose-100 flex items-center justify-between gap-2 transition" title="Lock Dashboard / Sign Out">
+                            <span class="flex items-center gap-2">
+                                <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>
+                                <span>Lock</span>
+                            </span>
+                            <span class="text-[10px] mono text-slate-500 shrink-0">sign out</span>
+                        </button>
+                    </div>
                 </div>
             </div>
         </div>
@@ -113,144 +133,164 @@
         <!-- ========================================================================================= -->
         <!-- PHASE 1: NEW COMMAND HUB MAIN PANEL                                                       -->
         <!-- ========================================================================================= -->
-        <section id="mainHubPanel" class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            <!-- Left Column: Symbol/Option Price Tracker Card, Account Details Data Panel, Legacy Main Panel Card -->
-            <div class="lg:col-span-6 space-y-5">
-                <!-- Card 1: Symbol / Option Price Tracker -->
-                <button type="button" onclick="openWorkspaceView('tracker')" class="w-full text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-cyan-500/55 rounded-2xl p-5 transition duration-150 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 cursor-pointer">
-                    <div class="flex items-start justify-between gap-3">
-                        <div class="min-w-0">
-                            <div class="text-xs font-medium text-cyan-400">Phase 2 &middot; Stream &amp; Kinematics Workspace</div>
-                            <h2 class="text-lg font-bold text-white tracking-tight mt-0.5 group-hover:text-cyan-200 transition">Symbol / Option Price Tracker</h2>
-                            <p class="text-xs text-slate-400 mt-1">Cross-provider price kinematics, 4-quadrant velocity/acceleration regimes, and 1m RSI projections.</p>
+        <section id="mainHubPanel" class="space-y-5">
+            <!-- Top Row: Workspace Navigation Cards (Top-Aligned) -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                <!-- Top-Left Card: Symbol / Option Price Tracker -->
+                <div class="lg:col-span-6">
+                    <button id="hubTrackerCard" type="button" onclick="openWorkspaceView('tracker')" class="w-full text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-cyan-500/55 rounded-2xl p-5 transition duration-150 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 cursor-pointer">
+                        <div class="flex items-start justify-between gap-3">
+                            <div class="min-w-0">
+                                <div class="text-xs font-medium text-cyan-400">Stream &amp; Kinematics Workspace</div>
+                                <h2 class="text-lg font-bold text-white tracking-tight mt-0.5 group-hover:text-cyan-200 transition">Symbol / Option Price Tracker</h2>
+                                <p class="text-xs text-slate-400 mt-1">Cross-provider price kinematics, 4-quadrant velocity/acceleration regimes, and 1m RSI projections.</p>
+                            </div>
+                            <span class="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800/90 group-hover:bg-cyan-500/15 text-slate-200 group-hover:text-cyan-200 border border-slate-700/80 group-hover:border-cyan-500/40 text-xs font-semibold transition whitespace-nowrap">
+                                Open <span>&rarr;</span>
+                            </span>
                         </div>
-                        <span class="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800/90 group-hover:bg-cyan-500/15 text-slate-200 group-hover:text-cyan-200 border border-slate-700/80 group-hover:border-cyan-500/40 text-xs font-semibold transition whitespace-nowrap">
-                            Open <span>&rarr;</span>
-                        </span>
-                    </div>
-                    <div class="pt-3 border-t border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                        <div>
-                            <div class="text-slate-400">Tracked Symbols</div>
-                            <div id="hubTrackerUniqueCount" class="mono font-bold text-white text-sm mt-0.5">0</div>
+                        <div class="pt-3 border-t border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                            <div>
+                                <div class="text-slate-400">Tracked Symbols</div>
+                                <div id="hubTrackerUniqueCount" class="mono font-bold text-white text-sm mt-0.5">0</div>
+                            </div>
+                            <div>
+                                <div class="text-slate-400">Active Streams</div>
+                                <div id="hubTrackerStreamsCount" class="mono font-bold text-indigo-300 text-sm mt-0.5">0</div>
+                            </div>
+                            <div>
+                                <div class="text-slate-400">Regime Split</div>
+                                <div id="hubTrackerRegimeSplit" class="mono font-semibold text-slate-200 text-sm mt-0.5">0 / 0 / 0</div>
+                            </div>
+                            <div>
+                                <div class="text-slate-400">Peak &Delta;RSI</div>
+                                <div id="hubTrackerPeakRsi" class="mono font-bold text-emerald-400 text-sm mt-0.5">--</div>
+                            </div>
                         </div>
-                        <div>
-                            <div class="text-slate-400">Active Streams</div>
-                            <div id="hubTrackerStreamsCount" class="mono font-bold text-indigo-300 text-sm mt-0.5">0</div>
-                        </div>
-                        <div>
-                            <div class="text-slate-400">Regime Split</div>
-                            <div id="hubTrackerRegimeSplit" class="mono font-semibold text-slate-200 text-sm mt-0.5">0 / 0 / 0</div>
-                        </div>
-                        <div>
-                            <div class="text-slate-400">Peak &Delta;RSI</div>
-                            <div id="hubTrackerPeakRsi" class="mono font-bold text-emerald-400 text-sm mt-0.5">--</div>
-                        </div>
-                    </div>
-                </button>
+                    </button>
+                </div>
 
-                <!-- Data Display Panel 1: Account Details (display only) -->
-                <section id="hubAccountDetailsPanel" aria-label="Account Details" class="bg-slate-900/55 border border-slate-800/90 rounded-2xl p-5 space-y-3.5">
-                    <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80">
-                        <div>
-                            <h2 class="text-sm font-bold text-white tracking-tight">Account Details</h2>
-                            <p class="text-[11px] text-slate-400">Broker balance, investable buying power &amp; session P/L</p>
+                <!-- Top-Right Card: Contract Details -->
+                <div class="lg:col-span-6">
+                    <button id="hubContractsCard" type="button" onclick="openWorkspaceView('contracts')" class="w-full text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-amber-500/55 rounded-2xl p-5 transition duration-150 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 cursor-pointer">
+                        <div class="flex items-start justify-between gap-3">
+                            <div class="min-w-0">
+                                <div class="text-xs font-medium text-amber-400">Positions &amp; Exit Lifecycle</div>
+                                <h2 class="text-lg font-bold text-white tracking-tight mt-0.5 group-hover:text-amber-200 transition">Contract Details</h2>
+                                <p class="text-xs text-slate-400 mt-1">Open option positions, closed round-trip P/L breakdowns, execution audits &amp; Dynamic Exit rule mapping.</p>
+                            </div>
+                            <span class="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800/90 group-hover:bg-amber-500/15 text-slate-200 group-hover:text-amber-200 border border-slate-700/80 group-hover:border-amber-500/40 text-xs font-semibold transition whitespace-nowrap">
+                                Open <span>&rarr;</span>
+                            </span>
                         </div>
-                        <div class="flex items-center gap-2 mono text-xs">
-                            <span id="hubAcctProviderBadge" class="text-indigo-300 font-semibold uppercase">--</span>
-                            <span class="text-slate-600">&middot;</span>
-                            <span id="hubAcctNumberVal" class="font-semibold text-slate-200">--</span>
+                        <div class="pt-3 border-t border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                            <div>
+                                <div class="text-slate-400">Open Contracts</div>
+                                <div id="hubCardOpenCount" class="mono font-bold text-cyan-300 text-sm mt-0.5">0</div>
+                            </div>
+                            <div>
+                                <div class="text-slate-400">Open Value &Delta;</div>
+                                <div id="hubCardOpenDelta" class="mono font-semibold text-slate-300 text-sm mt-0.5 truncate">--</div>
+                            </div>
+                            <div>
+                                <div class="text-slate-400">Closed Trades</div>
+                                <div id="hubCardClosedCount" class="mono font-bold text-amber-300 text-sm mt-0.5">0</div>
+                            </div>
+                            <div>
+                                <div class="text-slate-400">Realized P/L</div>
+                                <div id="hubCardClosedDelta" class="mono font-semibold text-slate-300 text-sm mt-0.5 truncate">--</div>
+                            </div>
                         </div>
-                    </div>
-
-                    <div class="divide-y divide-slate-800/70 text-xs">
-                        <div class="py-2 flex items-center justify-between gap-3">
-                            <span class="text-slate-300">Available to Invest <span class="text-[11px] text-slate-500">(Available - Reserve %)</span></span>
-                            <span id="hubAcctAvailableVal" class="mono font-bold text-cyan-300 text-sm">--</span>
-                        </div>
-                        <div class="py-2 flex items-center justify-between gap-3">
-                            <span class="text-slate-300">Balance Invested</span>
-                            <span id="hubAcctInvestedVal" class="mono font-bold text-slate-100 text-sm">--</span>
-                        </div>
-                        <div class="py-2 flex items-center justify-between gap-3">
-                            <span class="text-slate-300">Today's P/L</span>
-                            <span id="hubAcctTodayPlVal" class="mono font-semibold text-slate-400 text-sm">--</span>
-                        </div>
-                        <div class="py-2 flex items-center justify-between gap-3">
-                            <span class="text-slate-300">Overall P/L</span>
-                            <span id="hubAcctOverallPlVal" class="mono font-semibold text-slate-400 text-sm">--</span>
-                        </div>
-                    </div>
-
-                    <div class="pt-2 border-t border-slate-800/70 flex items-center justify-between gap-3 text-[11px] mono text-slate-400">
-                        <span id="hubAcctTradeCapFoot">Trade Cap --</span>
-                        <span id="hubAcctBufferFoot">Buf --</span>
-                    </div>
-                </section>
-
-                <!-- Card 2: Legacy Main Panel -->
-                <button type="button" onclick="openWorkspaceView('legacy')" class="w-full text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-indigo-500/55 rounded-2xl p-5 transition duration-150 space-y-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer">
-                    <div class="flex items-start justify-between gap-3">
-                        <div class="min-w-0">
-                            <div class="text-xs font-medium text-indigo-400">Classic View &middot; Unchanged Full Dashboard</div>
-                            <h2 class="text-lg font-bold text-white tracking-tight mt-0.5 group-hover:text-indigo-200 transition">Legacy Main Panel</h2>
-                            <p class="text-xs text-slate-400 mt-1">Opens the complete original RSI &amp; Price Kinematics Engine view: KPI grid, 4-Quadrant Phase Matrix, Instruments Table, Deep-Dive Inspector, Emitted Minute Summaries &amp; Engine Telemetry.</p>
-                        </div>
-                        <span class="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800/90 group-hover:bg-indigo-500/20 text-slate-200 group-hover:text-indigo-200 border border-slate-700/80 group-hover:border-indigo-500/40 text-xs font-semibold transition whitespace-nowrap">
-                            Open <span>&rarr;</span>
-                        </span>
-                    </div>
-                    <div class="pt-2.5 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] mono text-slate-400">
-                        <span id="hubLegacyProvidersSummary">Providers: Checking...</span>
-                        <span id="hubLegacyQueueSummary">Queue: 0 &middot; Late: 0</span>
-                    </div>
-                </button>
+                    </button>
+                </div>
             </div>
 
-            <!-- Right Column: Contract Details Card, jboa Engine Details Data Panel -->
-            <div class="lg:col-span-6 space-y-5">
-                <!-- Card 3: Contract Details -->
-                <button type="button" onclick="openWorkspaceView('contracts')" class="w-full text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-amber-500/55 rounded-2xl p-5 transition duration-150 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 cursor-pointer">
-                    <div class="flex items-start justify-between gap-3">
-                        <div class="min-w-0">
-                            <div class="text-xs font-medium text-amber-400">Phase 3 &middot; Positions &amp; Exit Lifecycle</div>
-                            <h2 class="text-lg font-bold text-white tracking-tight mt-0.5 group-hover:text-amber-200 transition">Contract Details</h2>
-                            <p class="text-xs text-slate-400 mt-1">Open option positions, closed round-trip P/L breakdowns, execution audits &amp; Dynamic Exit rule mapping.</p>
+            <!-- Bottom Row: Aligned Data Display Panels + Legacy Main Panel (below Account Details / Symbol Tracker) -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                <!-- Bottom-Left Column: Account Details (top) & Legacy Main Panel (below) -->
+                <div class="lg:col-span-6 space-y-5">
+                    <!-- Data Display Panel 1: Account Details (display only) -->
+                    <section id="hubAccountDetailsPanel" aria-label="Account Details" class="bg-slate-900/65 border-2 border-cyan-500/75 ring-1 ring-cyan-400/25 shadow-[0_0_24px_-6px_rgba(34,211,238,0.3)] rounded-2xl p-5 space-y-3.5">
+                        <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80">
+                            <div>
+                                <h2 class="text-sm font-bold text-white tracking-tight">Account Details</h2>
+                                <p class="text-[11px] text-slate-400">Broker balance, investable buying power &amp; session P/L</p>
+                            </div>
+                            <div class="flex items-center gap-2 mono text-xs">
+                                <span id="hubAcctProviderBadge" class="text-indigo-300 font-semibold uppercase">--</span>
+                                <span class="text-slate-600">&middot;</span>
+                                <span id="hubAcctNumberVal" class="font-semibold text-slate-200">--</span>
+                            </div>
                         </div>
-                        <span class="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800/90 group-hover:bg-amber-500/15 text-slate-200 group-hover:text-amber-200 border border-slate-700/80 group-hover:border-amber-500/40 text-xs font-semibold transition whitespace-nowrap">
-                            Open <span>&rarr;</span>
-                        </span>
-                    </div>
-                    <div class="pt-3 border-t border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                        <div>
-                            <div class="text-slate-400">Open Contracts</div>
-                            <div id="hubCardOpenCount" class="mono font-bold text-cyan-300 text-sm mt-0.5">0</div>
+
+                        <div class="divide-y divide-slate-800/70 text-xs">
+                            <div class="py-2 flex items-center justify-between gap-3">
+                                <span class="text-slate-300">Available to Invest <span class="text-[11px] text-slate-500">(Available - Reserve %)</span></span>
+                                <span id="hubAcctAvailableVal" class="mono font-bold text-cyan-300 text-sm">--</span>
+                            </div>
+                            <div class="py-2 flex items-center justify-between gap-3">
+                                <span class="text-slate-300">Balance Invested</span>
+                                <span id="hubAcctInvestedVal" class="mono font-bold text-slate-100 text-sm">--</span>
+                            </div>
+                            <div class="py-2 flex items-center justify-between gap-3">
+                                <span class="text-slate-300">Today's P/L</span>
+                                <span id="hubAcctTodayPlVal" class="mono font-semibold text-slate-400 text-sm">--</span>
+                            </div>
+                            <div class="py-2 flex items-center justify-between gap-3">
+                                <span class="text-slate-300">Overall P/L</span>
+                                <span id="hubAcctOverallPlVal" class="mono font-semibold text-slate-400 text-sm">--</span>
+                            </div>
                         </div>
-                        <div>
-                            <div class="text-slate-400">Open Value &Delta;</div>
-                            <div id="hubCardOpenDelta" class="mono font-semibold text-slate-300 text-sm mt-0.5 truncate">--</div>
+
+                        <div class="pt-2 border-t border-slate-800/70 flex items-center justify-between gap-3 text-[11px] mono text-slate-400">
+                            <span id="hubAcctTradeCapFoot">Trade Cap --</span>
+                            <span id="hubAcctBufferFoot">Buf --</span>
                         </div>
-                        <div>
-                            <div class="text-slate-400">Closed Trades</div>
-                            <div id="hubCardClosedCount" class="mono font-bold text-amber-300 text-sm mt-0.5">0</div>
+                    </section>
+
+                    <!-- Bottom-Left Card (below Account Details & Symbol Tracker): Legacy Main Panel -->
+                    <button id="hubLegacyCard" type="button" onclick="openWorkspaceView('legacy')" class="w-full text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-indigo-500/55 rounded-2xl p-5 transition duration-150 space-y-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer">
+                        <div class="flex items-start justify-between gap-3">
+                            <div class="min-w-0">
+                                <div class="text-xs font-medium text-indigo-400">Classic View &middot; Unchanged Full Dashboard</div>
+                                <h2 class="text-lg font-bold text-white tracking-tight mt-0.5 group-hover:text-indigo-200 transition">Legacy Main Panel</h2>
+                                <p class="text-xs text-slate-400 mt-1">Opens the complete original RSI &amp; Price Kinematics Engine view: KPI grid, 4-Quadrant Phase Matrix, Instruments Table, Deep-Dive Inspector, Emitted Minute Summaries &amp; Engine Telemetry.</p>
+                            </div>
+                            <span class="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800/90 group-hover:bg-indigo-500/20 text-slate-200 group-hover:text-indigo-200 border border-slate-700/80 group-hover:border-indigo-500/40 text-xs font-semibold transition whitespace-nowrap">
+                                Open <span>&rarr;</span>
+                            </span>
                         </div>
-                        <div>
-                            <div class="text-slate-400">Realized P/L</div>
-                            <div id="hubCardClosedDelta" class="mono font-semibold text-slate-300 text-sm mt-0.5 truncate">--</div>
+                        <div class="pt-2.5 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] mono text-slate-400">
+                            <span id="hubLegacyProvidersSummary">Providers: Checking...</span>
+                            <span id="hubLegacyQueueSummary">Queue: 0 &middot; Late: 0</span>
                         </div>
-                    </div>
-                </button>
+                    </button>
+                </div>
 
                 <!-- Data Display Panel 2: jboa Engine Details (display only telemetry panel) -->
-                <section id="hubEngineDetailsPanel" aria-label="jboa Engine Details" class="bg-slate-900/55 border border-slate-800/90 rounded-2xl p-5 space-y-3">
-                    <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80">
-                        <div>
+                <section id="hubEngineDetailsPanel" aria-label="jboa Engine Details" class="lg:col-span-6 bg-slate-900/65 border-2 border-cyan-500/75 ring-1 ring-cyan-400/25 shadow-[0_0_24px_-6px_rgba(34,211,238,0.3)] rounded-2xl p-5 space-y-3">
+                    <div class="pb-2.5 border-b border-slate-800/80 space-y-2">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
                             <div class="flex flex-wrap items-center gap-2">
                                 <h2 class="text-sm font-bold text-white tracking-tight">jboa Engine Details</h2>
-                                <span class="text-[11px] font-medium text-slate-400">&middot; Engine Diagnostic Telemetry</span>
-                                <span class="nasdaq-panel-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80 whitespace-nowrap" title="Latest NASDAQ proxy price &amp; daily % vs previous close">__NASDAQ_SYMBOL__ --</span>
+                                <button type="button" id="appVersionBadge" onclick="openDocsModal('docs/CHANGELOG.md')" class="mono text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-300 hover:text-white border border-indigo-500/30 hover:border-indigo-400/60 transition cursor-pointer whitespace-nowrap shrink-0" title="Application Version — Click to view Changelog (docs/CHANGELOG.md)">v__APP_VERSION__</button>
+                                <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 whitespace-nowrap shrink-0">
+                                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
+                                    ACTIVE
+                                </span>
                                 __INSTANCE_OWNER_PANEL_TAG_HTML__
                             </div>
-                            <p class="text-[11px] text-slate-400 mt-0.5">Positions monitor, execution status, exit rules &amp; feed heartbeat</p>
+                        </div>
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <p class="text-[11px] text-slate-400">Positions monitor, execution status, exit rules &amp; feed heartbeat</p>
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <span id="nasdaqHeaderBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80 whitespace-nowrap shrink-0" title="NASDAQ intraday tracker vs. 09:30 ET open (always collected)">
+                                    __NASDAQ_SYMBOL__ --
+                                </span>
+                                <span id="rsi30HeaderBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30 whitespace-nowrap shrink-0" title="30-day daily RSI (always collected &amp; displayed)">
+                                    30D RSI
+                                </span>
+                            </div>
                         </div>
                     </div>
 
@@ -343,9 +383,9 @@
 
                         <div id="hubOptionSellerDynamicRulesRow" class="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-1.5">
                             <div class="flex justify-between items-center gap-1.5">
-                                <span onclick="openDynamicExitRulesModal()" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openDynamicExitRulesModal();}" title="Open live Dynamic Exit Rules &amp; parms.ini positioning map" class="cursor-pointer text-slate-300 hover:text-white font-medium flex items-center gap-1.5 min-w-0 transition">
+                                <span class="text-slate-300 font-medium flex items-center gap-1.5 min-w-0">
                                     <span class="truncate">Dynamic Exit Rules</span>
-                                    <span id="hubOptionSellerDynamicRulesBadge" class="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 font-semibold uppercase tracking-wide shrink-0">OFF</span>
+                                    <span id="hubOptionSellerDynamicRulesBadge" class="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 font-semibold uppercase tracking-wide shrink-0 cursor-default select-none">OFF</span>
                                 </span>
                                 <div class="flex items-center gap-1.5 shrink-0">
                                     <span id="hubOptionSellerDynamicRulesMeta" class="mono text-[10px] text-slate-400 truncate text-right">static rules</span>
@@ -1204,14 +1244,14 @@
     <!-- Bar Injection Modal -->
     <div id="injectModal" class="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
         <div class="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
-            <div class="flex items-center justify-between">
-                <h3 class="text-base font-bold text-white flex flex-wrap items-center gap-2">
+            <div class="flex items-start justify-between gap-3">
+                <h3 class="text-base font-bold text-white flex flex-wrap items-center gap-2 min-w-0">
                     <span class="w-2.5 h-2.5 rounded-full bg-indigo-500"></span>
                     Inject Live Test Bar
                     <span class="nasdaq-panel-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80" title="Latest NASDAQ proxy price &amp; daily % vs previous close">__NASDAQ_SYMBOL__ --</span>
                     __INSTANCE_OWNER_PANEL_TAG_HTML__
                 </h3>
-                <button onclick="toggleInjectModal()" class="text-slate-400 hover:text-white">&times;</button>
+                <button type="button" onclick="toggleInjectModal()" class="ml-auto shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
             </div>
             <p class="text-xs text-slate-400">Simulate incoming bar or tick event directly through the MinuteCoordinator pipeline.</p>
 
@@ -1252,60 +1292,62 @@
     <div id="optionDrilldownModal" onclick="if(event.target===this) closeOptionDrilldown()" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 hidden flex items-center justify-center p-3 sm:p-5">
         <div class="bg-slate-900 border border-slate-800 rounded-2xl max-w-[96vw] xl:max-w-[1440px] w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
             <!-- Modal Header -->
-            <div class="px-5 py-3 bg-slate-950/80 border-b border-slate-800 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-                <div class="flex flex-wrap items-center gap-3">
-                    <div>
-                        <h3 class="text-sm font-bold text-white flex flex-wrap items-center gap-2">
-                            <span id="optModalDot" class="w-2.5 h-2.5 rounded-full bg-cyan-400"></span>
-                            <span id="optModalTitle">Option Buyer — Open Contracts</span>
-                            <span class="nasdaq-panel-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80" title="Latest NASDAQ proxy price &amp; daily % vs previous close">__NASDAQ_SYMBOL__ --</span>
-                            __INSTANCE_OWNER_PANEL_TAG_HTML__
-                        </h3>
-                        <p id="optModalSubtitle" class="text-[11px] text-slate-400">Minute-by-minute contract valuation, price history, and P/L ($ &amp; %)</p>
-                    </div>
-                    <div class="inline-flex rounded-lg bg-slate-900 p-0.5 border border-slate-800 text-[11px] font-semibold">
-                        <button id="tabOptBuyer" onclick="switchOptionDrilldownMode('buyer')" class="px-2.5 py-1 rounded-md transition bg-cyan-600 text-white">
-                            Open Contracts (<span id="optTabOpenCount">0</span>)
-                        </button>
-                        <button id="tabOptSeller" onclick="switchOptionDrilldownMode('seller')" class="px-2.5 py-1 rounded-md transition text-slate-400 hover:text-white">
-                            Closed Contracts (<span id="optTabClosedCount">0</span>)
-                        </button>
-                    </div>
-                    <div class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-400 inline-flex items-center gap-1.5" title="Time remaining until next 1-minute finalization">
-                        <span>Next Minute:</span>
-                        <span id="optDrilldownMinuteCountdown" class="mono font-semibold text-amber-300">--s</span>
-                    </div>
-                </div>
-
-                <div class="flex flex-wrap items-center justify-end gap-2 ml-auto">
-                    <span id="optProviderBadge" class="text-[10px] mono px-2 py-0.5 rounded bg-slate-900 text-indigo-300 border border-indigo-500/40 uppercase">broker</span>
-                    <span id="optBackfillBadge" class="text-[10px] mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">backfill: idle</span>
-                    <div id="optHeaderActionsWrap" class="relative" data-action-menu-wrap="optHeaderActionsMenu">
-                        <button id="btnOptHeaderActions" type="button" onclick="toggleActionMenu('optHeaderActionsMenu', event)" aria-haspopup="menu" aria-expanded="false" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 hover:border-cyan-500/50 text-[11px] font-semibold mono transition inline-flex items-center gap-1.5 whitespace-nowrap">
-                            <span>Actions</span>
-                            <span class="text-[9px] text-cyan-300">&#9662;</span>
-                        </button>
-                        <div id="optHeaderActionsMenu" data-action-menu role="menu" class="hidden absolute right-0 mt-1.5 w-60 rounded-xl bg-slate-950 border border-slate-700/90 shadow-2xl shadow-black/75 py-1 z-[80] text-[11px] mono">
-                            <button id="btnOptSyncAlpaca" type="button" role="menuitem" onclick="closeAllActionMenus(); refreshOptionHistoryFromAlpaca()" class="w-full text-left px-3 py-2 text-indigo-300 hover:bg-indigo-600/20 hover:text-white flex items-center justify-between gap-2 transition">
-                                <span id="optSyncAlpacaLabel">Sync Broker History</span>
-                                <span class="text-[9.5px] text-slate-500 shrink-0">sync</span>
+            <div class="px-5 py-3 bg-slate-950/80 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
+                <div class="flex-1 min-w-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                    <div class="flex flex-wrap items-center gap-3 min-w-0">
+                        <div>
+                            <h3 class="text-sm font-bold text-white flex flex-wrap items-center gap-2">
+                                <span id="optModalDot" class="w-2.5 h-2.5 rounded-full bg-cyan-400"></span>
+                                <span id="optModalTitle">Option Buyer — Open Contracts</span>
+                                <span class="nasdaq-panel-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80" title="Latest NASDAQ proxy price &amp; daily % vs previous close">__NASDAQ_SYMBOL__ --</span>
+                                __INSTANCE_OWNER_PANEL_TAG_HTML__
+                            </h3>
+                            <p id="optModalSubtitle" class="text-[11px] text-slate-400">Minute-by-minute contract valuation, price history, and P/L ($ &amp; %)</p>
+                        </div>
+                        <div class="inline-flex rounded-lg bg-slate-900 p-0.5 border border-slate-800 text-[11px] font-semibold">
+                            <button id="tabOptBuyer" onclick="switchOptionDrilldownMode('buyer')" class="px-2.5 py-1 rounded-md transition bg-cyan-600 text-white">
+                                Open Contracts (<span id="optTabOpenCount">0</span>)
                             </button>
-                            <button id="btnOptDrilldownBuySellLog" type="button" role="menuitem" onclick="closeAllActionMenus(); openOptionLogDetailsFromDrilldown()" class="w-full text-left px-3 py-2 text-emerald-300 hover:bg-emerald-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="View triggering BUY &amp; SELL log entries (&plusmn;3 rows before &amp; after) for the selected trade">
-                                <span>Buy/Sell Log Details</span>
-                                <span class="text-[9.5px] text-slate-500 shrink-0">&plusmn;3 logs</span>
-                            </button>
-                            <button id="btnOptDrilldownFindBest" type="button" role="menuitem" onclick="closeAllActionMenus(); openFindBestFromDrilldown()" class="hidden w-full text-left px-3 py-2 text-amber-300 hover:bg-amber-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="Analyze option chain data &amp; dynamic rules for this open or closed contract to find peak exit and tune parms.ini">
-                                <span>Find Best</span>
-                                <span class="text-[9.5px] text-slate-500 shrink-0">tune</span>
-                            </button>
-                            <button id="btnOptDrilldownExitMap" type="button" role="menuitem" onclick="closeAllActionMenus(); openDynamicExitRulesFromDrilldown()" class="w-full text-left px-3 py-2 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="Visualize active [option_seller] parms.ini thresholds &amp; minute-by-minute P/L overlay">
-                                <span>Visualize Parms</span>
-                                <span class="text-[9.5px] text-slate-500 shrink-0">ladder</span>
+                            <button id="tabOptSeller" onclick="switchOptionDrilldownMode('seller')" class="px-2.5 py-1 rounded-md transition text-slate-400 hover:text-white">
+                                Closed Contracts (<span id="optTabClosedCount">0</span>)
                             </button>
                         </div>
+                        <div class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-400 inline-flex items-center gap-1.5" title="Time remaining until next 1-minute finalization">
+                            <span>Next Minute:</span>
+                            <span id="optDrilldownMinuteCountdown" class="mono font-semibold text-amber-300">--s</span>
+                        </div>
                     </div>
-                    <button onclick="closeOptionDrilldown()" class="shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
+
+                    <div class="flex flex-wrap items-center justify-end gap-2 ml-auto">
+                        <span id="optProviderBadge" class="text-[10px] mono px-2 py-0.5 rounded bg-slate-900 text-indigo-300 border border-indigo-500/40 uppercase">broker</span>
+                        <span id="optBackfillBadge" class="text-[10px] mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">backfill: idle</span>
+                        <div id="optHeaderActionsWrap" class="relative" data-action-menu-wrap="optHeaderActionsMenu">
+                            <button id="btnOptHeaderActions" type="button" onclick="toggleActionMenu('optHeaderActionsMenu', event)" aria-haspopup="menu" aria-expanded="false" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 hover:border-cyan-500/50 text-[11px] font-semibold mono transition inline-flex items-center gap-1.5 whitespace-nowrap">
+                                <span>Actions</span>
+                                <span class="text-[9px] text-cyan-300">&#9662;</span>
+                            </button>
+                            <div id="optHeaderActionsMenu" data-action-menu role="menu" class="hidden absolute right-0 mt-1.5 w-60 rounded-xl bg-slate-950 border border-slate-700/90 shadow-2xl shadow-black/75 py-1 z-[80] text-[11px] mono">
+                                <button id="btnOptSyncAlpaca" type="button" role="menuitem" onclick="closeAllActionMenus(); refreshOptionHistoryFromAlpaca()" class="w-full text-left px-3 py-2 text-indigo-300 hover:bg-indigo-600/20 hover:text-white flex items-center justify-between gap-2 transition">
+                                    <span id="optSyncAlpacaLabel">Sync Broker History</span>
+                                    <span class="text-[9.5px] text-slate-500 shrink-0">sync</span>
+                                </button>
+                                <button id="btnOptDrilldownBuySellLog" type="button" role="menuitem" onclick="closeAllActionMenus(); openOptionLogDetailsFromDrilldown()" class="w-full text-left px-3 py-2 text-emerald-300 hover:bg-emerald-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="View triggering BUY &amp; SELL log entries (&plusmn;3 rows before &amp; after) for the selected trade">
+                                    <span>Buy/Sell Log Details</span>
+                                    <span class="text-[9.5px] text-slate-500 shrink-0">&plusmn;3 logs</span>
+                                </button>
+                                <button id="btnOptDrilldownFindBest" type="button" role="menuitem" onclick="closeAllActionMenus(); openFindBestFromDrilldown()" class="hidden w-full text-left px-3 py-2 text-amber-300 hover:bg-amber-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="Analyze option chain data &amp; dynamic rules for this open or closed contract to find peak exit and tune parms.ini">
+                                    <span>Find Best</span>
+                                    <span class="text-[9.5px] text-slate-500 shrink-0">tune</span>
+                                </button>
+                                <button id="btnOptDrilldownExitMap" type="button" role="menuitem" onclick="closeAllActionMenus(); openDynamicExitRulesFromDrilldown()" class="w-full text-left px-3 py-2 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="Visualize active [option_seller] parms.ini thresholds &amp; minute-by-minute P/L overlay">
+                                    <span>Visualize Parms</span>
+                                    <span class="text-[9.5px] text-slate-500 shrink-0">ladder</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
                 </div>
+                <button type="button" onclick="closeOptionDrilldown()" class="ml-auto shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
             </div>
 
             <div id="optBackfillErrorBanner" class="hidden px-5 py-2 bg-rose-950/50 border-b border-rose-800/60 text-[11px] font-mono text-rose-300 break-words"></div>
@@ -1357,43 +1399,45 @@
     <!-- Live Dynamic Exit Rules & parms.ini Positioning Map Modal -->
     <div id="dynamicExitRulesModal" onclick="if(event.target===this) closeDynamicExitRulesModal()" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-[65] hidden flex items-center justify-center p-3 sm:p-5">
         <div class="bg-slate-900 border border-cyan-500/35 rounded-2xl max-w-[96vw] xl:max-w-[1480px] w-full max-h-[93vh] flex flex-col shadow-2xl overflow-hidden">
-            <div class="px-5 py-3 bg-slate-950/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 shrink-0">
-                <div class="flex flex-wrap items-center gap-3 min-w-0">
-                    <div>
-                        <h3 class="text-sm font-bold text-white flex flex-wrap items-center gap-2">
-                            <span class="w-2.5 h-2.5 rounded-full bg-cyan-400"></span>
-                            <span>Dynamic Exit Rules &amp; Active parms.ini Map</span>
-                            <span id="dynExitMapModeBadge" class="text-[9.5px] px-2 py-0.5 rounded border font-bold uppercase mono bg-slate-800 text-slate-300 border-slate-700">--</span>
-                            <span class="nasdaq-panel-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80" title="Latest NASDAQ proxy price &amp; daily % vs previous close">__NASDAQ_SYMBOL__ --</span>
-                            __INSTANCE_OWNER_PANEL_TAG_HTML__
-                        </h3>
-                        <p id="dynExitMapSubtitle" class="text-[11px] text-slate-400">Live [option_seller] threshold ladder, parameter relationships, Tier 0–5 evaluation order, and minute-by-minute contract P/L tracking</p>
-                    </div>
-                </div>
-                <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[280px]">
-                    <div class="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1">
-                        <span class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Contract:</span>
-                        <select id="dynExitMapContractSelect" onchange="selectDynamicExitMapTarget(this.value)" class="bg-slate-950 text-cyan-200 mono text-[11px] rounded px-2 py-0.5 border border-slate-700 focus:outline-none focus:border-cyan-500 max-w-[260px]">
-                            <option value="__rules_only__">No Contract (Thresholds Only)</option>
-                        </select>
-                    </div>
-                    <div id="dynExitMapParmsToggle" class="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-[10.5px] mono" title="Switch between the parms.ini recorded at the time of this contract vs. your active live parms.ini (keeps the Contract P/L line plotted)">
-                        <span class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold font-sans">Parms:</span>
-                        <div class="flex items-center rounded bg-slate-950 border border-slate-800 p-0.5">
-                            <button id="btnDynExitParmsTrade" type="button" onclick="setDynamicExitMapParmsSource('trade')" class="px-2 py-0.5 rounded font-semibold transition text-slate-400 hover:text-white">At-Trade</button>
-                            <button id="btnDynExitParmsLive" type="button" onclick="setDynamicExitMapParmsSource('live')" class="px-2 py-0.5 rounded font-semibold transition bg-cyan-600/25 text-cyan-200 border border-cyan-500/40">Active parms.ini</button>
+            <div class="px-5 py-3 bg-slate-950/90 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
+                <div class="flex-1 min-w-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                    <div class="flex flex-wrap items-center gap-3 min-w-0">
+                        <div>
+                            <h3 class="text-sm font-bold text-white flex flex-wrap items-center gap-2">
+                                <span class="w-2.5 h-2.5 rounded-full bg-cyan-400"></span>
+                                <span>Dynamic Exit Rules &amp; Active parms.ini Map</span>
+                                <span id="dynExitMapModeBadge" class="text-[9.5px] px-2 py-0.5 rounded border font-bold uppercase mono bg-slate-800 text-slate-300 border-slate-700">--</span>
+                                <span class="nasdaq-panel-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80" title="Latest NASDAQ proxy price &amp; daily % vs previous close">__NASDAQ_SYMBOL__ --</span>
+                                __INSTANCE_OWNER_PANEL_TAG_HTML__
+                            </h3>
+                            <p id="dynExitMapSubtitle" class="text-[11px] text-slate-400">Live [option_seller] threshold ladder, parameter relationships, Tier 0–5 evaluation order, and minute-by-minute contract P/L tracking</p>
                         </div>
                     </div>
-                    <div class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-400 inline-flex items-center gap-1.5" title="Time remaining until next 1-minute bar finalization">
-                        <span>Next Minute:</span>
-                        <span id="dynExitMapMinuteCountdown" class="mono font-semibold text-amber-300">--s</span>
+                    <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[280px]">
+                        <div class="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1">
+                            <span class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Contract:</span>
+                            <select id="dynExitMapContractSelect" onchange="selectDynamicExitMapTarget(this.value)" class="bg-slate-950 text-cyan-200 mono text-[11px] rounded px-2 py-0.5 border border-slate-700 focus:outline-none focus:border-cyan-500 max-w-[260px]">
+                                <option value="__rules_only__">No Contract (Thresholds Only)</option>
+                            </select>
+                        </div>
+                        <div id="dynExitMapParmsToggle" class="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-[10.5px] mono" title="Switch between the parms.ini recorded at the time of this contract vs. your active live parms.ini (keeps the Contract P/L line plotted)">
+                            <span class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold font-sans">Parms:</span>
+                            <div class="flex items-center rounded bg-slate-950 border border-slate-800 p-0.5">
+                                <button id="btnDynExitParmsTrade" type="button" onclick="setDynamicExitMapParmsSource('trade')" class="px-2 py-0.5 rounded font-semibold transition text-slate-400 hover:text-white">At-Trade</button>
+                                <button id="btnDynExitParmsLive" type="button" onclick="setDynamicExitMapParmsSource('live')" class="px-2 py-0.5 rounded font-semibold transition bg-cyan-600/25 text-cyan-200 border border-cyan-500/40">Active parms.ini</button>
+                            </div>
+                        </div>
+                        <div class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-400 inline-flex items-center gap-1.5" title="Time remaining until next 1-minute bar finalization">
+                            <span>Next Minute:</span>
+                            <span id="dynExitMapMinuteCountdown" class="mono font-semibold text-amber-300">--s</span>
+                        </div>
+                        <span id="dynExitMapSyncBadge" class="text-[10px] mono px-2 py-0.5 rounded bg-emerald-950/50 text-emerald-300 border border-emerald-700/50">1m live sync</span>
+                        <button type="button" onclick="refreshDynamicExitRulesModal()" class="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/40 text-[11px] font-semibold transition">
+                            Refresh
+                        </button>
                     </div>
-                    <span id="dynExitMapSyncBadge" class="text-[10px] mono px-2 py-0.5 rounded bg-emerald-950/50 text-emerald-300 border border-emerald-700/50">1m live sync</span>
-                    <button type="button" onclick="refreshDynamicExitRulesModal()" class="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/40 text-[11px] font-semibold transition">
-                        Refresh
-                    </button>
-                    <button type="button" onclick="closeDynamicExitRulesModal()" class="ml-auto shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
                 </div>
+                <button type="button" onclick="closeDynamicExitRulesModal()" class="ml-auto shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
             </div>
             <div id="dynExitMapBody" class="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
                 <div class="text-xs text-slate-500 text-center py-12 mono">Loading active [option_seller] exit rules and contract telemetry...</div>
@@ -1401,29 +1445,50 @@
         </div>
     </div>
 
+    <!-- Closing Rule Detailed Explanation Pop-up (Layered over Dynamic Exit Rules Map) -->
+    <div id="closingRulePopupModal" onclick="if(event.target===this) closeClosingRulePopup()" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-[75] hidden flex items-center justify-center p-3 sm:p-5">
+        <div class="bg-slate-900 border border-amber-500/45 rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
+            <div class="px-5 py-3 bg-slate-950/90 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
+                <div class="flex items-center gap-2.5 min-w-0 flex-1">
+                    <span class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
+                    <div class="min-w-0">
+                        <h3 id="closingRulePopupTitle" class="text-sm font-bold text-white truncate">Closing Rule Explanation</h3>
+                        <p id="closingRulePopupSubtitle" class="text-[11px] text-slate-400 truncate">Detailed breakdown of the exit rule(s) &amp; conditions that closed this contract</p>
+                    </div>
+                </div>
+                <button type="button" onclick="closeClosingRulePopup()" class="ml-auto shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
+            </div>
+            <div id="closingRulePopupBody" class="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-3.5 text-xs">
+                <div class="text-slate-400 text-center py-8 mono">Inspecting closing rules...</div>
+            </div>
+        </div>
+    </div>
+
     <!-- Trade-Scoped Buy / Sell Log Details Modal (Triggering Buy/Sell +/- 3 Entries) -->
     <div id="optionLogDetailsModal" onclick="if(event.target===this) closeOptionLogDetailsModal()" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-[60] hidden flex items-center justify-center p-3 sm:p-5">
         <div class="bg-slate-900 border border-emerald-500/30 rounded-2xl max-w-7xl w-full h-[88vh] flex flex-col shadow-2xl overflow-hidden">
-            <div class="px-5 py-3.5 bg-slate-950/85 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
-                <div class="min-w-0">
-                    <div class="flex flex-wrap items-center gap-2">
-                        <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0"></span>
-                        <h3 class="text-sm font-bold text-white">Buy / Sell Log Details</h3>
-                        <span id="optLogDetailsBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">--</span>
-                        <span class="nasdaq-panel-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80" title="Latest NASDAQ proxy price &amp; daily % vs previous close">__NASDAQ_SYMBOL__ --</span>
-                        __INSTANCE_OWNER_PANEL_TAG_HTML__
+            <div class="px-5 py-3.5 bg-slate-950/85 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
+                <div class="flex-1 min-w-0 flex flex-wrap items-center justify-between gap-3">
+                    <div class="min-w-0">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0"></span>
+                            <h3 class="text-sm font-bold text-white">Buy / Sell Log Details</h3>
+                            <span id="optLogDetailsBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">--</span>
+                            <span class="nasdaq-panel-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80" title="Latest NASDAQ proxy price &amp; daily % vs previous close">__NASDAQ_SYMBOL__ --</span>
+                            __INSTANCE_OWNER_PANEL_TAG_HTML__
+                        </div>
+                        <p id="optLogDetailsSubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-4xl">Triggering BUY &amp; SELL log entries plus 3 entries before and 3 entries after each transaction</p>
                     </div>
-                    <p id="optLogDetailsSubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-4xl">Triggering BUY &amp; SELL log entries plus 3 entries before and 3 entries after each transaction</p>
+                    <div class="flex flex-wrap items-center gap-2 ml-auto">
+                        <button id="btnOptDetailsOpenFullLog" type="button" onclick="openOptionLogsFromDetailsModal()" class="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 hover:text-white border border-emerald-500/40 text-[11px] font-semibold mono transition whitespace-nowrap" title="Open full Buy/Sell Decision &amp; Execution Logs jumped to this trade's buy time">
+                            Buy/Sell Log
+                        </button>
+                        <button type="button" onclick="fetchOptionLogDetails()" class="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/40 text-[11px] font-semibold transition">
+                            Refresh
+                        </button>
+                    </div>
                 </div>
-                <div class="flex flex-wrap items-center gap-2">
-                    <button id="btnOptDetailsOpenFullLog" type="button" onclick="openOptionLogsFromDetailsModal()" class="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 hover:text-white border border-emerald-500/40 text-[11px] font-semibold mono transition whitespace-nowrap" title="Open full Buy/Sell Decision &amp; Execution Logs jumped to this trade's buy time">
-                        Buy/Sell Log
-                    </button>
-                    <button type="button" onclick="fetchOptionLogDetails()" class="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/40 text-[11px] font-semibold transition">
-                        Refresh
-                    </button>
-                    <button type="button" onclick="closeOptionLogDetailsModal()" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
-                </div>
+                <button type="button" onclick="closeOptionLogDetailsModal()" class="ml-auto shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
             </div>
             <div id="optLogDetailsPane" class="flex-1 min-h-0 flex flex-col overflow-hidden p-4 sm:p-5 space-y-3">
                 <div class="text-xs text-slate-500 text-center py-12 mono">Select a contract on the Option Buyer or Option Seller panel to inspect its triggering buy/sell log details...</div>
@@ -1434,26 +1499,28 @@
     <!-- Standalone Buy / Sell Decision & Execution Logs Modal -->
     <div id="optionLogsModal" onclick="if(event.target===this) closeOptionLogsModal()" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-[70] hidden flex items-center justify-center p-3 sm:p-5">
         <div class="bg-slate-900 border border-slate-800 rounded-2xl max-w-7xl w-full h-[88vh] flex flex-col shadow-2xl overflow-hidden">
-            <div class="px-5 py-3.5 bg-slate-950/80 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
-                <div class="min-w-0">
-                    <div class="flex flex-wrap items-center gap-2">
-                        <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0"></span>
-                        <h3 class="text-sm font-bold text-white">Buy / Sell Decision &amp; Execution Logs</h3>
-                        <span id="optLogsRowBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">0 rows</span>
-                        <span class="nasdaq-panel-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80" title="Latest NASDAQ proxy price &amp; daily % vs previous close">__NASDAQ_SYMBOL__ --</span>
-                        __INSTANCE_OWNER_PANEL_TAG_HTML__
+            <div class="px-5 py-3.5 bg-slate-950/80 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
+                <div class="flex-1 min-w-0 flex flex-wrap items-center justify-between gap-3">
+                    <div class="min-w-0">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0"></span>
+                            <h3 class="text-sm font-bold text-white">Buy / Sell Decision &amp; Execution Logs</h3>
+                            <span id="optLogsRowBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">0 rows</span>
+                            <span class="nasdaq-panel-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80" title="Latest NASDAQ proxy price &amp; daily % vs previous close">__NASDAQ_SYMBOL__ --</span>
+                            __INSTANCE_OWNER_PANEL_TAG_HTML__
+                        </div>
+                        <p id="optLogsFileSubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-4xl">Minute-by-minute Option Buyer &amp; Option Seller evaluations</p>
                     </div>
-                    <p id="optLogsFileSubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-4xl">Minute-by-minute Option Buyer &amp; Option Seller evaluations</p>
+                    <div class="flex items-center gap-2 ml-auto">
+                        <button id="btnExportOptionLogsJson" type="button" onclick="exportOptionLogsJson()" class="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/40 text-[11px] font-semibold transition" title="Export all currently displayed log rows to a timestamped JSON file">
+                            Export JSON
+                        </button>
+                        <button type="button" onclick="fetchOptionLogs(true)" class="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/40 text-[11px] font-semibold transition">
+                            Refresh Logs
+                        </button>
+                    </div>
                 </div>
-                <div class="flex items-center gap-2">
-                    <button id="btnExportOptionLogsJson" type="button" onclick="exportOptionLogsJson()" class="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/40 text-[11px] font-semibold transition" title="Export all currently displayed log rows to a timestamped JSON file">
-                        Export JSON
-                    </button>
-                    <button type="button" onclick="fetchOptionLogs(true)" class="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/40 text-[11px] font-semibold transition">
-                        Refresh Logs
-                    </button>
-                    <button type="button" onclick="closeOptionLogsModal()" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
-                </div>
+                <button type="button" onclick="closeOptionLogsModal()" class="ml-auto shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
             </div>
             <div id="optLogsPane" class="flex-1 min-h-0 flex flex-col overflow-hidden p-4 sm:p-5 space-y-3">
                 <div class="text-xs text-slate-500 text-center py-12">Loading buy/sell logs...</div>
@@ -1464,30 +1531,32 @@
     <!-- Option Chain Strike Selection & Exit Horizon Analyzer Modal -->
     <div id="strikeAnalysisModal" onclick="if(event.target===this) closeStrikeAnalysisModal()" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 hidden flex items-center justify-center p-3 sm:p-5">
         <div class="bg-slate-900 border border-slate-800 rounded-2xl max-w-7xl w-full h-[90vh] flex flex-col shadow-2xl overflow-hidden">
-            <div class="px-5 py-3.5 bg-slate-950/80 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
-                <div class="min-w-0">
-                    <div class="flex flex-wrap items-center gap-2">
-                        <span class="w-2.5 h-2.5 rounded-full bg-indigo-400 shrink-0"></span>
-                        <h3 class="text-sm font-bold text-white">Option Chain Strike Selection &amp; Exit Horizon Analyzer</h3>
-                        <span id="strikeModalBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">0 BUY signals</span>
-                        <span class="nasdaq-panel-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80" title="Latest NASDAQ proxy price &amp; daily % vs previous close">__NASDAQ_SYMBOL__ --</span>
-                        __INSTANCE_OWNER_PANEL_TAG_HTML__
+            <div class="px-5 py-3.5 bg-slate-950/80 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
+                <div class="flex-1 min-w-0 flex flex-wrap items-center justify-between gap-3">
+                    <div class="min-w-0">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="w-2.5 h-2.5 rounded-full bg-indigo-400 shrink-0"></span>
+                            <h3 class="text-sm font-bold text-white">Option Chain Strike Selection &amp; Exit Horizon Analyzer</h3>
+                            <span id="strikeModalBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">0 BUY signals</span>
+                            <span class="nasdaq-panel-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80" title="Latest NASDAQ proxy price &amp; daily % vs previous close">__NASDAQ_SYMBOL__ --</span>
+                            __INSTANCE_OWNER_PANEL_TAG_HTML__
+                        </div>
+                        <p id="strikeModalSubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-4xl">Compares -2 ITM through +4 OTM strikes captured at BUY signals across +5m, +10m, +15m, +30m, +60m, Actual Exit &amp; Peak</p>
                     </div>
-                    <p id="strikeModalSubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-4xl">Compares -2 ITM through +4 OTM strikes captured at BUY signals across +5m, +10m, +15m, +30m, +60m, Actual Exit &amp; Peak</p>
+                    <div class="flex flex-wrap items-center gap-2 ml-auto">
+                        <input id="strikeSymbolInput" type="text" placeholder="Symbol (all)" oninput="onStrikeSymbolInput(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();fetchStrikeAnalysis(false);}" class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-[11px] text-white uppercase mono w-28 focus:outline-none focus:border-indigo-500" />
+                        <select id="strikeLimitSelect" onchange="onStrikeLimitChange(this.value)" class="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[11px] text-slate-200 mono focus:outline-none focus:border-indigo-500">
+                            <option value="15">Last 15</option>
+                            <option value="25" selected>Last 25</option>
+                            <option value="50">Last 50</option>
+                            <option value="100">Last 100</option>
+                        </select>
+                        <button id="btnStrikeReanalyze" type="button" onclick="fetchStrikeAnalysis(true)" class="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/40 text-[11px] font-semibold transition">
+                            Re-analyze
+                        </button>
+                    </div>
                 </div>
-                <div class="flex flex-wrap items-center gap-2">
-                    <input id="strikeSymbolInput" type="text" placeholder="Symbol (all)" oninput="onStrikeSymbolInput(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();fetchStrikeAnalysis(false);}" class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-[11px] text-white uppercase mono w-28 focus:outline-none focus:border-indigo-500" />
-                    <select id="strikeLimitSelect" onchange="onStrikeLimitChange(this.value)" class="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[11px] text-slate-200 mono focus:outline-none focus:border-indigo-500">
-                        <option value="15">Last 15</option>
-                        <option value="25" selected>Last 25</option>
-                        <option value="50">Last 50</option>
-                        <option value="100">Last 100</option>
-                    </select>
-                    <button id="btnStrikeReanalyze" type="button" onclick="fetchStrikeAnalysis(true)" class="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/40 text-[11px] font-semibold transition">
-                        Re-analyze
-                    </button>
-                    <button type="button" onclick="closeStrikeAnalysisModal()" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
-                </div>
+                <button type="button" onclick="closeStrikeAnalysisModal()" class="ml-auto shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
             </div>
             <div id="strikeAnalysisPane" class="flex-1 min-h-0 flex flex-col overflow-hidden p-4 sm:p-5 space-y-3">
                 <div class="text-xs text-slate-500 text-center py-12 mono">Select Strike Analyzer to inspect option chain strike performance...</div>
@@ -1498,23 +1567,25 @@
     <!-- Find Best Exit & Parameter Tuning Analyzer Modal (Option Seller, gated by [dashboard] findbest=true) -->
     <div id="findBestModal" onclick="if(event.target===this) closeFindBestModal()" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-[60] hidden flex items-center justify-center p-3 sm:p-5">
         <div class="bg-slate-900 border border-amber-500/30 rounded-2xl max-w-7xl w-full h-[90vh] flex flex-col shadow-2xl overflow-hidden">
-            <div class="px-5 py-3.5 bg-slate-950/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
-                <div class="min-w-0">
-                    <div class="flex flex-wrap items-center gap-2">
-                        <span class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
-                        <h3 class="text-sm font-bold text-white">Find Best — Contract Exit &amp; Parameter Tuning Analyzer</h3>
-                        <span id="findBestContractBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/40">--</span>
-                        <span class="nasdaq-panel-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80" title="Latest NASDAQ proxy price &amp; daily % vs previous close">__NASDAQ_SYMBOL__ --</span>
-                        __INSTANCE_OWNER_PANEL_TAG_HTML__
+            <div class="px-5 py-3.5 bg-slate-950/90 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
+                <div class="flex-1 min-w-0 flex flex-wrap items-center justify-between gap-3">
+                    <div class="min-w-0">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
+                            <h3 class="text-sm font-bold text-white">Find Best — Contract Exit &amp; Parameter Tuning Analyzer</h3>
+                            <span id="findBestContractBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/40">--</span>
+                            <span class="nasdaq-panel-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-slate-300 border border-slate-700/80" title="Latest NASDAQ proxy price &amp; daily % vs previous close">__NASDAQ_SYMBOL__ --</span>
+                            __INSTANCE_OWNER_PANEL_TAG_HTML__
+                        </div>
+                        <p id="findBestSubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-4xl">Analyzing captured option chain &amp; minute valuation data between buy and sell...</p>
                     </div>
-                    <p id="findBestSubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-4xl">Analyzing captured option chain &amp; minute valuation data between buy and sell...</p>
+                    <div class="flex flex-wrap items-center gap-2 ml-auto">
+                        <button id="btnFindBestRefresh" type="button" onclick="refreshFindBestAnalysis()" class="px-2.5 py-1 rounded-lg bg-amber-600/20 hover:bg-amber-600/40 text-amber-300 border border-amber-500/40 text-[11px] font-semibold transition">
+                            Re-analyze
+                        </button>
+                    </div>
                 </div>
-                <div class="flex flex-wrap items-center gap-2">
-                    <button id="btnFindBestRefresh" type="button" onclick="refreshFindBestAnalysis()" class="px-2.5 py-1 rounded-lg bg-amber-600/20 hover:bg-amber-600/40 text-amber-300 border border-amber-500/40 text-[11px] font-semibold transition">
-                        Re-analyze
-                    </button>
-                    <button type="button" onclick="closeFindBestModal()" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
-                </div>
+                <button type="button" onclick="closeFindBestModal()" class="ml-auto shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
             </div>
             <div id="findBestPane" class="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
                 <div class="text-xs text-slate-500 text-center py-12 mono">Select a closed contract on the Option Seller panel and click Find Best...</div>
@@ -1525,28 +1596,30 @@
     <!-- Analyze Day Portfolio Optimizer Modal (gated by [dashboard] analyze_day=true) -->
     <div id="analyzeDayModal" onclick="if(event.target===this) closeAnalyzeDayModal()" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-[55] hidden flex items-center justify-center p-3 sm:p-5">
         <div class="bg-slate-900 border border-amber-500/35 rounded-2xl max-w-7xl w-full h-[90vh] flex flex-col shadow-2xl overflow-hidden">
-            <div class="px-5 py-3.5 bg-slate-950/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
-                <div class="min-w-0">
-                    <div class="flex flex-wrap items-center gap-2">
-                        <span class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
-                        <h3 class="text-sm font-bold text-white">Analyze Day — Portfolio Find Best &amp; parms.ini Synthesizer</h3>
-                        <span id="analyzeDayDateBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/40">Select a date range</span>
-                        __INSTANCE_OWNER_PANEL_TAG_HTML__
+            <div class="px-5 py-3.5 bg-slate-950/90 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
+                <div class="flex-1 min-w-0 flex flex-wrap items-center justify-between gap-3">
+                    <div class="min-w-0">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
+                            <h3 class="text-sm font-bold text-white">Analyze Day — Portfolio Find Best &amp; parms.ini Synthesizer</h3>
+                            <span id="analyzeDayDateBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/40">Select a date range</span>
+                            __INSTANCE_OWNER_PANEL_TAG_HTML__
+                        </div>
+                        <p id="analyzeDaySubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-4xl">Synthesizes a single set of changed lib/parms.ini settings to maximize combined P/L across all trades fully executed within the selected date range.</p>
                     </div>
-                    <p id="analyzeDaySubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-4xl">Synthesizes a single set of changed lib/parms.ini settings to maximize combined P/L across all trades fully executed within the selected date range.</p>
+                    <div class="flex flex-wrap items-center gap-2 ml-auto">
+                        <form onsubmit="event.preventDefault(); runAnalyzeDay();" class="flex flex-wrap items-center gap-2">
+                            <label for="analyzeDayFromInput" class="text-[11px] font-semibold text-slate-400">From:</label>
+                            <input id="analyzeDayFromInput" type="date" class="mono text-xs px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-white focus:outline-none focus:border-amber-400" />
+                            <label for="analyzeDayToInput" class="text-[11px] font-semibold text-slate-400">To:</label>
+                            <input id="analyzeDayToInput" type="date" class="mono text-xs px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-white focus:outline-none focus:border-amber-400" />
+                            <button id="btnAnalyzeDayRun" type="submit" class="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition shadow-md shadow-amber-600/20">
+                                Analyze
+                            </button>
+                        </form>
+                    </div>
                 </div>
-                <div class="flex flex-wrap items-center gap-2">
-                    <form onsubmit="event.preventDefault(); runAnalyzeDay();" class="flex flex-wrap items-center gap-2">
-                        <label for="analyzeDayFromInput" class="text-[11px] font-semibold text-slate-400">From:</label>
-                        <input id="analyzeDayFromInput" type="date" class="mono text-xs px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-white focus:outline-none focus:border-amber-400" />
-                        <label for="analyzeDayToInput" class="text-[11px] font-semibold text-slate-400">To:</label>
-                        <input id="analyzeDayToInput" type="date" class="mono text-xs px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-white focus:outline-none focus:border-amber-400" />
-                        <button id="btnAnalyzeDayRun" type="submit" class="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition shadow-md shadow-amber-600/20">
-                            Analyze
-                        </button>
-                    </form>
-                    <button type="button" onclick="closeAnalyzeDayModal()" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
-                </div>
+                <button type="button" onclick="closeAnalyzeDayModal()" class="ml-auto shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
             </div>
             <div id="analyzeDayQuickDates" class="px-5 py-2 bg-slate-950/60 border-b border-slate-800/80 flex flex-wrap items-center gap-1.5 text-[10.5px] mono shrink-0 hidden"></div>
             <div id="analyzeDayPane" class="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
@@ -1558,25 +1631,27 @@
     <!-- Project Documentation (.md) Viewer Modal -->
     <div id="docsModal" onclick="if(event.target===this) closeDocsModal()" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 hidden flex items-center justify-center p-3 sm:p-5">
         <div class="bg-slate-900 border border-slate-800 rounded-2xl max-w-7xl w-full h-[90vh] flex flex-col shadow-2xl overflow-hidden">
-            <div class="px-5 py-3.5 bg-slate-950/80 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
-                <div class="min-w-0">
-                    <div class="flex flex-wrap items-center gap-2">
-                        <span class="w-2.5 h-2.5 rounded-full bg-cyan-400 shrink-0"></span>
-                        <h3 class="text-sm font-bold text-white">System Documentation</h3>
-                        <span id="docsActiveFileBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-slate-800 text-cyan-300 border border-slate-700">--</span>
-                        __INSTANCE_OWNER_PANEL_TAG_HTML__
+            <div class="px-5 py-3.5 bg-slate-950/80 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
+                <div class="flex-1 min-w-0 flex flex-wrap items-center justify-between gap-3">
+                    <div class="min-w-0">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="w-2.5 h-2.5 rounded-full bg-cyan-400 shrink-0"></span>
+                            <h3 class="text-sm font-bold text-white">System Documentation</h3>
+                            <span id="docsActiveFileBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-slate-800 text-cyan-300 border border-slate-700">--</span>
+                            __INSTANCE_OWNER_PANEL_TAG_HTML__
+                        </div>
+                        <p id="docsRootSubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-4xl">Loading documentation directory...</p>
                     </div>
-                    <p id="docsRootSubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-4xl">Loading documentation directory...</p>
+                    <div class="flex flex-wrap items-center gap-2 ml-auto">
+                        <button id="btnDocsToggleRaw" type="button" onclick="toggleDocsRawMode()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-semibold transition">
+                            Raw MD
+                        </button>
+                        <button type="button" onclick="refreshDocsModal()" class="px-2.5 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/35 text-cyan-300 border border-cyan-500/40 text-[11px] font-semibold transition">
+                            Refresh
+                        </button>
+                    </div>
                 </div>
-                <div class="flex flex-wrap items-center gap-2">
-                    <button id="btnDocsToggleRaw" type="button" onclick="toggleDocsRawMode()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-semibold transition">
-                        Raw MD
-                    </button>
-                    <button type="button" onclick="refreshDocsModal()" class="px-2.5 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/35 text-cyan-300 border border-cyan-500/40 text-[11px] font-semibold transition">
-                        Refresh
-                    </button>
-                    <button type="button" onclick="closeDocsModal()" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
-                </div>
+                <button type="button" onclick="closeDocsModal()" class="ml-auto shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
             </div>
             <div class="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
                 <aside class="w-full lg:w-72 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-800 bg-slate-950/40 flex flex-col max-h-48 lg:max-h-full overflow-hidden">

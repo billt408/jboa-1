@@ -1135,6 +1135,40 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     else {}
                 ),
             }
+            seller_hist_summary = (
+                self.coordinator.option_history.get_seller_summary()
+                if hasattr(self.coordinator, "option_history")
+                else {}
+            )
+            osel_last_utc = osel.last_order_utc if osel else None
+            osel_last_contract = osel.last_order_contract if osel else None
+            osel_last_reason = osel.last_order_reason if osel else None
+            hist_last_utc = seller_hist_summary.get("last_sell_utc")
+            hist_last_contract = seller_hist_summary.get("last_sell_contract")
+            hist_last_reason = seller_hist_summary.get("last_sell_reason")
+            eff_sell_utc = osel_last_utc
+            eff_sell_contract = osel_last_contract
+            eff_sell_reason = osel_last_reason
+            if hist_last_contract:
+                if not eff_sell_contract:
+                    eff_sell_utc = hist_last_utc
+                    eff_sell_contract = hist_last_contract
+                    eff_sell_reason = hist_last_reason or eff_sell_reason
+                elif hist_last_utc and eff_sell_utc:
+                    try:
+                        hist_dt = datetime.fromisoformat(str(hist_last_utc).strip().replace("Z", "+00:00"))
+                        osel_dt = datetime.fromisoformat(str(eff_sell_utc).strip().replace("Z", "+00:00"))
+                        if hist_dt.tzinfo is None:
+                            hist_dt = hist_dt.replace(tzinfo=UTC)
+                        if osel_dt.tzinfo is None:
+                            osel_dt = osel_dt.replace(tzinfo=UTC)
+                        if hist_dt >= osel_dt:
+                            eff_sell_utc = hist_last_utc
+                            eff_sell_contract = hist_last_contract
+                            eff_sell_reason = hist_last_reason or eff_sell_reason
+                    except Exception:
+                        pass
+
             option_seller_report = {
                 "status": osel.last_status if osel else "not_loaded",
                 "mode": osel.mode if osel else "disabled",
@@ -1230,18 +1264,14 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     ).items()
                     if st.get("peak_pnl_pct", 0.0) > 0
                 },
-                "last_order_utc": osel.last_order_utc if osel else None,
-                "last_order_contract": osel.last_order_contract if osel else None,
-                "last_order_reason": osel.last_order_reason if osel else None,
+                "last_order_utc": eff_sell_utc,
+                "last_order_contract": eff_sell_contract,
+                "last_order_reason": eff_sell_reason,
                 "last_error_detail": (
                     getattr(osel, "last_error_detail", None) if osel else None
                 ),
                 "positions_checked": osel.last_positions_checked if osel else 0,
-                "history_summary": (
-                    self.coordinator.option_history.get_seller_summary()
-                    if hasattr(self.coordinator, "option_history")
-                    else {}
-                ),
+                "history_summary": seller_hist_summary,
             }
             latest_kinematics = {}
             for (provider, symbol), hist in self.coordinator.kinematics_history.items():

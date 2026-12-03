@@ -976,11 +976,12 @@ class OptionSeller:
 
     @staticmethod
     def _evaluate_eod_flatten(now_dt, pnl_pct):
-        """Evaluate optional End-of-Day flatten gate (US/Eastern, early-close aware).
+        """Evaluate optional End-of-Day flatten gate (US/Eastern, Fridays only, early-close aware).
 
         Returns (qualifies: bool, note: Optional[str]).
-        Only fires during regular NYSE trading hours once now_et >= effective cutoff.
-        On early-close sessions (e.g. 13:00 ET), shifts the configured cutoff earlier
+        Hard-coded to trigger strictly on Fridays (``et_dt.weekday() == 4`` in US/Eastern)
+        during regular NYSE trading hours once now_et >= effective cutoff.
+        On early-close Friday sessions (e.g. 13:00 ET), shifts the configured cutoff earlier
         by the same pre-close margin (16:00 - configured_cutoff).
         """
         if not _cfg.OPTION_SELL_EOD_FLATTEN_ENABLED:
@@ -991,6 +992,8 @@ class OptionSeller:
 
         now_utc = as_utc(now_dt) if isinstance(now_dt, datetime) else datetime.now(UTC)
         et_dt = now_utc.astimezone(MARKET_TZ)
+        if et_dt.weekday() != 4:  # Hard-coded: apply EOD flatten strictly on Fridays (US/Eastern)
+            return False, None
         bounds = session_bounds(et_dt.date())
         if bounds is None:
             return False, None
@@ -2936,7 +2939,7 @@ class OptionSeller:
             peak_eligible = (not _cfg.OPTIONS_ONLY) or is_option
             rejection_notes = []
 
-            # 0. Optional End-of-Day Flatten (disabled by default; closes before bell to avoid overnight risk)
+            # 0. Optional Fridays-Only End-of-Day Flatten (disabled by default; closes before Friday bell to avoid weekend risk)
             if peak_eligible and _cfg.OPTION_SELL_EOD_FLATTEN_ENABLED:
                 eod_ok, eod_note = self._evaluate_eod_flatten(now, pnl_pct)
                 if eod_ok:

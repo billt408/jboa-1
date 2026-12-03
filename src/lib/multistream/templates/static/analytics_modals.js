@@ -416,7 +416,7 @@ function renderFindBestModal() {
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="text-[11px] font-bold uppercase tracking-wider text-indigo-300">lib/parms.ini Parameter Tuning Takeaways</div>
                 <div class="text-[10px] mono text-slate-400">
-                    Live Config: pt=${fmtNum(liveParams.profit_target_pct, 1)}% · rsi_high=${fmtNum(liveParams.rsi_high, 1)} · ts=${fmtNum(liveParams.trailing_activation_pct, 1)}%/${fmtNum(liveParams.trailing_drawdown_pct, 1)}% (v&lt;0:${liveParams.trailing_require_negative_velocity ? 'on' : 'off'}) · sl=${fmtNum(liveParams.stop_loss_pct, 1)}%/${liveParams.stop_loss_consecutive_minutes}m · grace=${liveParams.min_hold_minutes}m · dyn=${escSvg(liveParams.dynamic_rules_mode || 'off')}
+                    Live Config: pt=${fmtNum(liveParams.profit_target_pct, 1)}% · rsi_high=${fmtNum(liveParams.rsi_high, 1)} · ts=${fmtNum(liveParams.trailing_activation_pct, 1)}%/${fmtNum(liveParams.trailing_drawdown_pct, 1)}% (v&lt;0:${liveParams.trailing_require_negative_velocity ? 'on' : 'off'}) · sl=${fmtNum(liveParams.stop_loss_pct, 1)}%/${liveParams.stop_loss_consecutive_minutes}m · grace=${liveParams.min_hold_minutes}m · Dynamic=${escSvg(liveParams.dynamic_rules_mode || 'off')}
                 </div>
             </div>
             <ul class="space-y-1 text-[11.5px] text-slate-200 list-disc pl-4">
@@ -568,7 +568,7 @@ function renderFindBestModal() {
         const tagHtml = [
             isBest ? '<span class="ml-1 px-1 py-0.5 rounded bg-emerald-500/25 text-emerald-200 border border-emerald-400/40 text-[8.5px] font-bold">BEST</span>' : '',
             isWorst ? '<span class="ml-1 px-1 py-0.5 rounded bg-rose-500/25 text-rose-200 border border-rose-400/40 text-[8.5px] font-bold">WORST</span>' : '',
-            isDynExit ? '<span class="ml-1 px-1 py-0.5 rounded bg-amber-500/25 text-amber-200 border border-amber-400/50 text-[8.5px] font-bold" title="First Dynamic Exit Rules bar-by-bar trigger">DYN EXIT</span>' : '',
+            isDynExit ? '<span class="ml-1 px-1 py-0.5 rounded bg-amber-500/25 text-amber-200 border border-amber-400/50 text-[8.5px] font-bold" title="First Dynamic Exit Rules bar-by-bar trigger">Dynamic EXIT</span>' : '',
         ].join('');
         const bidAsk = (p.bid != null || p.ask != null)
             ? `$${p.bid != null ? Number(p.bid).toFixed(2) : '--'} / $${p.ask != null ? Number(p.ask).toFixed(2) : '--'}${p.spread_pct != null ? ` (${fmtNum(p.spread_pct, 1)}%)` : ''}`
@@ -2380,6 +2380,11 @@ document.addEventListener('keydown', (e) => {
         const logDetailsModal = document.getElementById('optionLogDetailsModal');
         if (logDetailsModal && !logDetailsModal.classList.contains('hidden')) {
             closeOptionLogDetailsModal();
+            return;
+        }
+        const closingRuleModal = document.getElementById('closingRulePopupModal');
+        if (closingRuleModal && !closingRuleModal.classList.contains('hidden')) {
+            if (typeof closeClosingRulePopup === 'function') closeClosingRulePopup();
             return;
         }
         const dynExitModal = document.getElementById('dynamicExitRulesModal');

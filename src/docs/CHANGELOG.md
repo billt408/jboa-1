@@ -17,6 +17,63 @@
 
 ---
 
+## `v0.1.88` — 2026-12-03
+- **Right-Aligned Modal Close (`×`) Buttons Across All Panels (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Pinned Top-Right `×` Close Controls (`dashboard.html`):** Updated `#analyzeDayModal` and audited/updated all remaining modal headers (`#injectModal`, `#optionDrilldownModal`, `#dynamicExitRulesModal`, `#closingRulePopupModal`, `#optionLogDetailsModal`, `#optionLogsModal`, `#strikeAnalysisModal`, `#findBestModal`, `#docsModal`) so the header controls wrap inside a `flex-1 min-w-0` container while the `×` close button sits as an independent `ml-auto shrink-0` right-aligned sibling—ensuring `×` never wraps onto the left side of a second row. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.87` — 2026-12-03
+- **Closing Rule Explanation Pop-up, Main `Actions ▾` Visualize Parms Link & Persistent `Last Sell` Fix (`multiStreamRSI.py`, `lib/multistream/trackers/history_tracker.py`, `lib/multistream/web/admin_server.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/app.js`, `lib/multistream/templates/static/analytics_modals.js`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **`Closing rule` Button & Detailed Explanation Pop-up (`dashboard.html`, `trade_modals.js`, `analytics_modals.js`):** Added a **`Closing rule`** button (`#btnDynExitClosingRule`) directly next to the **`1m`** and **`5s`** granularity toggle buttons inside `#dynamicExitRulesModal`, opening a layered explanation pop-up (`#closingRulePopupModal`) detailing the exact Tier `0`–`5` exit rule(s), execution loop (`5s fast P/L` vs `1m bar`), parsed threshold/kinematic conditions, live trajectory summary, and matched `/api/option-logs` decision records (or live armed guards for open positions).
+  - **`Visualize Parms` in Main Header `Actions ▾` Menu (`dashboard.html`):** Added **`Visualize Parms`** (`#btnHeaderVisualizeParms`) inside `#headerActionsMenu` so operators can launch `#dynamicExitRulesModal` directly from the top navigation menu.
+  - **Fixed `Last Sell` Showing `--` (`history_tracker.py`, `admin_server.py`, `app.js`):** Updated `OptionContractHistoryTracker.get_seller_summary()` to return `last_sell_contract`, `last_sell_utc`, `last_sell_reason`, `last_sell_pnl_pct`, and `last_sell_pnl_dollars` from persisted closed contracts / filled sell orders, updated `/cli/status` (`option_seller`) to fall back cleanly to the latest chronological closed trade across restarts and broker reconciliations, and updated `renderTelemetry()` in `app.js` to display it with a rule/time tooltip. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.86` — 2026-12-03
+- **Command Hub Card Ordering, Eyebrow Cleanup & Display-Only Dynamic Exit Badge (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Removed Phase Prefixes (`dashboard.html`):** Removed `Phase 2 · ` and `Phase 3 · ` eyebrow labels from **Symbol / Option Price Tracker** and **Contract Details** cards on the Command Hub.
+  - **Reordered Command Hub Layout (`dashboard.html`):** Top-aligned **Symbol / Option Price Tracker** (top-left) with **Contract Details** (top-right), moved **Legacy Main Panel** (`#hubLegacyCard`) down below **Account Details** (and below **Symbol / Option Price Tracker**), and kept **Account Details** and **jboa Engine Details** top-aligned side-by-side.
+  - **Display-Only `VIEW & ACT` Mode Badge (`dashboard.html`, `trade_modals.js`):** Removed clickable button attributes/handlers from `#hubOptionSellerDynamicRulesBadge` inside **jboa Engine Details** so the Dynamic Exit Rules mode badge renders strictly as a bordered display-only status tag alongside the **`Visualize Parms`** button. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.85` — 2026-12-03
+- **UI Terminology Standardization (`DYN` &rarr; `Dynamic`, `pnl` &rarr; `P/L`) (`multiStreamRSI.py`, `lib/multistream/templates/static/trade_modals.js`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - Replaced remaining UI abbreviations (`DYN SL READY`, `DYN SL WATCH`, `DYN SL GRACE`, `Dyn Trailing Stop`, `Dyn SL`, `blocks +X% dyn!`, `DYN EXIT`, `dyn=`) with `Dynamic`, and replaced display `fast_pnl` badges (`5s fast_pnl`, `5-SECOND [fast_pnl] LOOP`) with `5s fast P/L` and `5-SECOND [fast P/L] LOOP` while keeping underlying `parms.ini` parameter keys and internal API fields intact. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.84` — 2026-12-03
+- **5-Second Live Tick Storage, `1m` / `5s` Toggle & Open-Contract Circle Markers on Dynamic Exit Rules Chart (`multiStreamRSI.py`, `lib/multistream/trackers/history_tracker.py`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **5s Tick Series Storage (`history_tracker.py`):** Added `fast_history` (`MAX_FAST_HISTORY_POINTS = 4800`, 1-second deduplication via `_upsert_fast_tick()`) alongside 1m `history` so every `PositionMonitor` 5s poll and `order_fill` event is preserved without overwriting 1-minute buckets, persisted to disk across restarts, carried forward from open positions into `closed_contracts`, and exposed in `/api/option-history`.
+  - **`1m` | `5s` Chart Toggle & Second-Precision Hover (`trade_modals.js`):** Added a segmented **`1m` | `5s`** toggle button to the Dynamic Exit Rules chart header (`setDynamicExitMapResolution()`), plotting recorded `fast_history` ticks (with any pre-restart `1m` prefix and clean fallback to `1m` bars for historical trades without `5s` ticks) and showing `HH:MM:SS` timestamps + `Mm SSs` hold durations on crosshair hover.
+  - **Circle vs. Star Marker Convention (`trade_modals.js`):** Reserved 5-point star markers strictly for known BUY entry and closed SELL exit points; open-contract live endpoints, awaiting-bar placeholders, and hover crosshairs now render as circles (`<circle>`), with legend indicators updated to show `★ Buy` + `● Live` for open contracts vs. `★ Buy` + `★ Exit` for closed trades. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.83` — 2026-12-03
+- **Dynamic Exit Rules Label Clarity (`multiStreamRSI.py`, `lib/multistream/templates/static/trade_modals.js`):**
+  - **Expanded `TS` to `Trailing Stop` (`trade_modals.js`):** Updated the per-contract Dynamic Exit Rules card line (e.g. `Base · Trailing Stop -3.5% · SL -5.0%`) and tooltip, plus the Tier 3 evaluation card title (**`Dynamic Ratchet Trailing Stop & Break-Even`**) in the Dynamic Exit Rules modal. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.82` — 2026-12-03
+- **Command Hub Data-Panel Alignment, Highlighted Outlines & Fridays-Only EOD Flatten (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/execution/seller.py`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`, `docs/OPTION_SELLER_AND_STOP_LOSS_GUIDE.md`, `docs/CONFIGURATION_AND_API_REFERENCE.md`):**
+  - **Aligned & Permanently Highlighted Data Panels (`dashboard.html`):** Split `#mainHubPanel` into a Top Cards band (`Legacy Main Panel` + `Symbol / Option Price Tracker` on the left, `Contract Details` on the right) and a Bottom Data-Panels band so **`jboa Engine Details`** (`#hubEngineDetailsPanel`) moves down to align its top edge horizontally with **`Account Details`** (`#hubAccountDetailsPanel`). Added permanent cyan highlighted outlines (`border-2 border-cyan-500/75 ring-1 ring-cyan-400/25`) around both display-only data panels.
+  - **Hard-Coded Fridays-Only EOD Flatten (`seller.py`, `trade_modals.js`):** Updated `OptionSeller._evaluate_eod_flatten()` so Tier 0 EOD flatten applies **strictly on Fridays** (`et_dt.weekday() == 4` in US/Eastern) across both `evaluate_fast_pnl_exits()` and 1-minute `evaluate_and_sell()`, and updated the Dynamic Exit Rules modal (`FRI EOD HH:MM ET` badge and Tier 0 card) and docs to reflect Fridays-only execution. No changes to `lib/parms.ini`.
+
+---
+
+## `v0.1.81` — 2026-12-03
+- **Main Hub Layout Polish: Header `Actions ▾` Dropdown, Deduplicated Telemetry Badges & Top-Left Legacy Card (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/app.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Consolidated Header `Actions ▾` Drop-Down (`dashboard.html`, `app.js`):** Replaced the 6 standalone Row-2 action buttons (`Flush Minute`, `Inject Bar`, `Docs`, `Analyze Trades`, `Refresh`, `Lock`) with a single compact **`Actions ▾`** dropdown menu (`#headerActionsWrap` / `#headerActionsMenu`) powered by the existing `toggleActionMenu()` / `closeAllActionMenus()` controller, updating `forceFinalize()` to preserve menu item labels.
+  - **Eliminated Duplicate Header Badges (`dashboard.html`):** Removed `vX.Y.Z`, `ACTIVE`, `QQQ ... GATE`, `30D RSI GATE`, and the duplicate instance-owner badge from the global `<header>` and consolidated them into `#hubEngineDetailsPanel`'s header (replacing the redundant `.nasdaq-panel-chip`).
+  - **Promoted `Legacy Main Panel` Card (`dashboard.html`):** Moved the **Legacy Main Panel** card to the top of the left Command Hub column above **Symbol / Option Price Tracker** and **Account Details**. Zero changes to live trading logic or `lib/parms.ini`.
+
+---
+
 ## `v0.1.80` — 2026-12-03
 - **Phase 1 UI Redesign: Command Hub Main Panel, Dedicated Action Bar & Preserved Legacy View (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/app.js`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
   - **2-Row Header & Action Bar (`dashboard.html`):** Split the top bar into a brand/status row (with **`← Main Panel`** sub-view return navigation) and a dedicated Action Bar housing `Run`, `TZ`, `Next Minute`, `Flush Minute`, `Inject Bar`, `Docs`, `Analyze Trades`, `Refresh`, and `Lock`. Left `login.html` untouched.

@@ -23,7 +23,7 @@ function _fmtDynamicModeBadge(mode) {
     if (m === 'view_and_act') {
         return {
             label: 'VIEW & ACT',
-            cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+            cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/60',
             desc: 'Live dynamic overrides active on Trailing Stop, Breakeven, and Soft Stop-Loss',
         };
     }
@@ -31,7 +31,7 @@ function _fmtDynamicModeBadge(mode) {
         return {
             label: 'VIEW-ONLY (SHADOW)',
             shortLabel: 'VIEW-ONLY',
-            cls: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+            cls: 'bg-amber-500/15 text-amber-300 border-amber-400/60',
             desc: 'Shadow telemetry only — live sell execution uses static parms.ini rules',
         };
     }
@@ -65,13 +65,13 @@ function _fmtDynamicStatusBadge(status, mode) {
         return { label: 'BE · WAIT v<0', cls: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/40' };
     }
     if (st === 'SL_READY') {
-        return { label: 'DYN SL READY', cls: 'bg-rose-500/25 text-rose-200 border-rose-400/50' };
+        return { label: 'Dynamic SL READY', cls: 'bg-rose-500/25 text-rose-200 border-rose-400/50' };
     }
     if (st === 'SL_WATCH') {
-        return { label: 'DYN SL WATCH', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/35' };
+        return { label: 'Dynamic SL WATCH', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/35' };
     }
     if (st === 'SL_GRACE') {
-        return { label: 'DYN SL GRACE', cls: 'bg-slate-800 text-amber-300 border-amber-500/30' };
+        return { label: 'Dynamic SL GRACE', cls: 'bg-slate-800 text-amber-300 border-amber-500/30' };
     }
     return { label: 'UNARMED', cls: 'bg-slate-800 text-slate-400 border-slate-700' };
 }
@@ -99,7 +99,7 @@ function renderOptionSellerDynamicRulesCard(os) {
                 const dd = safeNum(st.drawdown_pct);
                 const pnl = safeNum(st.pnl_pct);
                 const tierTxt = st.active_ratchet_tier ? `T≥${Number(st.active_ratchet_tier.peak_pct).toFixed(0)}%` : 'Base';
-                const tooltip = `${sym} | ${sb.label} | P/L ${pnl !== null ? (pnl >= 0 ? '+' : '') + pnl.toFixed(2) + '%' : '--'} | Peak ${pk !== null ? (pk >= 0 ? '+' : '') + pk.toFixed(2) + '%' : '--'} (dd ${dd !== null ? dd.toFixed(2) : '0.00'}%) | Dyn TS DD -${effDd !== null ? effDd.toFixed(2) : '--'}% (static -${safeNum(st.static_ts_drawdown_pct) !== null ? safeNum(st.static_ts_drawdown_pct).toFixed(1) : '--'}%) | Dyn SL -${effSl !== null ? effSl.toFixed(2) : '--'}% | Adapt x${mult !== null ? mult.toFixed(2) : '1.00'}${st.trigger_reason ? ' | ' + st.trigger_reason : ''}`;
+                const tooltip = `${sym} | ${sb.label} | P/L ${pnl !== null ? (pnl >= 0 ? '+' : '') + pnl.toFixed(2) + '%' : '--'} | Peak ${pk !== null ? (pk >= 0 ? '+' : '') + pk.toFixed(2) + '%' : '--'} (dd ${dd !== null ? dd.toFixed(2) : '0.00'}%) | Dynamic Trailing Stop DD -${effDd !== null ? effDd.toFixed(2) : '--'}% (static -${safeNum(st.static_ts_drawdown_pct) !== null ? safeNum(st.static_ts_drawdown_pct).toFixed(1) : '--'}%) | Dynamic SL -${effSl !== null ? effSl.toFixed(2) : '--'}% | Adapt x${mult !== null ? mult.toFixed(2) : '1.00'}${st.trigger_reason ? ' | ' + st.trigger_reason : ''}`;
                 return `
                     <div role="button" tabindex="0" onclick="openOptionDrilldown('buyer','${escSvg(sym)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer','${escSvg(sym)}');}" title="${escSvg(tooltip)}" class="cursor-pointer px-2 py-1 rounded-lg bg-slate-950/75 hover:bg-slate-900 border border-slate-800/80 hover:border-cyan-500/40 transition space-y-0.5">
                         <div class="flex items-center justify-between gap-1.5">
@@ -107,7 +107,7 @@ function renderOptionSellerDynamicRulesCard(os) {
                             <span class="text-[8.5px] px-1.5 py-0.5 rounded border font-bold whitespace-nowrap shrink-0 ${sb.cls}">${escSvg(sb.label)}</span>
                         </div>
                         <div class="flex items-center justify-between gap-1 text-[9.5px] text-slate-400">
-                            <span>${escSvg(tierTxt)} · TS -${effDd !== null ? effDd.toFixed(1) : '--'}% · SL -${effSl !== null ? effSl.toFixed(1) : '--'}%</span>
+                            <span>${escSvg(tierTxt)} · Trailing Stop -${effDd !== null ? effDd.toFixed(1) : '--'}% · SL -${effSl !== null ? effSl.toFixed(1) : '--'}%</span>
                             <span class="text-cyan-300 shrink-0">x${mult !== null ? mult.toFixed(2) : '1.00'}</span>
                         </div>
                     </div>
@@ -124,7 +124,8 @@ function renderOptionSellerDynamicRulesCard(os) {
         if (!rowEl || !badgeEl || !metaEl || !bodyEl) return;
 
         badgeEl.textContent = mb.shortLabel || mb.label;
-        badgeEl.className = `text-[9px] px-1.5 py-0.5 rounded border font-semibold uppercase tracking-wide shrink-0 ${mb.cls}`;
+        const hubDisplayCls = prefix === 'hubOptionSellerDynamicRules' ? ' cursor-default select-none' : '';
+        badgeEl.className = `text-[9px] px-1.5 py-0.5 rounded border font-semibold uppercase tracking-wide shrink-0${hubDisplayCls} ${mb.cls}`;
         badgeEl.title = mb.desc;
 
         if (mode === 'off') {
@@ -199,6 +200,21 @@ function fmtShortLocalTs(iso) {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return String(iso);
     const opts = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false };
+    try {
+        if (displayTzIana) {
+            return `${new Intl.DateTimeFormat('en-US', { ...opts, timeZone: displayTzIana }).format(d)} ${displayTzAbbr}`;
+        }
+    } catch (_) {
+        // fallback below
+    }
+    return d.toLocaleString([], opts);
+}
+
+function fmtShortLocalTsWithSec(iso) {
+    if (!iso) return '--';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    const opts = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false };
     try {
         if (displayTzIana) {
             return `${new Intl.DateTimeFormat('en-US', { ...opts, timeZone: displayTzIana }).format(d)} ${displayTzAbbr}`;
@@ -2563,6 +2579,7 @@ async function fetchOptionLedgerLogsForItem(selectedItem, allChartPts, renderKey
 let _dynExitMapSelectedTarget = null; // 'open:<contract>' | 'closed:<trade_id>' | '__rules_only__'
 let _dynExitMapLastContractTarget = null; // remembers last real contract when user switches to/from thresholds-only
 let _dynExitMapParmsSource = 'auto';  // 'auto' | 'trade' | 'live'
+let _dynExitMapResolution = '1m';     // '1m' | '5s'
 let _dynExitMapHoverState = null;
 let _dynExitMapActiveHoverIdx = null;
 let _dynExitMapLinkHover = null;
@@ -2848,6 +2865,7 @@ function openDynamicExitRulesFromDrilldown() {
 }
 
 function closeDynamicExitRulesModal() {
+    if (typeof closeClosingRulePopup === 'function') closeClosingRulePopup();
     const modal = document.getElementById('dynamicExitRulesModal');
     if (modal) modal.classList.add('hidden');
     const body = document.getElementById('dynExitMapBody');
@@ -2867,6 +2885,16 @@ function selectDynamicExitMapTarget(val) {
     _dynExitMapActiveHoverIdx = null;
     _dynExitMapLinkHover = null;
     _dynExitMapLinkPinned = null;
+    const body = document.getElementById('dynExitMapBody');
+    if (body) delete body.dataset.lastHtml;
+    renderDynamicExitRulesModal();
+}
+
+function setDynamicExitMapResolution(mode) {
+    const next = mode === '5s' ? '5s' : '1m';
+    if (_dynExitMapResolution === next) return;
+    _dynExitMapResolution = next;
+    _dynExitMapActiveHoverIdx = null;
     const body = document.getElementById('dynExitMapBody');
     if (body) delete body.dataset.lastHtml;
     renderDynamicExitRulesModal();
@@ -2961,8 +2989,36 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
         )
     );
 
-    // Extract hold points (minute-by-minute P/L%) for selected contract
-    const rawPts = (selectedContract && Array.isArray(selectedContract.history)) ? selectedContract.history : [];
+    // Extract hold points (1m bars or 5s live ticks) for selected contract
+    const barPts = (selectedContract && Array.isArray(selectedContract.history)) ? selectedContract.history : [];
+    const fastPts = (selectedContract && Array.isArray(selectedContract.fast_history)) ? selectedContract.fast_history : [];
+    const want5s = _dynExitMapResolution === '5s';
+    let effResolution = '1m';
+    let rawPts = barPts;
+    if (want5s) {
+        if (fastPts.length > 0) {
+            effResolution = '5s';
+            let firstFastMs = NaN;
+            for (let i = 0; i < fastPts.length; i++) {
+                const ms = Date.parse(fastPts[i].timestamp || fastPts[i].minute_utc || '');
+                if (Number.isFinite(ms) && (!Number.isFinite(firstFastMs) || ms < firstFastMs)) firstFastMs = ms;
+            }
+            const prefixBars = Number.isFinite(firstFastMs)
+                ? barPts.filter((p) => {
+                    const ms = Date.parse(p.timestamp || p.minute_utc || '');
+                    return Number.isFinite(ms) && ms < firstFastMs - 1500;
+                })
+                : [];
+            rawPts = [...prefixBars, ...fastPts].sort((a, b) => {
+                const ta = Date.parse(a.timestamp || a.minute_utc || '') || 0;
+                const tb = Date.parse(b.timestamp || b.minute_utc || '') || 0;
+                return ta - tb;
+            });
+        } else {
+            effResolution = '1m_fallback';
+            rawPts = barPts;
+        }
+    }
     const rawBuyMs = selectedContract && selectedContract.purchased_at_utc ? Date.parse(selectedContract.purchased_at_utc) : NaN;
     const sellMs = (isClosed && selectedContract && selectedContract.sold_at_utc) ? Date.parse(selectedContract.sold_at_utc) : NaN;
     let firstPtMs = NaN;
@@ -3107,15 +3163,15 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
         </g>`);
     }
     if (cfg.eod_flatten_enabled) {
-        const eodPillW = 94;
+        const eodPillW = 114;
         const eodPillX = PLOT_X_MAX - eodPillW - 2;
         const eodPillY = PY_TOP + 4;
-        const eodDetail = `Exit all open contracts at ${cfg.eod_flatten_time_et} ET (force_market=${cfg.eod_flatten_force_market}, min_profit_hold=${cfg.eod_flatten_min_profit_hold_pct.toFixed(1)}%)`;
-        els.push(`<g class="dyn-svg-item" data-dyn-interactive="true" data-dyn-tiers="tier0" data-dyn-item-id="eod_flatten" data-dyn-label="EOD Flatten @ ${escSvg(cfg.eod_flatten_time_et)} ET" data-dyn-detail="${escSvg(eodDetail)}" data-dyn-color="#a855f7" style="--dyn-glow:rgba(168,85,247,0.88);" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)">
+        const eodDetail = `Fridays only (US/Eastern): exit all open contracts at ${cfg.eod_flatten_time_et} ET (force_market=${cfg.eod_flatten_force_market}, min_profit_hold=${cfg.eod_flatten_min_profit_hold_pct.toFixed(1)}%)`;
+        els.push(`<g class="dyn-svg-item" data-dyn-interactive="true" data-dyn-tiers="tier0" data-dyn-item-id="eod_flatten" data-dyn-label="EOD Flatten (Fridays Only) @ ${escSvg(cfg.eod_flatten_time_et)} ET" data-dyn-detail="${escSvg(eodDetail)}" data-dyn-color="#a855f7" style="--dyn-glow:rgba(168,85,247,0.88);" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)">
             <line style="pointer-events:stroke;" x1="${PLOT_X_MAX}" y1="${(eodPillY + 18).toFixed(1)}" x2="${PLOT_X_MAX}" y2="${PY_BOT}" stroke="transparent" stroke-width="9"/>
             <line class="dyn-thresh-line" style="pointer-events:none;" x1="${PLOT_X_MAX}" y1="${(eodPillY + 18).toFixed(1)}" x2="${PLOT_X_MAX}" y2="${PY_BOT}" stroke="#a855f7" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="4,4"/>
             <rect class="dyn-thresh-badge" x="${eodPillX.toFixed(1)}" y="${eodPillY.toFixed(1)}" width="${eodPillW}" height="18" rx="4" fill="#2e1065" fill-opacity="0.92" stroke="#a855f7" stroke-width="1.15"/>
-            <text x="${(eodPillX + eodPillW / 2).toFixed(1)}" y="${(eodPillY + 12.2).toFixed(1)}" text-anchor="middle" fill="#e9d5ff" font-size="8.6" font-weight="700" font-family="ui-monospace, monospace">EOD ${escSvg(cfg.eod_flatten_time_et)} ET</text>
+            <text x="${(eodPillX + eodPillW / 2).toFixed(1)}" y="${(eodPillY + 12.2).toFixed(1)}" text-anchor="middle" fill="#e9d5ff" font-size="8.4" font-weight="700" font-family="ui-monospace, monospace">FRI EOD ${escSvg(cfg.eod_flatten_time_et)} ET</text>
         </g>`);
     }
 
@@ -3249,7 +3305,7 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
             thick: ptBlocksDynamic ? 3.0 : 2.2,
             title: ptBlocksDynamic ? `WALL Profit-Target +${cfg.profit_target_pct}%` : `PROFIT TARGET +${cfg.profit_target_pct}%`,
             sub: ptBlocksDynamic
-                ? `profit_target_pct=${cfg.profit_target_pct} (blocks +${effTsAct}% dyn!)`
+                ? `profit_target_pct=${cfg.profit_target_pct} (blocks +${effTsAct}% Dynamic!)`
                 : `profit_target_pct=${cfg.profit_target_pct} (Tier 1 ceiling)`,
         });
     }
@@ -3350,11 +3406,15 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
         // Entry star (matches red BUY star on other charts)
         const entryStarPts = _dynExitStarPoints(plottedCoords[0].x, plottedCoords[0].y, 7.0, 3.0);
         els.push(`<polygon points="${entryStarPts}" fill="#ef4444" stroke="#020617" stroke-width="1.1"><title>BUY / Entry (${plottedCoords[0].pnlPct >= 0 ? '+' : ''}${plottedCoords[0].pnlPct.toFixed(2)}%)</title></polygon>`);
-        // Latest / Exit star (matches amber SELL star on other charts)
+        // Latest (circle for open contract) / Exit (star for closed trade)
         const lastPt = plottedCoords[plottedCoords.length - 1];
         const endFill = isClosed ? '#f59e0b' : (lastPt.pnlPct >= 0 ? '#34d399' : '#fb7185');
-        const endStarPts = _dynExitStarPoints(lastPt.x, lastPt.y, 7.8, 3.3);
-        els.push(`<polygon points="${endStarPts}" fill="${endFill}" stroke="#020617" stroke-width="1.15"><title>${isClosed ? 'SELL / Exit' : 'Live'} (${lastPt.pnlPct >= 0 ? '+' : ''}${lastPt.pnlPct.toFixed(2)}%)</title></polygon>`);
+        if (isClosed) {
+            const endStarPts = _dynExitStarPoints(lastPt.x, lastPt.y, 7.8, 3.3);
+            els.push(`<polygon points="${endStarPts}" fill="${endFill}" stroke="#020617" stroke-width="1.15"><title>SELL / Exit (${lastPt.pnlPct >= 0 ? '+' : ''}${lastPt.pnlPct.toFixed(2)}%)</title></polygon>`);
+        } else {
+            els.push(`<circle cx="${lastPt.x.toFixed(1)}" cy="${lastPt.y.toFixed(1)}" r="5.2" fill="${endFill}" stroke="#020617" stroke-width="1.35"><title>Live (${lastPt.pnlPct >= 0 ? '+' : ''}${lastPt.pnlPct.toFixed(2)}%)</title></circle>`);
+        }
         const fmtHoldBadge = (m) => {
             if (!Number.isFinite(m) || m <= 0) return '0m';
             if (m < 1) return `${Math.max(1, Math.round(m * 60))}s`;
@@ -3369,8 +3429,12 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
         const curPnl = safeNum(isClosed ? selectedContract.total_pnl_pct : selectedContract.pnl_pct);
         if (curPnl !== null) {
             const yy = yOf(curPnl);
-            const waitStarPts = _dynExitStarPoints(PX0 + 40, yy, 7.2, 3.1);
-            els.push(`<polygon points="${waitStarPts}" fill="#38bdf8" stroke="#020617" stroke-width="1.15"/>`);
+            if (isClosed) {
+                const waitStarPts = _dynExitStarPoints(PX0 + 40, yy, 7.2, 3.1);
+                els.push(`<polygon points="${waitStarPts}" fill="#38bdf8" stroke="#020617" stroke-width="1.15"/>`);
+            } else {
+                els.push(`<circle cx="${PX0 + 40}" cy="${yy.toFixed(1)}" r="5.0" fill="#38bdf8" stroke="#020617" stroke-width="1.35"/>`);
+            }
             els.push(`<text x="${PX0 + 52}" y="${(yy + 3.5).toFixed(1)}" fill="#e2e8f0" font-size="10" font-weight="700" font-family="ui-monospace, monospace">${curPnl >= 0 ? '+' : ''}${curPnl.toFixed(2)}% (awaiting 1m bars)</text>`);
         }
     } else {
@@ -3382,16 +3446,21 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
     }
 
     // X-axis footer markers
+    const holdFooterTxt = effResolution === '5s'
+        ? `Hold Time (${holdPts.length} pts · ${fastPts.length} 5s ticks)`
+        : (effResolution === '1m_fallback'
+            ? `Hold Time (${holdPts.length} 1m bars · no 5s ticks yet)`
+            : `Hold Time (${holdPts.length} 1m bars)`);
     els.push(`<text x="${PX0 + 6}" y="${PY_BOT + 18}" fill="#94a3b8" font-size="9.5" font-family="ui-monospace, monospace">0m</text>`);
-    els.push(`<text x="${((PX0 + PLOT_X_MAX) / 2).toFixed(1)}" y="${PY_BOT + 18}" text-anchor="middle" fill="#64748b" font-size="9.5" font-family="ui-monospace, monospace">Hold Time (${holdPts.length}m bars) &rarr;</text>`);
+    els.push(`<text x="${((PX0 + PLOT_X_MAX) / 2).toFixed(1)}" y="${PY_BOT + 18}" text-anchor="middle" fill="#64748b" font-size="9.5" font-family="ui-monospace, monospace">${escSvg(holdFooterTxt)} &rarr;</text>`);
     els.push(`<text x="${PLOT_X_MAX}" y="${PY_BOT + 18}" text-anchor="end" fill="#94a3b8" font-size="9.5" font-family="ui-monospace, monospace">${Math.round(maxHoldM)}m</text>`);
     els.push(`<text x="${BADGE_X + BADGE_W / 2}" y="${PY_BOT + 18}" text-anchor="middle" fill="#64748b" font-size="9.5" font-family="ui-monospace, monospace">${escSvg(footerSourceLabel || 'Active [option_seller] Thresholds (parms.ini)')}</text>`);
 
-    // Hover crosshair group (updated dynamically on pointer move, star marker matching other charts)
+    // Hover crosshair group (circle marker so stars remain strictly for known buy/sell points)
     els.push(`<g id="dynExitMapCrosshair" style="display:none;pointer-events:none;">
         <line id="dynExitMapCrossV" x1="0" y1="${PY_TOP}" x2="0" y2="${PY_BOT}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,3"/>
         <line id="dynExitMapCrossH" x1="${PX0}" y1="0" x2="${PLOT_X_MAX}" y2="0" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,3"/>
-        <polygon id="dynExitMapCrossDot" points="" fill="#38bdf8" stroke="#020617" stroke-width="1.15"/>
+        <circle id="dynExitMapCrossDot" cx="0" cy="0" r="4.6" fill="#38bdf8" stroke="#020617" stroke-width="1.35"/>
     </g>`);
 
     _dynExitMapHoverState = {
@@ -3402,6 +3471,7 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
         points: plottedCoords,
         contract: selectedContract ? selectedContract.contract : null,
         isClosed,
+        resolution: effResolution,
     };
 
     const mouseHandlers = plottedCoords.length
@@ -3426,15 +3496,22 @@ function _applyDynExitMapHoverByIndex(idx) {
     if (vEl) { vEl.setAttribute('x1', best.x.toFixed(1)); vEl.setAttribute('x2', best.x.toFixed(1)); }
     if (hEl) { hEl.setAttribute('y1', best.y.toFixed(1)); hEl.setAttribute('y2', best.y.toFixed(1)); }
     if (dEl) {
-        dEl.setAttribute('points', _dynExitStarPoints(best.x, best.y, 7.2, 3.1));
+        dEl.setAttribute('cx', best.x.toFixed(1));
+        dEl.setAttribute('cy', best.y.toFixed(1));
         dEl.setAttribute('fill', best.pnlPct >= 0 ? '#34d399' : '#fb7185');
     }
     if (readout) {
         const pCls = best.pnlPct >= 0 ? 'text-emerald-400' : 'text-rose-400';
+        const showSec = st.resolution === '5s';
+        const tsFormatted = showSec ? fmtShortLocalTsWithSec(best.tsIso) : fmtShortLocalTs(best.tsIso);
+        const holdTotalSec = Math.max(0, Math.round(best.holdMin * 60));
+        const holdLabel = (showSec || best.holdMin < 1)
+            ? (holdTotalSec >= 60 ? `${Math.floor(holdTotalSec / 60)}m ${String(holdTotalSec % 60).padStart(2, '0')}s` : `${holdTotalSec}s`)
+            : `${best.holdMin.toFixed(0)}m`;
         readout.innerHTML = `
-            <span class="text-slate-300 font-semibold">${escSvg(fmtShortLocalTs(best.tsIso))}</span>
+            <span class="text-slate-300 font-semibold">${escSvg(tsFormatted)}</span>
             <span class="text-slate-500 mx-1.5">&middot;</span>
-            <span class="text-cyan-300">Hold ${best.holdMin.toFixed(0)}m</span>
+            <span class="text-cyan-300">Hold ${escSvg(holdLabel)}</span>
             <span class="text-slate-500 mx-1.5">&middot;</span>
             <span>Opt <strong class="text-cyan-200">${best.price !== null ? '$' + best.price.toFixed(2) : '--'}</strong></span>
             <span class="text-slate-500 mx-1.5">&middot;</span>
@@ -3816,7 +3893,7 @@ function renderDynamicExitRulesModal() {
             syncBadge.textContent = `at-trade parms${snapMeta.snapId ? ` #${snapMeta.snapId.slice(0, 8)}` : ''}`;
             syncBadge.className = 'text-[10px] mono px-2 py-0.5 rounded bg-amber-950/60 text-amber-200 border border-amber-500/50';
         } else if (selectedContract && !isClosed) {
-            syncBadge.textContent = `1m + ${cfg.fast_pnl_exit_enabled ? '5s fast_pnl' : '1m'} live`;
+            syncBadge.textContent = `1m + ${cfg.fast_pnl_exit_enabled ? '5s fast P/L' : '1m'} live`;
             syncBadge.className = 'text-[10px] mono px-2 py-0.5 rounded bg-emerald-950/50 text-emerald-300 border border-emerald-700/50';
         } else if (selectedContract && isClosed) {
             syncBadge.textContent = snapMeta.hasSnapshot ? 'live overlay' : 'closed replay';
@@ -3931,20 +4008,20 @@ function renderDynamicExitRulesModal() {
         {
             id: 'tier0',
             code: 'TIER 0',
-            title: 'EOD Flatten [Exit all Open contracts]',
+            title: 'EOD Flatten [Fridays Only · Exit Open Contracts]',
             cadence: cfg.fast_pnl_exit_enabled ? '5s + 1m' : '1m only',
             enabled: cfg.eod_flatten_enabled,
             color: '#a855f7',
             ring: 'rgba(192,132,252,0.9)',
             glow: 'rgba(168,85,247,0.45)',
             summary: cfg.eod_flatten_enabled
-                ? `Time-based exit at ${cfg.eod_flatten_time_et} ET (force_market=${cfg.eod_flatten_force_market})`
-                : 'Disabled (eod_flatten_enabled=false)',
+                ? `Fridays-only time exit at ${cfg.eod_flatten_time_et} ET (force_market=${cfg.eod_flatten_force_market})`
+                : 'Disabled (eod_flatten_enabled=false; Fridays only when enabled)',
             border: cfg.eod_flatten_enabled ? 'border-purple-500/60 bg-purple-950/25' : 'border-slate-800 bg-slate-950/40 opacity-60',
             pill: 'text-purple-300 border-purple-500/60 bg-slate-950',
             detail: cfg.eod_flatten_enabled
-                ? `Exit at <strong>${escSvg(cfg.eod_flatten_time_et)} ET</strong> ${pTag('eod_flatten_time_et', cfg.eod_flatten_time_et)} · ${pTag('eod_flatten_enabled', 'true')} · ${pTag('eod_flatten_force_market', cfg.eod_flatten_force_market)} · ${pTag('eod_flatten_min_profit_hold_pct', cfg.eod_flatten_min_profit_hold_pct.toFixed(1))}`
-                : `Disabled ${pTag('eod_flatten_enabled', 'false')}`,
+                ? `<strong>Fridays only (US/Eastern)</strong> &middot; Exit at <strong>${escSvg(cfg.eod_flatten_time_et)} ET</strong> ${pTag('eod_flatten_time_et', cfg.eod_flatten_time_et)} · ${pTag('eod_flatten_enabled', 'true')} · ${pTag('eod_flatten_force_market', cfg.eod_flatten_force_market)} · ${pTag('eod_flatten_min_profit_hold_pct', cfg.eod_flatten_min_profit_hold_pct.toFixed(1))}`
+                : `Disabled ${pTag('eod_flatten_enabled', 'false')} (hard-coded Fridays only when enabled)`,
         },
         {
             id: 'tier1',
@@ -3985,7 +4062,7 @@ function renderDynamicExitRulesModal() {
         {
             id: 'tier3',
             code: 'TIER 3',
-            title: 'Dynamic Ratchet TS &amp; Break-Even',
+            title: 'Dynamic Ratchet Trailing Stop &amp; Break-Even',
             cadence: cfg.fast_pnl_exit_enabled ? '5s + 1m' : '1m only',
             enabled: cfg.trailing_stop_enabled,
             color: '#10b981',
@@ -4090,20 +4167,34 @@ function renderDynamicExitRulesModal() {
         });
     }
 
+    const fastTicksCount = (selectedContract && Array.isArray(selectedContract.fast_history))
+        ? selectedContract.fast_history.length
+        : 0;
+    const is5sActive = _dynExitMapResolution === '5s' && fastTicksCount > 0;
     const nextBodyHtml = `
         ${contractBannerHtml}
         <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-            <!-- Left: Live Interactive P/L Ladder & Minute-by-Minute Contract Chart -->
+            <!-- Left: Live Interactive P/L Ladder & 1m / 5s Contract Chart -->
             <div class="xl:col-span-7 bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-2">
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                    <div class="text-[11px] font-bold uppercase tracking-wider text-slate-200">
-                        Live P/L % Threshold Ladder &amp; Minute-by-Minute Progress
+                    <div class="flex flex-wrap items-center gap-2">
+                        <div class="text-[11px] font-bold uppercase tracking-wider text-slate-200">
+                            Live P/L % Threshold Ladder &amp; ${is5sActive ? '5-Second Tick' : 'Minute-by-Minute'} Progress
+                        </div>
+                        <div class="inline-flex items-center rounded-lg border border-slate-700/80 bg-slate-900/90 p-0.5 text-[10px] mono shrink-0" role="group" aria-label="Contract Curve Resolution">
+                            <button type="button" onclick="setDynamicExitMapResolution('1m')" class="px-2 py-0.5 rounded-md font-semibold transition cursor-pointer ${_dynExitMapResolution === '1m' ? 'bg-sky-500/25 text-sky-200 border border-sky-400/50' : 'text-slate-400 hover:text-slate-200 border border-transparent'}" title="Plot 1-minute bars (1 point per minute)">1m</button>
+                            <button type="button" onclick="setDynamicExitMapResolution('5s')" class="px-2 py-0.5 rounded-md font-semibold transition cursor-pointer ${_dynExitMapResolution === '5s' ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/50' : 'text-slate-400 hover:text-slate-200 border border-transparent'}" title="${fastTicksCount > 0 ? `Plot recorded 5-second live ticks (${fastTicksCount} ticks)` : 'Plot 5-second live ticks once recorded (falls back to 1m bars if none recorded yet)'}">5s${fastTicksCount > 0 ? ` (${fastTicksCount})` : ''}</button>
+                        </div>
+                        <button id="btnDynExitClosingRule" type="button" onclick="openClosingRulePopup()" class="px-2.5 py-0.5 rounded-lg text-[10px] font-semibold mono transition cursor-pointer whitespace-nowrap border ${selectedContract ? (isClosed ? 'bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border-amber-400/55 shadow-sm' : 'bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-200 border-cyan-400/50') : 'bg-slate-800/80 hover:bg-slate-700 text-slate-300 border-slate-600/80'}" title="Show detailed explanation of the actual closing/selling rule(s) for this contract">Closing rule</button>
                     </div>
                     <div class="flex flex-wrap items-center gap-2.5 text-[10px] mono text-slate-400">
                         ${selectedContract ? `
-                            <span class="inline-flex items-center gap-1 text-sky-300"><span class="w-2.5 h-0.5 bg-sky-400 inline-block"></span>Contract 1m P/L%</span>
+                            <span class="inline-flex items-center gap-1 text-sky-300"><span class="w-2.5 h-0.5 bg-sky-400 inline-block"></span>Contract ${is5sActive ? '5s' : '1m'} P/L%</span>
                             <span class="inline-flex items-center gap-1 text-red-400"><span>&#9733;</span>Buy</span>
-                            <span class="inline-flex items-center gap-1 text-amber-400"><span>&#9733;</span>Exit</span>
+                            ${isClosed
+                                ? `<span class="inline-flex items-center gap-1 text-amber-400"><span>&#9733;</span>Exit</span>`
+                                : `<span class="inline-flex items-center gap-1 text-emerald-400"><span class="w-2 h-2 rounded-full bg-emerald-400 inline-block"></span>Live</span>`
+                            }
                         ` : ''}
                         <span class="dyn-legend-chip inline-flex items-center gap-1 text-emerald-300" data-dyn-tiers="tier3" data-dyn-sub="ratchet" data-dyn-label="Ratchet Tiers" data-dyn-detail="dynamic_ratchet_tiers=${escSvg(cfg.dynamic_ratchet_tiers || 'none')}" data-dyn-color="#10b981" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)" title="Hover to highlight Ratchet Tiers (click to pin)"><span class="w-2.5 h-0.5 bg-emerald-400 inline-block"></span>Ratchet Tiers</span>
                         <span class="dyn-legend-chip inline-flex items-center gap-1 text-amber-300" data-dyn-tiers="tier1" data-dyn-label="Profit Target" data-dyn-detail="profit_target_pct=${cfg.profit_target_pct.toFixed(1)}%" data-dyn-color="#f59e0b" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)" title="Hover to highlight Fixed Profit Target (click to pin)"><span class="w-2.5 h-0.5 bg-amber-400 inline-block"></span>Profit Target</span>
@@ -4111,7 +4202,7 @@ function renderDynamicExitRulesModal() {
                     </div>
                 </div>
                 <div id="dynExitMapHoverReadout" class="text-[10.5px] mono bg-slate-900/90 border border-slate-800 rounded-lg px-3 py-1.5 min-h-[26px] flex flex-wrap items-center">
-                    <span class="text-slate-500">${selectedContract ? 'Hover the contract curve for minute P/L, or hover any threshold badge / Tier card to cross-highlight (click to pin).' : 'No contract selected. Hover any threshold badge or Tier card to cross-highlight relationships (click to pin).'}</span>
+                    <span class="text-slate-500">${selectedContract ? `Hover the contract curve for ${is5sActive ? '5s tick' : 'minute'} P/L, or hover any threshold badge / Tier card to cross-highlight (click to pin).` : 'No contract selected. Hover any threshold badge or Tier card to cross-highlight relationships (click to pin).'}</span>
                 </div>
                 <div class="relative w-full overflow-x-auto">
                     <div id="dynExitMapLinkPopup" class="hidden pointer-events-none absolute top-2 left-2 sm:left-[7%] max-w-[92%] sm:max-w-[40%] z-20 rounded-xl border bg-slate-950/95 backdrop-blur-md px-3 py-2 shadow-2xl"></div>
@@ -4153,8 +4244,8 @@ function renderDynamicExitRulesModal() {
                         Execution Loops ${pTag('fast_pnl_exit_enabled', cfg.fast_pnl_exit_enabled)}
                     </div>
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10px]">
-                        <div class="dyn-loop-card p-2 rounded-lg bg-slate-900/80 border ${cfg.fast_pnl_exit_enabled ? 'border-amber-500/40' : 'border-slate-800 opacity-60'}" data-dyn-loop-id="loop_5s" data-dyn-tiers="tier0,tier1,tier3,tier4a" data-dyn-label="5-SECOND [fast_pnl] LOOP" data-dyn-short-label="5s LOOP" data-dyn-detail="${cfg.fast_pnl_exit_enabled ? 'Evaluates Tiers 0, 1, 3, 4a every 5 seconds' : 'Disabled — all checks run on 1m bars'}" data-dyn-color="#f59e0b" style="--dyn-ring:rgba(251,191,36,0.85);--dyn-glow:rgba(245,158,11,0.4);" onmouseenter="onDynExitLinkEnter(this,'loop')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'loop',event)">
-                            <div class="mono font-bold ${cfg.fast_pnl_exit_enabled ? 'text-amber-300' : 'text-slate-400'}">5-SECOND [fast_pnl] LOOP</div>
+                        <div class="dyn-loop-card p-2 rounded-lg bg-slate-900/80 border ${cfg.fast_pnl_exit_enabled ? 'border-amber-500/40' : 'border-slate-800 opacity-60'}" data-dyn-loop-id="loop_5s" data-dyn-tiers="tier0,tier1,tier3,tier4a" data-dyn-label="5-SECOND [fast P/L] LOOP" data-dyn-short-label="5s LOOP" data-dyn-detail="${cfg.fast_pnl_exit_enabled ? 'Evaluates Tiers 0, 1, 3, 4a every 5 seconds' : 'Disabled — all checks run on 1m bars'}" data-dyn-color="#f59e0b" style="--dyn-ring:rgba(251,191,36,0.85);--dyn-glow:rgba(245,158,11,0.4);" onmouseenter="onDynExitLinkEnter(this,'loop')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'loop',event)">
+                            <div class="mono font-bold ${cfg.fast_pnl_exit_enabled ? 'text-amber-300' : 'text-slate-400'}">5-SECOND [fast P/L] LOOP</div>
                             <div class="text-slate-300 mt-0.5">${cfg.fast_pnl_exit_enabled ? 'Evaluates Tiers <strong>0, 1, 3, 4a</strong> every 5s' : 'Disabled — all checks run on 1m bars'}</div>
                         </div>
                         <div class="dyn-loop-card p-2 rounded-lg bg-slate-900/80 border border-sky-500/40" data-dyn-loop-id="loop_1m" data-dyn-tiers="tier0,tier1,tier2,tier3,tier4a,tier4b,tier5" data-dyn-label="1-MINUTE BAR LOOP" data-dyn-short-label="1m LOOP" data-dyn-detail="Evaluates all Tiers 0-5 (1m-exclusive: Tier 2 RSI, Tier 4b Soft SL, Tier 5 Stagnant)" data-dyn-color="#38bdf8" style="--dyn-ring:rgba(56,189,248,0.85);--dyn-glow:rgba(56,189,248,0.4);" onmouseenter="onDynExitLinkEnter(this,'loop')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'loop',event)">
@@ -4189,6 +4280,634 @@ function renderDynamicExitRulesModal() {
     }
     _applyDynExitMapLinkedHighlight();
 }
+
+let _closingRulePopupSeq = 0;
+
+function closeClosingRulePopup() {
+    const modal = document.getElementById('closingRulePopupModal');
+    if (modal) modal.classList.add('hidden');
+}
+
+function _resolveClosingRuleSelectionContext() {
+    const liveCfg = _resolveActiveExitRulesConfig();
+    const os = latestOptionSellerStatus || {};
+    const hist = latestOptionHistory || { open_contracts: [], closed_contracts: [] };
+    const openList = hist.open_contracts || [];
+    const closedList = hist.closed_contracts || [];
+    const opts = [];
+    openList.forEach((c) => opts.push({ val: `open:${c.contract}`, item: c, isClosed: false }));
+    closedList.forEach((c) => opts.push({ val: `closed:${c.trade_id}`, item: c, isClosed: true }));
+
+    let activeOpt = opts.find((o) => o.val === _dynExitMapSelectedTarget) || null;
+    if (!activeOpt && _dynExitMapSelectedTarget !== '__rules_only__') {
+        activeOpt = opts[0] || null;
+    }
+    const selectedContract = activeOpt ? activeOpt.item : null;
+    const isClosed = activeOpt ? activeOpt.isClosed : false;
+    const snapMeta = _extractContractParmsSnapshotMeta(selectedContract, isClosed);
+    const fullSnapEntry = snapMeta.snapId ? _dynExitParmsSnapshotCache[snapMeta.snapId] : null;
+    const fullSnap = (fullSnapEntry && fullSnapEntry.status === 'loaded') ? fullSnapEntry.snapshot : null;
+    const tradeCfg = snapMeta.hasSnapshot
+        ? _buildExitRulesConfigFromSnapshot(snapMeta.inlineSnap, fullSnap, liveCfg)
+        : null;
+    const wantTrade = (_dynExitMapParmsSource === 'trade')
+        || (_dynExitMapParmsSource === 'auto' && isClosed && snapMeta.hasSnapshot);
+    const usingTradeSnapshot = Boolean(wantTrade && tradeCfg);
+    const cfg = usingTradeSnapshot ? tradeCfg : liveCfg;
+    const dynMap = os.dynamic_rules_by_symbol || {};
+    const liveDyn = (selectedContract && !isClosed)
+        ? (dynMap[selectedContract.contract] || dynMap[String(selectedContract.contract || '').toUpperCase()] || null)
+        : null;
+    return {
+        selectedContract,
+        isClosed,
+        cfg,
+        liveCfg,
+        usingTradeSnapshot,
+        snapMeta,
+        liveDyn,
+    };
+}
+
+function _isGenericReconciledReason(reasonStr) {
+    const s = String(reasonStr || '').trim().toLowerCase();
+    if (!s) return true;
+    return (
+        s === 'alpaca_order_reconciled'
+        || s === 'tastytrade_order_reconciled'
+        || s.startsWith('broker_')
+        || s.startsWith('limit_')
+        || s.startsWith('order_')
+        || s === 'reconciled'
+    );
+}
+
+function _fmtEtTimestamp(iso) {
+    if (!iso) return '--';
+    try {
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return String(iso);
+        const p = new Intl.DateTimeFormat('en-US', {
+            timeZone: 'America/New_York',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: false,
+        }).formatToParts(d);
+        const get = (t) => (p.find((x) => x.type === t) || {}).value || '';
+        return `${get('month')}/${get('day')} ${get('hour')}:${get('minute')}:${get('second')} ET`;
+    } catch (_) {
+        return String(iso);
+    }
+}
+
+function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract, isClosed, cfg, peakP, ddP, pnlP, holdM }) {
+    const contractReason = String(rawReason || '').trim();
+    const logReason = matchedSellLog ? String(matchedSellLog.reason || '').trim() : '';
+    const effectiveReason = (!_isGenericReconciledReason(contractReason) ? contractReason : '')
+        || (!_isGenericReconciledReason(logReason) ? logReason : '')
+        || contractReason
+        || logReason;
+    const reasonLower = effectiveReason.toLowerCase();
+    const isFastPnl = reasonLower.includes('[fast_pnl]');
+    const cleanReason = effectiveReason.replace(/\[fast_pnl\]/gi, '').trim();
+    const loopLabel = isFastPnl
+        ? '5-Second [fast P/L] Loop (Tiers 0, 1, 3, 4a)'
+        : '1-Minute Bar Loop (All Tiers 0–5)';
+
+    const tiers = cfg.dynamic_ratchet_tiers_parsed || [];
+    const dynMode = cfg.dynamic_rules_mode || 'off';
+    const dynActive = dynMode === 'view_and_act' || dynMode === 'view_only';
+    const lowestTierPk = tiers.length ? tiers[0][0] : cfg.trailing_activation_pct;
+    const effBaseTsAct = (dynActive && tiers.length)
+        ? (cfg.trailing_activation_pct > 0 ? Math.min(cfg.trailing_activation_pct, lowestTierPk) : lowestTierPk)
+        : cfg.trailing_activation_pct;
+    const activeRatchet = (dynActive && peakP !== null)
+        ? [...tiers].reverse().find((t) => peakP >= t[0]) || null
+        : null;
+
+    const higherTiersSkipped = [];
+    if (cfg.eod_flatten_enabled) {
+        higherTiersSkipped.push(`Tier 0 (EOD Flatten): Fridays only at >= ${cfg.eod_flatten_time_et} ET`);
+    } else {
+        higherTiersSkipped.push('Tier 0 (EOD Flatten): Disabled (eod_flatten_enabled=false)');
+    }
+    if (cfg.profit_target_enabled && cfg.profit_target_pct > 0) {
+        higherTiersSkipped.push(`Tier 1 (Fixed Profit Target +${cfg.profit_target_pct.toFixed(1)}%): Peak P/L reached ${peakP !== null ? (peakP >= 0 ? '+' : '') + peakP.toFixed(2) + '%' : '--'}`);
+    } else {
+        higherTiersSkipped.push('Tier 1 (Fixed Profit Target): Disabled (profit_target_enabled=false)');
+    }
+
+    const fmtPct = (v) => (v !== null && Number.isFinite(v)) ? `${v >= 0 ? '+' : ''}${v.toFixed(2)}%` : '--';
+
+    // 1) Tier 0: EOD Flatten
+    if (reasonLower.includes('eod_flatten') || reasonLower.includes('eod_friday')) {
+        const etMatch = cleanReason.match(/et=([0-9:]+)/i);
+        const cutMatch = cleanReason.match(/cutoff=([0-9:]+)/i);
+        return {
+            tierCode: 'TIER 0',
+            title: 'EOD Flatten [Fridays Only Exit]',
+            loopLabel,
+            badgeCls: 'bg-purple-500/20 text-purple-200 border-purple-400/60',
+            borderCls: 'border-purple-500/50 bg-purple-950/20',
+            isInferred: false,
+            effectiveReason,
+            headline: `Exited automatically under Friday End-of-Day flatten rule at ${etMatch ? etMatch[1] : (cfg.eod_flatten_time_et || '15:45')} ET to eliminate weekend option exposure.`,
+            explanation: `Tier 0 checks first on every 5-second and 1-minute cycle. It applies strictly on Fridays (US/Eastern) during regular trading hours once the session clock reaches eod_flatten_time_et=${cfg.eod_flatten_time_et} ET (adjusted proportionally on early-close Fridays).`,
+            checks: [
+                { label: 'Session Day', threshold: 'Friday (US/Eastern)', actual: _fmtEtTimestamp(selectedContract && selectedContract.sold_at_utc), met: true },
+                { label: 'Cutoff Clock', threshold: `>= ${cutMatch ? cutMatch[1] : cfg.eod_flatten_time_et} ET`, actual: etMatch ? `${etMatch[1]} ET` : _fmtEtTimestamp(selectedContract && selectedContract.sold_at_utc), met: true },
+                { label: 'Min Profit Hold Filter', threshold: cfg.eod_flatten_min_profit_hold_pct > 0 ? `< +${cfg.eod_flatten_min_profit_hold_pct.toFixed(1)}%` : 'Disabled (0.0%)', actual: `P/L ${fmtPct(pnlP)}`, met: true },
+                { label: 'Execution Order Type', threshold: `eod_flatten_force_market=${cfg.eod_flatten_force_market}`, actual: cfg.eod_flatten_force_market ? 'Market Order' : 'Discounted Limit Order', met: true },
+            ],
+            higherTiersSkipped: [],
+        };
+    }
+
+    // 2) Tier 1: Fixed Profit Target
+    if (reasonLower.includes('profit_target(')) {
+        const thMatch = cleanReason.match(/>=\s*([0-9.]+)%/);
+        const targetPct = thMatch ? Number(thMatch[1]) : cfg.profit_target_pct;
+        return {
+            tierCode: 'TIER 1',
+            title: 'Fixed Profit Target',
+            loopLabel,
+            badgeCls: 'bg-amber-500/20 text-amber-200 border-amber-400/60',
+            borderCls: 'border-amber-500/50 bg-amber-950/20',
+            isInferred: false,
+            effectiveReason,
+            headline: `Sold immediately when unrealized option P/L reached or exceeded the fixed +${targetPct.toFixed(2)}% ceiling (profit_target_pct).`,
+            explanation: `Tier 1 has priority immediately after Friday EOD Flatten and evaluates on both the ${isFastPnl ? '5-second fast P/L loop' : '1-minute bar loop'}. As soon as position P/L hits +${targetPct.toFixed(2)}%, the engine locks in gains without waiting for RSI overbought signals or trailing stop drawdowns.`,
+            checks: [
+                { label: 'Profit Target Enabled', threshold: 'profit_target_enabled = true', actual: String(cfg.profit_target_enabled), met: true },
+                { label: 'Target P/L% Threshold', threshold: `>= +${targetPct.toFixed(2)}%`, actual: fmtPct(pnlP), met: true },
+            ],
+            higherTiersSkipped: higherTiersSkipped.slice(0, 1),
+        };
+    }
+
+    // 3) Tier 2: RSI Overbought Take-Profit
+    if (reasonLower.includes('rsi=') && (reasonLower.includes('>=high') || reasonLower.includes('bearish') || reasonLower.includes('forecast=') || reasonLower.includes('crossover='))) {
+        const rsiMatch = cleanReason.match(/rsi=([0-9.]+)/i);
+        const velMatch = cleanReason.match(/v=([+-]?[0-9.]+)/i);
+        const accMatch = cleanReason.match(/a=([+-]?[0-9.]+)/i);
+        const fcMatch = cleanReason.match(/forecast=([^&\s]+)/i) || cleanReason.match(/crossover=([^&\s]+)/i);
+        const actualRsi = rsiMatch ? Number(rsiMatch[1]).toFixed(2) : (matchedSellLog && matchedSellLog.rsi != null ? Number(matchedSellLog.rsi).toFixed(2) : '--');
+        return {
+            tierCode: 'TIER 2',
+            title: 'RSI Overbought Take-Profit',
+            loopLabel: '1-Minute Bar Loop (Tier 2 is 1m-only)',
+            badgeCls: 'bg-sky-500/20 text-sky-200 border-sky-400/60',
+            borderCls: 'border-sky-500/50 bg-sky-950/20',
+            isInferred: false,
+            effectiveReason,
+            headline: `Sold on an overbought underlying 1m RSI signal (${actualRsi} >= ${cfg.rsi_high.toFixed(1)}) paired with bearish kinematic confirmation while P/L satisfied minimum profit gating.`,
+            explanation: `Tier 2 only fires on finalized 1-minute underlying kinematics bars. Once underlying RSI rises to or above rsi_high (${cfg.rsi_high.toFixed(1)}), momentum turns bearish (${fcMatch ? fcMatch[1] : 'bearish kinematics'}), and P/L meets take_profit_min_pnl_pct, OptionSeller exits to capture the overbought reversal.`,
+            checks: [
+                { label: 'Underlying 1m RSI', threshold: `>= ${cfg.rsi_high.toFixed(1)} (rsi_high)`, actual: actualRsi, met: true },
+                { label: 'Bearish Kinematics / Forecast', threshold: (cfg.allowed_forecasts || []).join(', ') || 'bearish thrust', actual: fcMatch ? fcMatch[1] : (velMatch ? `v=${velMatch[1]}${accMatch ? `, a=${accMatch[1]}` : ''}` : 'Confirmed'), met: true },
+                { label: 'Minimum Profit Gate', threshold: cfg.take_profit_require_profit ? `>= +${cfg.take_profit_min_pnl_pct.toFixed(1)}% (take_profit_min_pnl_pct)` : 'Not required (false)', actual: fmtPct(pnlP), met: true },
+            ],
+            higherTiersSkipped,
+        };
+    }
+
+    // 4) Tier 3a: Dynamic Ratchet or Static Trailing Stop
+    if (reasonLower.includes('trailing_stop')) {
+        const pkMatch = cleanReason.match(/peak=([+-]?[0-9.]+)%/i);
+        const ddMatch = cleanReason.match(/dd=([0-9.]+)%>([0-9.]+)%/i);
+        const adaptMatch = cleanReason.match(/\[dynamic:x([0-9.]+)\]/i);
+        const effPeak = pkMatch ? Number(pkMatch[1]) : peakP;
+        const actualDd = ddMatch ? Number(ddMatch[1]) : ddP;
+        const limitDd = ddMatch ? Number(ddMatch[2]) : cfg.trailing_drawdown_pct;
+        const isDyn = Boolean(adaptMatch) || dynMode === 'view_and_act';
+        const velNote = cleanReason.includes('velocity_bypassed')
+            ? 'Velocity gate bypassed (trailing_require_negative_velocity=false)'
+            : (cleanReason.includes('&') ? cleanReason.split('&').slice(1).join('&') : 'Bearish underlying price velocity (v < 0) confirmed');
+        const armSource = (isDyn && activeRatchet)
+            ? `Dynamic Ratchet Tier (+${activeRatchet[0]}% peak -> -${Math.max(cfg.dynamic_min_drawdown_floor_pct, activeRatchet[1]).toFixed(1)}% base drawdown${adaptMatch ? `, x${adaptMatch[1]} vol/spread` : ''})`
+            : `Static Trailing Stop (+${cfg.trailing_activation_pct.toFixed(1)}% activation, -${cfg.trailing_drawdown_pct.toFixed(1)}% max drawdown)`;
+        return {
+            tierCode: 'TIER 3',
+            title: isDyn ? 'Dynamic Ratchet Trailing Stop' : 'Static Trailing Stop',
+            loopLabel,
+            badgeCls: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/60',
+            borderCls: 'border-emerald-500/50 bg-emerald-950/20',
+            isInferred: false,
+            effectiveReason,
+            headline: `Contract peaked at ${fmtPct(effPeak)}, then pulled back -${actualDd !== null ? actualDd.toFixed(2) : '--'}% from its high-water mark — exceeding the allowed -${limitDd.toFixed(2)}% drawdown limit.`,
+            explanation: `Once unrealized P/L climbs past the arming threshold (${effBaseTsAct.toFixed(1)}%), Tier 3 tracks Peak P/L and exits if drawdown exceeds the active trailing stop allowance${cfg.trailing_require_negative_velocity ? ' and underlying velocity turns negative (v < 0) so minor upward momentum shakes are ignored' : ''}. Active stop rule: ${armSource}.`,
+            checks: [
+                { label: 'High-Water Peak Armed', threshold: `>= +${effBaseTsAct.toFixed(1)}%`, actual: fmtPct(effPeak), met: true },
+                { label: 'Drawdown From Peak', threshold: `> -${limitDd.toFixed(2)}% (${isDyn ? 'Dynamic Ratchet' : 'Static'})`, actual: `-${actualDd !== null ? actualDd.toFixed(2) : '--'}% (Exit ${fmtPct(pnlP)})`, met: true },
+                { label: 'Trailing Velocity Gate', threshold: cfg.trailing_require_negative_velocity ? 'v < 0 (require negative velocity)' : 'Bypassed (false)', actual: velNote, met: true },
+            ],
+            higherTiersSkipped: [
+                ...higherTiersSkipped,
+                `Tier 2 (RSI Overbought Take-Profit): Requires RSI >= ${cfg.rsi_high.toFixed(1)} + bearish forecast${cfg.take_profit_require_profit ? ` + P/L >= +${cfg.take_profit_min_pnl_pct.toFixed(1)}%` : ''}`,
+            ],
+        };
+    }
+
+    // 5) Tier 3b: Dynamic Break-Even Floor
+    if (reasonLower.includes('dynamic_breakeven')) {
+        const pkMatch = cleanReason.match(/peak=([+-]?[0-9.]+)%>=\s*([0-9.]+)%/i);
+        const floorMatch = cleanReason.match(/pnl=([+-]?[0-9.]+)%<=\+?([0-9.]+)%/i);
+        const effPeak = pkMatch ? Number(pkMatch[1]) : peakP;
+        const armPct = pkMatch ? Number(pkMatch[2]) : cfg.dynamic_breakeven_activation_pct;
+        const floorPct = floorMatch ? Number(floorMatch[2]) : cfg.dynamic_breakeven_floor_pct;
+        const velNote = cleanReason.includes('velocity_bypassed')
+            ? 'Velocity gate bypassed (trailing_require_negative_velocity=false)'
+            : (cleanReason.includes('&') ? cleanReason.split('&').slice(1).join('&') : 'Negative velocity (v < 0) confirmed');
+        return {
+            tierCode: 'TIER 3',
+            title: 'Dynamic Break-Even Floor',
+            loopLabel,
+            badgeCls: 'bg-cyan-500/20 text-cyan-200 border-cyan-400/60',
+            borderCls: 'border-cyan-500/50 bg-cyan-950/20',
+            isInferred: false,
+            effectiveReason,
+            headline: `After peaking at ${fmtPct(effPeak)} (which armed the +${floorPct.toFixed(1)}% Break-Even Floor above +${armPct.toFixed(1)}%), gains pulled back to ${fmtPct(pnlP)} <= +${floorPct.toFixed(1)}% and closed the trade at breakeven+.`,
+            explanation: `Dynamic Break-Even protection ensures that once an option reaches at least +${armPct.toFixed(1)}% profit (dynamic_breakeven_activation_pct), the position cannot turn into a full loser: if price reverses back to or below +${floorPct.toFixed(1)}%${cfg.trailing_require_negative_velocity ? ' with negative underlying velocity (v < 0)' : ''}, OptionSeller exits before a Soft or Hard Stop-Loss occurs.`,
+            checks: [
+                { label: 'Break-Even Armed Peak', threshold: `>= +${armPct.toFixed(1)}% (dynamic_breakeven_activation_pct)`, actual: fmtPct(effPeak), met: true },
+                { label: 'Break-Even Floor Breached', threshold: `P/L <= +${floorPct.toFixed(1)}%`, actual: fmtPct(pnlP), met: true },
+                { label: 'Trailing Velocity Gate', threshold: cfg.trailing_require_negative_velocity ? 'v < 0' : 'Bypassed', actual: velNote, met: true },
+            ],
+            higherTiersSkipped: [
+                ...higherTiersSkipped,
+                `Tier 2 (RSI Take-Profit): Requires RSI >= ${cfg.rsi_high.toFixed(1)} + bearish forecast`,
+                `Tier 3 Ratchet Tiers: Highest tier reached ${activeRatchet ? `Tier (+${activeRatchet[0]}% peak, -${Math.max(cfg.dynamic_min_drawdown_floor_pct, activeRatchet[1]).toFixed(1)}% dd)` : 'none'}`,
+            ],
+        };
+    }
+
+    // 6) Tier 4a: Hard Emergency Stop-Loss
+    if (reasonLower.includes('hard_stop_loss')) {
+        const slMatch = cleanReason.match(/<-([0-9.]+)%/);
+        const hardPct = slMatch ? Number(slMatch[1]) : cfg.stop_loss_hard_pct;
+        return {
+            tierCode: 'TIER 4a',
+            title: 'Hard Emergency Stop-Loss',
+            loopLabel,
+            badgeCls: 'bg-red-500/20 text-red-200 border-red-400/60',
+            borderCls: 'border-red-500/50 bg-red-950/20',
+            isInferred: false,
+            effectiveReason,
+            headline: `Emergency hard stop triggered after the ${cfg.min_hold_minutes}m grace period once unrealized loss breached -${hardPct.toFixed(2)}% (Exit P/L ${fmtPct(pnlP)}).`,
+            explanation: `Tier 4a enforces an immediate catastrophic-loss ceiling (stop_loss_hard_pct=${hardPct.toFixed(1)}%) on every 5-second and 1-minute cycle once the initial min_hold_minutes (${cfg.min_hold_minutes}m) grace period expires, bypassing multi-minute streaks to cap downside risk.`,
+            checks: [
+                { label: 'Initial Hold Grace Cleared', threshold: `>= ${cfg.min_hold_minutes}m (min_hold_minutes)`, actual: holdM !== null ? fmtDurationMin(holdM) : '--', met: true },
+                { label: 'Hard Stop-Loss Breach', threshold: `P/L < -${hardPct.toFixed(2)}% (stop_loss_hard_pct)`, actual: fmtPct(pnlP), met: true },
+                { label: 'Order Urgency', threshold: `stop_loss_force_market=${cfg.stop_loss_force_market}`, actual: cfg.stop_loss_force_market ? 'Market Order' : 'Discounted Limit Order', met: true },
+            ],
+            higherTiersSkipped,
+        };
+    }
+
+    // 7) Tier 4b: Soft Stop-Loss
+    if (reasonLower.includes('stop_loss(') || reasonLower.startsWith('stop_loss')) {
+        const slMatch = cleanReason.match(/<-([0-9.]+)%/);
+        const streakMatch = cleanReason.match(/streak=([0-9]+)\/([0-9]+)/i);
+        const adaptMatch = cleanReason.match(/\[dynamic:x([0-9.]+)\]/i);
+        const effSl = slMatch ? Number(slMatch[1]) : cfg.stop_loss_pct;
+        return {
+            tierCode: 'TIER 4b',
+            title: adaptMatch ? 'Dynamic Adaptive Soft Stop-Loss' : 'Soft Stop-Loss',
+            loopLabel: '1-Minute Bar Loop (Tier 4b streak is 1m-only)',
+            badgeCls: 'bg-rose-500/20 text-rose-200 border-rose-400/60',
+            borderCls: 'border-rose-500/50 bg-rose-950/20',
+            isInferred: false,
+            effectiveReason,
+            headline: `Closed after P/L stayed below -${effSl.toFixed(2)}% for ${streakMatch ? `${streakMatch[1]}/${streakMatch[2]}` : cfg.stop_loss_consecutive_minutes} consecutive 1m bars following the ${cfg.min_hold_minutes}m grace period.`,
+            explanation: `Tier 4b filters transient bid/ask dips: a position must remain below -${effSl.toFixed(2)}% for ${cfg.stop_loss_consecutive_minutes} consecutive finalized 1m bars (stop_loss_consecutive_minutes) past min_hold_minutes=${cfg.min_hold_minutes}m${cfg.stop_loss_require_kinematics ? ' alongside negative velocity/kinematic pressure' : ''}.`,
+            checks: [
+                { label: 'Initial Hold Grace Cleared', threshold: `>= ${cfg.min_hold_minutes}m`, actual: holdM !== null ? fmtDurationMin(holdM) : '--', met: true },
+                { label: 'Soft Stop-Loss Threshold', threshold: `< -${effSl.toFixed(2)}%${adaptMatch ? ` (Dynamic x${adaptMatch[1]})` : ''}`, actual: fmtPct(pnlP), met: true },
+                { label: 'Consecutive 1m Streak', threshold: `>= ${cfg.stop_loss_consecutive_minutes}m`, actual: streakMatch ? `${streakMatch[1]}/${streakMatch[2]} mins` : `${cfg.stop_loss_consecutive_minutes} mins`, met: true },
+                { label: 'Downward Kinematics', threshold: cfg.stop_loss_require_kinematics ? 'v < 0 / bearish required' : 'Bypassed', actual: cleanReason.includes('&') ? cleanReason.split('&').slice(1).join('&') : 'Confirmed', met: true },
+            ],
+            higherTiersSkipped,
+        };
+    }
+
+    // 8) Tier 5: Stagnant / Dead-Money Time-Stop
+    if (reasonLower.includes('stagnant_exit')) {
+        return {
+            tierCode: 'TIER 5',
+            title: 'Stagnant / Dead-Money Time-Stop',
+            loopLabel: '1-Minute Bar Loop (Tier 5 is 1m-only)',
+            badgeCls: 'bg-slate-700/60 text-slate-200 border-slate-500/60',
+            borderCls: 'border-slate-600/60 bg-slate-900/60',
+            isInferred: false,
+            effectiveReason,
+            headline: `Exited flat position after ${holdM !== null ? fmtDurationMin(holdM) : '>=' + cfg.stagnant_exit_minutes + 'm'} inside the stalled [${cfg.stagnant_exit_min_pnl_pct.toFixed(1)}% .. +${cfg.stagnant_exit_max_pnl_pct.toFixed(1)}%] P/L band.`,
+            explanation: `Tier 5 frees capital when theta decay erodes side-ways positions without hitting profit targets or stop-losses for stagnant_exit_minutes=${cfg.stagnant_exit_minutes}m.`,
+            checks: [
+                { label: 'Minimum Stagnant Hold', threshold: `>= ${cfg.stagnant_exit_minutes}m`, actual: holdM !== null ? fmtDurationMin(holdM) : '--', met: true },
+                { label: 'Stagnant P/L Band', threshold: `${cfg.stagnant_exit_min_pnl_pct.toFixed(1)}% .. +${cfg.stagnant_exit_max_pnl_pct.toFixed(1)}%`, actual: fmtPct(pnlP), met: true },
+                { label: 'Non-Positive Velocity', threshold: cfg.stagnant_exit_require_nonpositive_velocity ? 'v <= 0 required' : 'Bypassed', actual: 'Confirmed', met: true },
+            ],
+            higherTiersSkipped,
+        };
+    }
+
+    // 9) Fallback: Broker reconciled / historical close without literal engine trigger reason — reconstruct from contract metrics & parms
+    const inferredMatches = [];
+    if (cfg.profit_target_enabled && cfg.profit_target_pct > 0 && pnlP !== null && pnlP >= cfg.profit_target_pct - 0.15) {
+        inferredMatches.push(`Tier 1 · Fixed Profit Target (+${cfg.profit_target_pct.toFixed(1)}%): Exit P/L ${fmtPct(pnlP)} reached target.`);
+    }
+    if (dynActive && cfg.dynamic_breakeven_activation_pct > 0 && peakP !== null && peakP >= cfg.dynamic_breakeven_activation_pct && pnlP !== null && pnlP <= cfg.dynamic_breakeven_floor_pct + 0.35) {
+        inferredMatches.push(`Tier 3 · Dynamic Break-Even Floor: Peak reached ${fmtPct(peakP)} (>= +${cfg.dynamic_breakeven_activation_pct.toFixed(1)}% arm), then closed at ${fmtPct(pnlP)} near the +${cfg.dynamic_breakeven_floor_pct.toFixed(1)}% floor.`);
+    }
+    if (cfg.trailing_stop_enabled && peakP !== null && peakP >= effBaseTsAct && ddP !== null) {
+        const refDd = activeRatchet ? Math.max(cfg.dynamic_min_drawdown_floor_pct, activeRatchet[1]) : cfg.trailing_drawdown_pct;
+        if (ddP >= refDd * 0.8) {
+            inferredMatches.push(`Tier 3 · ${activeRatchet ? 'Dynamic Ratchet' : 'Static'} Trailing Stop: Peak ${fmtPct(peakP)} drew down -${ddP.toFixed(2)}% (limit -${refDd.toFixed(2)}%).`);
+        }
+    }
+    if (cfg.stop_loss_enabled && cfg.stop_loss_hard_pct > 0 && pnlP !== null && pnlP <= -cfg.stop_loss_hard_pct + 0.35 && (holdM === null || holdM >= cfg.min_hold_minutes)) {
+        inferredMatches.push(`Tier 4a · Hard Emergency Stop-Loss: Exit P/L ${fmtPct(pnlP)} crossed -${cfg.stop_loss_hard_pct.toFixed(1)}% after ${cfg.min_hold_minutes}m grace.`);
+    } else if (cfg.stop_loss_enabled && cfg.stop_loss_pct > 0 && pnlP !== null && pnlP <= -cfg.stop_loss_pct + 0.35 && (holdM === null || holdM >= cfg.min_hold_minutes)) {
+        inferredMatches.push(`Tier 4b · Soft Stop-Loss: Exit P/L ${fmtPct(pnlP)} breached -${cfg.stop_loss_pct.toFixed(1)}% after ${cfg.min_hold_minutes}m grace.`);
+    }
+    if (cfg.stagnant_exit_enabled && holdM !== null && holdM >= cfg.stagnant_exit_minutes && pnlP !== null && pnlP >= cfg.stagnant_exit_min_pnl_pct && pnlP <= cfg.stagnant_exit_max_pnl_pct) {
+        inferredMatches.push(`Tier 5 · Stagnant Exit: Held ${fmtDurationMin(holdM)} inside [${cfg.stagnant_exit_min_pnl_pct.toFixed(1)}%, +${cfg.stagnant_exit_max_pnl_pct.toFixed(1)}%].`);
+    }
+
+    const bestMatchText = inferredMatches.length > 0
+        ? inferredMatches[0]
+        : 'Close was recorded via broker order reconciliation (or Tier 2 RSI overbought signal / manual broker exit) without an inline OptionSeller trigger string.';
+
+    return {
+        tierCode: inferredMatches.length > 0 ? 'MATCHED RULE' : 'RECONCILED',
+        title: inferredMatches.length > 0 ? 'Reconstructed Exit Rule Match (From Broker Fill + Parms)' : 'Broker-Reconciled Close',
+        loopLabel: 'At-Trade Snapshot Comparison',
+        badgeCls: inferredMatches.length > 0 ? 'bg-amber-500/20 text-amber-200 border-amber-400/60' : 'bg-slate-700/60 text-slate-200 border-slate-500/60',
+        borderCls: inferredMatches.length > 0 ? 'border-amber-500/45 bg-amber-950/15' : 'border-slate-700 bg-slate-900/60',
+        isInferred: true,
+        effectiveReason: effectiveReason || 'broker_order_reconciled',
+        headline: bestMatchText,
+        explanation: inferredMatches.length > 0
+            ? `This trade's stored tag is "${effectiveReason || 'reconciled'}" (reconciled from broker fill history), and its price trajectory & configured thresholds align directly with: ${inferredMatches.join(' ')}`
+            : `This closed trade was synced from broker order history (${effectiveReason || 'reconciled'}). No separate automated OptionSeller trigger string was attached in the current session cache — it may have been triggered by Tier 2 overbought underlying RSI, a prior-session exit rule, or a manual sell at the broker.`,
+        checks: [
+            { label: 'Tier 1 Fixed Profit Target', threshold: (cfg.profit_target_enabled && cfg.profit_target_pct > 0) ? `>= +${cfg.profit_target_pct.toFixed(1)}%` : 'Disabled', actual: `Exit ${fmtPct(pnlP)}`, met: Boolean(cfg.profit_target_enabled && pnlP !== null && pnlP >= cfg.profit_target_pct) },
+            { label: 'Tier 3 Break-Even Floor', threshold: (dynActive && cfg.dynamic_breakeven_activation_pct > 0) ? `Peak >= +${cfg.dynamic_breakeven_activation_pct.toFixed(1)}% -> Floor +${cfg.dynamic_breakeven_floor_pct.toFixed(1)}%` : 'Disabled', actual: `Peak ${fmtPct(peakP)}, Exit ${fmtPct(pnlP)}`, met: Boolean(dynActive && cfg.dynamic_breakeven_activation_pct > 0 && peakP !== null && peakP >= cfg.dynamic_breakeven_activation_pct && pnlP !== null && pnlP <= cfg.dynamic_breakeven_floor_pct + 0.35) },
+            { label: 'Tier 3 Trailing Stop', threshold: cfg.trailing_stop_enabled ? `Peak >= +${effBaseTsAct.toFixed(1)}%, DD > -${(activeRatchet ? Math.max(cfg.dynamic_min_drawdown_floor_pct, activeRatchet[1]) : cfg.trailing_drawdown_pct).toFixed(1)}%` : 'Disabled', actual: `Peak ${fmtPct(peakP)}, DD -${ddP !== null ? ddP.toFixed(2) : '0.00'}%`, met: Boolean(cfg.trailing_stop_enabled && peakP !== null && peakP >= effBaseTsAct && ddP !== null && ddP >= (activeRatchet ? Math.max(cfg.dynamic_min_drawdown_floor_pct, activeRatchet[1]) : cfg.trailing_drawdown_pct) * 0.8) },
+            { label: 'Tier 4 Stop-Loss Protection', threshold: cfg.stop_loss_enabled ? `Hard -${cfg.stop_loss_hard_pct.toFixed(1)}% / Soft -${cfg.stop_loss_pct.toFixed(1)}% (after ${cfg.min_hold_minutes}m)` : 'Disabled', actual: `Exit ${fmtPct(pnlP)}, Hold ${holdM !== null ? fmtDurationMin(holdM) : '--'}`, met: Boolean(cfg.stop_loss_enabled && pnlP !== null && pnlP <= -cfg.stop_loss_pct + 0.35) },
+        ],
+        higherTiersSkipped: inferredMatches.length > 1 ? inferredMatches.slice(1) : [],
+    };
+}
+
+function _renderClosingRulePopup(ctx, matchedSellLog = null, logLookupStatus = 'idle') {
+    const titleEl = document.getElementById('closingRulePopupTitle');
+    const subEl = document.getElementById('closingRulePopupSubtitle');
+    const bodyEl = document.getElementById('closingRulePopupBody');
+    if (!bodyEl) return;
+
+    const { selectedContract, isClosed, cfg, usingTradeSnapshot, snapMeta, liveDyn } = ctx;
+    if (!selectedContract) {
+        if (titleEl) titleEl.textContent = 'Closing Rule Explanation';
+        if (subEl) subEl.textContent = 'No contract selected — select an open or closed contract to inspect its exit rules';
+        bodyEl.innerHTML = `
+            <div class="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2.5 text-slate-300">
+                <div class="font-bold text-white text-sm">No Contract Selected</div>
+                <p class="leading-relaxed text-slate-300">Choose a <strong class="text-amber-300">[CLOSED]</strong> contract from the <strong>Contract:</strong> dropdown at the top of the Dynamic Exit Rules modal to inspect the exact rules that closed/sold it, or pick an <strong class="text-cyan-300">[OPEN]</strong> position to see its currently armed exit guards.</p>
+                <div class="pt-2 border-t border-slate-800/80 text-[11px] text-slate-400">
+                    Evaluation priority runs strictly top-down: <strong>Tier 0</strong> Friday EOD Flatten &rarr; <strong>Tier 1</strong> Fixed Profit Target &rarr; <strong>Tier 2</strong> Overbought RSI &rarr; <strong>Tier 3</strong> Dynamic Ratchet Trailing Stop &amp; Break-Even &rarr; <strong>Tier 4a</strong> Hard Stop-Loss &rarr; <strong>Tier 4b</strong> Soft Stop-Loss &rarr; <strong>Tier 5</strong> Stagnant Exit.
+                </div>
+            </div>
+        `;
+        return;
+    }
+
+    const pts = selectedContract.history || [];
+    const pnlP = safeNum(isClosed ? selectedContract.total_pnl_pct : selectedContract.pnl_pct);
+    const pnlD = safeNum(isClosed ? selectedContract.total_pnl_dollars : selectedContract.pnl_dollars);
+    const peakFromPts = pts.length ? Math.max(...pts.map((p) => safeNum(p.pnl_pct) ?? -999)) : pnlP;
+    const peakP = liveDyn && safeNum(liveDyn.peak_pnl_pct) !== null ? safeNum(liveDyn.peak_pnl_pct) : (peakFromPts > -900 ? peakFromPts : pnlP);
+    const ddP = liveDyn && safeNum(liveDyn.drawdown_pct) !== null
+        ? safeNum(liveDyn.drawdown_pct)
+        : ((peakP !== null && pnlP !== null && peakP > pnlP) ? (((1 + peakP / 100) - (1 + pnlP / 100)) / (1 + peakP / 100)) * 100 : 0);
+    const rawBuyMs = selectedContract.purchased_at_utc ? Date.parse(selectedContract.purchased_at_utc) : NaN;
+    const sellMs = isClosed && selectedContract.sold_at_utc ? Date.parse(selectedContract.sold_at_utc) : NaN;
+    const effBuyMs = rawBuyMs;
+    const holdM = isClosed
+        ? Math.max(
+            safeNum(selectedContract.hold_minutes) ?? 0,
+            (Number.isFinite(sellMs) && Number.isFinite(effBuyMs) && sellMs > effBuyMs) ? (sellMs - effBuyMs) / 60000 : 0
+        )
+        : (Number.isFinite(effBuyMs) ? Math.max(0, (Date.now() - effBuyMs) / 60000) : pts.length);
+
+    if (titleEl) {
+        titleEl.textContent = isClosed
+            ? `Closing Rule — ${selectedContract.contract}`
+            : `Live Exit Watch — ${selectedContract.contract} (Open)`;
+    }
+    if (subEl) {
+        const parmsTxt = usingTradeSnapshot
+            ? `Evaluated using At-Trade snapshot (${snapMeta.timingLabel || 'At Exit'}${snapMeta.snapId ? ` #${snapMeta.snapId.slice(0, 8)}` : ''})`
+            : 'Evaluated using Active parms.ini';
+        subEl.textContent = `${isClosed ? 'Closed trade exit audit' : 'Open position — not sold yet'} · ${parmsTxt}`;
+    }
+
+    const ep = safeNum(selectedContract.entry_price);
+    const xp = safeNum(isClosed ? selectedContract.exit_price : selectedContract.current_price);
+    const pnlCls = (pnlP ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400';
+
+    const headerGridHtml = `
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mono text-[11px]">
+            <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
+                <div class="text-[10px] text-slate-400 uppercase font-sans">Status</div>
+                <div class="font-bold mt-0.5 ${isClosed ? 'text-amber-300' : 'text-cyan-300'}">${isClosed ? 'CLOSED TRADE' : 'OPEN POSITION'}</div>
+                <div class="text-[10px] text-slate-400 mt-0.5">Hold: ${holdM !== null ? fmtDurationMin(holdM) : '--'}</div>
+            </div>
+            <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
+                <div class="text-[10px] text-slate-400 uppercase font-sans">Entry &rarr; ${isClosed ? 'Exit' : 'Mark'}</div>
+                <div class="font-bold text-white mt-0.5">${ep !== null ? `$${ep.toFixed(2)}` : '--'} &rarr; ${xp !== null ? `$${xp.toFixed(2)}` : '--'}</div>
+                <div class="text-[10px] text-slate-400 mt-0.5">Qty: ${escSvg(selectedContract.qty ?? '--')}</div>
+            </div>
+            <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
+                <div class="text-[10px] text-slate-400 uppercase font-sans">${isClosed ? 'Realized' : 'Current'} P/L</div>
+                <div class="font-bold mt-0.5 ${pnlCls}">${pnlP !== null ? (pnlP >= 0 ? '+' : '') + pnlP.toFixed(2) + '%' : '--'}</div>
+                <div class="text-[10px] ${pnlCls} mt-0.5">${pnlD !== null ? fmtSignedDollars(pnlD) : '--'}</div>
+            </div>
+            <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
+                <div class="text-[10px] text-slate-400 uppercase font-sans">Peak &amp; Drawdown</div>
+                <div class="font-bold text-emerald-300 mt-0.5">Peak ${peakP !== null ? (peakP >= 0 ? '+' : '') + peakP.toFixed(2) + '%' : '--'}</div>
+                <div class="text-[10px] text-amber-300 mt-0.5">DD -${ddP !== null ? ddP.toFixed(2) : '0.00'}%</div>
+            </div>
+        </div>
+    `;
+
+    if (!isClosed) {
+        const sb = liveDyn ? _fmtDynamicStatusBadge(liveDyn.status, cfg.dynamic_rules_mode) : { label: 'WATCHING', cls: 'bg-slate-800 text-slate-300 border-slate-700' };
+        const effDd = liveDyn ? safeNum(liveDyn.eff_ts_drawdown_pct) : null;
+        const effSl = liveDyn ? safeNum(liveDyn.eff_sl_pct) : cfg.stop_loss_pct;
+        bodyEl.innerHTML = `
+            ${headerGridHtml}
+            <div class="p-4 rounded-xl border border-cyan-500/45 bg-cyan-950/15 space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                        <span class="px-2 py-0.5 rounded border text-[10px] font-bold mono ${sb.cls}">${escSvg(sb.label)}</span>
+                        <span class="text-sm font-bold text-white">Position Still Open — No Closing Rule Has Triggered Yet</span>
+                    </div>
+                </div>
+                <p class="text-slate-300 leading-relaxed">
+                    ${selectedContract.contract} is actively held and evaluated every ${cfg.fast_pnl_exit_enabled ? '<strong>5 seconds</strong> (Tiers 0, 1, 3, 4a) and every <strong>1 minute</strong> (all Tiers 0–5)' : '<strong>1 minute</strong> (Tiers 0–5)'}.
+                    ${liveDyn && liveDyn.ratchet_armed && peakP !== null && effDd !== null ? ` Dynamic Trailing Stop is <strong class="text-emerald-300">ARMED</strong> (allowing -${effDd.toFixed(2)}% drawdown from +${peakP.toFixed(2)}% peak).` : ''}
+                    ${liveDyn && liveDyn.breakeven_armed ? ` Break-Even Floor is <strong class="text-cyan-300">ARMED at +${cfg.dynamic_breakeven_floor_pct.toFixed(1)}%</strong>.` : ''}
+                    ${effSl > 0 ? ` Soft Stop-Loss watches below <strong class="text-rose-300">-${effSl.toFixed(2)}%</strong> after ${cfg.min_hold_minutes}m grace.` : ''}
+                </p>
+            </div>
+        `;
+        return;
+    }
+
+    const analysis = _parseClosingRuleAnalysis({
+        rawReason: selectedContract.reason,
+        matchedSellLog,
+        selectedContract,
+        isClosed,
+        cfg,
+        peakP,
+        ddP,
+        pnlP,
+        holdM,
+    });
+
+    const logStatusHtml = logLookupStatus === 'loading'
+        ? `<span class="text-[10px] mono text-cyan-300">Checking option_seller log files...</span>`
+        : (matchedSellLog
+            ? `<span class="text-[10px] mono text-emerald-300">Matched OptionSeller execution log</span>`
+            : `<span class="text-[10px] mono text-slate-500">From recorded contract history</span>`);
+
+    bodyEl.innerHTML = `
+        ${headerGridHtml}
+
+        <!-- Primary Triggered Rule Card -->
+        <div class="p-4 rounded-xl border ${analysis.borderCls} space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="px-2 py-0.5 rounded border text-[10px] font-bold mono ${analysis.badgeCls}">${escSvg(analysis.tierCode)}</span>
+                    <span class="text-sm font-bold text-white">${escSvg(analysis.title)}</span>
+                </div>
+                <span class="text-[10px] mono px-2 py-0.5 rounded bg-slate-950/90 border border-slate-700 text-slate-300">${escSvg(analysis.loopLabel)}</span>
+            </div>
+            <p class="text-[12px] font-semibold text-slate-100 leading-snug">${escSvg(analysis.headline)}</p>
+            <p class="text-[11px] text-slate-300 leading-relaxed">${escSvg(analysis.explanation)}</p>
+        </div>
+
+        <!-- Condition Verification Table -->
+        <div class="rounded-xl border border-slate-800 bg-slate-950/70 overflow-hidden">
+            <div class="px-3.5 py-2 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2">
+                <span class="text-[11px] font-bold uppercase tracking-wider text-slate-200">Exit Conditions Checked</span>
+                ${logStatusHtml}
+            </div>
+            <div class="divide-y divide-slate-800/80">
+                ${analysis.checks.map((ch) => `
+                    <div class="px-3.5 py-2 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center text-[11px]">
+                        <div class="sm:col-span-4 font-semibold text-slate-200">${escSvg(ch.label)}</div>
+                        <div class="sm:col-span-4 mono text-slate-400 text-[10.5px]">Rule: <span class="text-cyan-300">${escSvg(ch.threshold)}</span></div>
+                        <div class="sm:col-span-4 mono flex items-center justify-between gap-2 text-[10.5px]">
+                            <span class="text-slate-100">${escSvg(ch.actual)}</span>
+                            <span class="px-1.5 py-0.5 rounded border font-bold text-[9px] shrink-0 ${ch.met ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' : 'bg-slate-800 text-slate-400 border-slate-700'}">${ch.met ? 'MET' : 'NO'}</span>
+                        </div>
+                    </div>
+                `).join('')}
+            </div>
+        </div>
+
+        ${analysis.higherTiersSkipped.length ? `
+            <div class="p-3 rounded-xl border border-slate-800 bg-slate-950/60 space-y-1">
+                <div class="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">${analysis.isInferred ? 'Other Evaluated Rules' : 'Higher-Priority Tiers Checked Before Exit'}</div>
+                <ul class="space-y-0.5 text-[10.5px] mono text-slate-300 list-disc list-inside">
+                    ${analysis.higherTiersSkipped.map((line) => `<li>${escSvg(line)}</li>`).join('')}
+                </ul>
+            </div>
+        ` : ''}
+
+        <!-- Audit Footer: Exact Trigger Reason, Timestamps, Order IDs & Matched Log -->
+        <div class="p-3 rounded-xl border border-slate-800 bg-slate-950/75 space-y-1.5 text-[10.5px] mono">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-slate-400">Recorded Trigger String:</span>
+                <span class="text-amber-300 break-all">${escSvg(analysis.effectiveReason || '--')}</span>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-slate-400">Bought / Sold Time:</span>
+                <span class="text-slate-200">${escSvg(fmtShortLocalTsWithSec(selectedContract.purchased_at_utc))} &rarr; ${escSvg(fmtShortLocalTsWithSec(selectedContract.sold_at_utc))} <span class="text-slate-500">(${escSvg(_fmtEtTimestamp(selectedContract.sold_at_utc))})</span></span>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-slate-400">Buy / Sell Order IDs:</span>
+                <span class="text-slate-300">${escSvg(selectedContract.buy_order_id || '--')} &rarr; ${escSvg(selectedContract.sell_order_id || '--')}</span>
+            </div>
+            ${matchedSellLog ? `
+                <div class="pt-1.5 mt-1 border-t border-slate-800/80 text-slate-300 space-y-0.5">
+                    <div class="text-emerald-300 font-semibold">Matched Log (${escSvg(matchedSellLog.decision || matchedSellLog.event || 'SELL')}) · ${escSvg(matchedSellLog.provider || '--')} · RSI ${matchedSellLog.rsi != null ? Number(matchedSellLog.rsi).toFixed(2) : '--'} · v ${matchedSellLog.velocity != null ? Number(matchedSellLog.velocity).toFixed(4) : '--'} · a ${matchedSellLog.acceleration != null ? Number(matchedSellLog.acceleration).toFixed(4) : '--'}</div>
+                    ${matchedSellLog.reason ? `<div class="text-slate-400 break-all">${escSvg(matchedSellLog.reason)}</div>` : ''}
+                </div>
+            ` : ''}
+        </div>
+    `;
+}
+
+async function openClosingRulePopup() {
+    const modal = document.getElementById('closingRulePopupModal');
+    if (!modal) return;
+    const ctx = _resolveClosingRuleSelectionContext();
+    modal.classList.remove('hidden');
+    const seq = ++_closingRulePopupSeq;
+
+    const needLogLookup = Boolean(ctx.selectedContract && ctx.isClosed && ctx.selectedContract.sold_at_utc && typeof fetch === 'function');
+    _renderClosingRulePopup(ctx, null, needLogLookup ? 'loading' : 'idle');
+
+    if (!needLogLookup) return;
+    try {
+        const sc = ctx.selectedContract;
+        const soldMs = Date.parse(sc.sold_at_utc);
+        const sym = String(sc.underlying || sc.contract || '').trim().toUpperCase();
+        if (!Number.isFinite(soldMs) || !sym) return;
+        const params = new URLSearchParams({
+            exact_symbol: sym,
+            stream: 'SELL',
+            start_ms: String(soldMs - 120000),
+            stop_ms: String(soldMs + 120000),
+            limit: '100',
+            limit_per_file: '50000',
+            _ts: String(Date.now()),
+        });
+        const res = await fetch(`/api/option-logs?${params.toString()}`, { cache: 'no-store' });
+        const data = res && res.ok ? await res.json() : null;
+        if (seq !== _closingRulePopupSeq || modal.classList.contains('hidden')) return;
+        const entries = (data && data.status === 'ok' && Array.isArray(data.entries)) ? data.entries : [];
+        const targetCon = String(sc.contract || '').trim().toUpperCase();
+        const sellMatches = entries.filter((e) => {
+            const con = String(e.contract || '').trim().toUpperCase();
+            if (con && targetCon && con !== targetCon) return false;
+            const dec = String(e.decision || e.event || '').toUpperCase();
+            return dec.includes('QUALIFIED') || dec.includes('ORDER') || dec.includes('SUBMITTED') || dec.includes('SELL');
+        });
+        sellMatches.sort((a, b) => {
+            const pa = String(a.decision || a.event || '').toUpperCase().includes('QUALIFIED') ? 0 : 1;
+            const pb = String(b.decision || b.event || '').toUpperCase().includes('QUALIFIED') ? 0 : 1;
+            if (pa !== pb) return pa - pb;
+            const da = Math.abs((Number(a.timestamp_epoch_ms) || 0) - soldMs);
+            const db = Math.abs((Number(b.timestamp_epoch_ms) || 0) - soldMs);
+            return da - db;
+        });
+        const matchedSellLog = sellMatches[0] || entries[0] || null;
+        _renderClosingRulePopup(_resolveClosingRuleSelectionContext(), matchedSellLog, 'done');
+    } catch (_) {
+        if (seq === _closingRulePopupSeq && !modal.classList.contains('hidden')) {
+            _renderClosingRulePopup(_resolveClosingRuleSelectionContext(), null, 'done');
+        }
+    }
+}
+
 
 
 
