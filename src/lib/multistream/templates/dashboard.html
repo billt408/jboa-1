@@ -23,16 +23,16 @@
                         K
                     </button>
                     <div class="min-w-0">
-                        <h1 class="text-sm sm:text-base font-bold tracking-tight text-white whitespace-nowrap">RSI & Price Kinematics Engine</h1>
-                        <p class="text-[11px] text-slate-400 truncate">Multi-Stream Aggregation &bull; 1m Velocities &bull; Accelerations &bull; Dynamic Phase Regimes</p>
+                        <h1 id="mainHeaderTitle" class="text-sm sm:text-base font-bold tracking-tight text-white whitespace-nowrap">RSI &amp; Price Kinematics Engine</h1>
+                        <p id="mainHeaderSubtitle" class="text-[11px] text-slate-400 truncate">Multi-Stream Aggregation &bull; 1m Velocities &bull; Accelerations &bull; Dynamic Phase Regimes</p>
                     </div>
                 </div>
 
                 <div id="workspaceHeaderBreadcrumb" class="hidden flex items-center gap-2 shrink-0">
-                    <span id="workspaceActiveLabel" class="text-[11px] mono text-slate-400 hidden sm:inline whitespace-nowrap"></span>
-                    <button id="hubBackNavBtn" type="button" onclick="openWorkspaceView('hub')" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-100 hover:text-white border border-slate-700 hover:border-cyan-500/50 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5 whitespace-nowrap shrink-0" title="Return to Main Panel">
+                    <span id="workspaceActiveLabel" class="hidden"></span>
+                    <button id="hubBackNavBtn" type="button" onclick="openWorkspaceView('hub')" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-100 hover:text-white border border-slate-700 hover:border-cyan-500/50 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5 whitespace-nowrap shrink-0" title="Back to Main Panel">
                         <svg class="w-3.5 h-3.5 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" /></svg>
-                        Main Panel
+                        <span>Back to Main Panel</span>
                     </button>
                 </div>
             </div>
@@ -50,9 +50,14 @@
                         <span id="displayTzBadge" class="mono font-semibold text-cyan-300">__DISPLAY_TZ_LABEL__</span>
                     </div>
 
-                    <div class="flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs whitespace-nowrap">
+                    <div class="flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs whitespace-nowrap" title="Time remaining until next 1-minute bar close">
                         <span class="text-slate-400">Next Minute:</span>
                         <span id="minuteCountdown" class="mono font-semibold text-amber-300">--s</span>
+                    </div>
+
+                    <div id="fastPollCountdownChip" class="flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs whitespace-nowrap" title="Countdown to next broker position &amp; live 5s option tick poll">
+                        <span id="fastPollCountdownLabel" class="text-slate-400">Poll:</span>
+                        <span id="fastPollCountdown" class="mono font-semibold text-cyan-300">--s</span>
                     </div>
                 </div>
 
@@ -121,6 +126,67 @@
                     </div>
                 </div>
             </div>
+
+            <!-- Row 3A: Symbol/Option Price Tracker Informational Line (directly below Run: line) -->
+            <div id="trackerHeaderInfoBar" class="hidden pt-2 border-t border-slate-800/70 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                <div class="flex items-center gap-1.5 whitespace-nowrap">
+                    <span class="text-slate-400">Tracked Symbols:</span>
+                    <span id="wsTrackerUniqueCount" class="mono font-bold text-white tabular-nums">0</span>
+                </div>
+                <span class="text-slate-700 hidden sm:inline">&middot;</span>
+                <div class="flex items-center gap-1.5 whitespace-nowrap">
+                    <span class="text-slate-400">Provider Streams:</span>
+                    <span id="wsTrackerStreamsCount" class="mono font-bold text-indigo-300 tabular-nums">0</span>
+                </div>
+                <span class="text-slate-700 hidden sm:inline">&middot;</span>
+                <div class="flex items-center gap-1.5 whitespace-nowrap">
+                    <span class="text-slate-400">Regimes:</span>
+                    <span id="wsTrackerRegimeSplit" class="mono font-semibold text-slate-200 tabular-nums">0B / 0S / 0N</span>
+                </div>
+                <span class="text-slate-700 hidden sm:inline">&middot;</span>
+                <div class="flex items-center gap-1.5 whitespace-nowrap">
+                    <span class="text-slate-400">Peak RSI Velocity:</span>
+                    <span id="wsTrackerPeakRsi" class="mono font-bold text-emerald-400 tabular-nums">--</span>
+                </div>
+                <span class="text-slate-700 hidden sm:inline">&middot;</span>
+                <div class="flex items-center gap-1.5 whitespace-nowrap">
+                    <span class="text-slate-400">Peak Price Velocity:</span>
+                    <span id="wsTrackerPeakPrice" class="mono font-bold text-cyan-300 tabular-nums">--</span>
+                </div>
+                <span class="text-slate-700 hidden lg:inline">&middot;</span>
+                <div class="flex items-center gap-1.5 whitespace-nowrap">
+                    <span class="text-slate-400">Max Accel:</span>
+                    <span id="wsTrackerMaxAccel" class="mono font-bold text-cyan-300 tabular-nums">--</span>
+                </div>
+                <span class="text-slate-700 hidden lg:inline">&middot;</span>
+                <div class="flex items-center gap-1.5 whitespace-nowrap">
+                    <span class="text-slate-400">Queue / Late:</span>
+                    <span id="wsTrackerQueueLate" class="mono font-semibold text-slate-300 tabular-nums">0 / 0</span>
+                </div>
+            </div>
+
+            <!-- Row 3B: Contract Details Informational Line (directly below Run: line) -->
+            <div id="contractHeaderInfoBar" class="hidden pt-2 border-t border-slate-800/70 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                <div class="flex items-center gap-1.5 whitespace-nowrap">
+                    <span class="text-slate-400">Open Contracts:</span>
+                    <span id="wsContractOpenCount" class="mono font-bold text-cyan-300 tabular-nums">0</span>
+                </div>
+                <span class="text-slate-700 hidden sm:inline">&middot;</span>
+                <div class="flex items-center gap-1.5 whitespace-nowrap">
+                    <span class="text-slate-400">Open P/L:</span>
+                    <span id="wsContractOpenDelta" class="mono font-semibold text-slate-300 tabular-nums">--</span>
+                </div>
+                <span class="text-slate-700 hidden sm:inline">&middot;</span>
+                <div class="flex items-center gap-1.5 whitespace-nowrap">
+                    <span class="text-slate-400">Closed Trades:</span>
+                    <span id="wsContractClosedCount" class="mono font-bold text-amber-300 tabular-nums">0</span>
+                </div>
+                <span class="text-slate-700 hidden sm:inline">&middot;</span>
+                <div class="flex items-center gap-1.5 whitespace-nowrap">
+                    <span class="text-slate-400">Realized P/L:</span>
+                    <span id="wsContractClosedDelta" class="mono font-semibold text-slate-300 tabular-nums">--</span>
+                </div>
+            </div>
         </div>
     </header>
 
@@ -142,7 +208,7 @@
                         <div class="flex items-start justify-between gap-3">
                             <div class="min-w-0">
                                 <div class="text-xs font-medium text-cyan-400">Stream &amp; Kinematics Workspace</div>
-                                <h2 class="text-lg font-bold text-white tracking-tight mt-0.5 group-hover:text-cyan-200 transition">Symbol / Option Price Tracker</h2>
+                                <h2 class="text-lg font-bold text-white tracking-tight mt-0.5 group-hover:text-cyan-200 transition">Symbol/Option Price Tracker</h2>
                                 <p class="text-xs text-slate-400 mt-1">Cross-provider price kinematics, 4-quadrant velocity/acceleration regimes, and 1m RSI projections.</p>
                             </div>
                             <span class="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800/90 group-hover:bg-cyan-500/15 text-slate-200 group-hover:text-cyan-200 border border-slate-700/80 group-hover:border-cyan-500/40 text-xs font-semibold transition whitespace-nowrap">
@@ -319,7 +385,7 @@
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                             <div onclick="openOptionDrilldown('buyer')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer');}" class="group cursor-pointer p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 hover:border-cyan-500/50 hover:bg-slate-900/80 transition space-y-1">
                                 <div class="flex justify-between items-center gap-2">
-                                    <span class="text-slate-300 group-hover:text-white shrink-0 font-medium">Option Buyer (1m Sync)</span>
+                                    <span class="text-slate-300 group-hover:text-white shrink-0 font-medium">Option Buyer (<span id="hubOptionBuyerSyncTag">1m Sync</span>)</span>
                                     <span id="hubOptionBuyerStatus" class="mono font-semibold text-slate-200 truncate text-right min-w-0">not_loaded</span>
                                 </div>
                                 <div class="flex justify-between items-center text-[10px] mono">
@@ -443,91 +509,185 @@
         </section>
 
         <!-- ========================================================================================= -->
-        <!-- PHASE 2 WORKSPACE SHELL: SYMBOL / OPTION PRICE TRACKER                                    -->
+        <!-- WORKSPACE: SYMBOL/OPTION PRICE TRACKER                                                    -->
         <!-- ========================================================================================= -->
         <section id="trackerWorkspacePanel" class="hidden space-y-5">
-            <div class="bg-slate-900/60 border border-slate-800/90 rounded-2xl p-6 space-y-5">
-                <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
-                    <div>
-                        <div class="text-xs font-medium text-cyan-400">Phase 2 Workspace</div>
-                        <h2 class="text-xl font-bold text-white tracking-tight mt-0.5">Symbol / Option Price Tracker</h2>
-                        <p class="text-xs text-slate-400 mt-1">Dedicated Symbol &amp; Option Price Tracker workflow is queued for Phase 2 implementation.</p>
-                    </div>
-                    <div class="flex flex-wrap items-center gap-2">
-                        <button type="button" onclick="openWorkspaceView('legacy')" class="px-3.5 py-2 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-200 border border-indigo-500/40 text-xs font-semibold transition whitespace-nowrap">
-                            View Legacy Kinematics Table
-                        </button>
-                        <button type="button" onclick="openWorkspaceView('hub')" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 text-xs font-semibold transition whitespace-nowrap">
-                            &larr; Back to Main Panel
-                        </button>
-                    </div>
-                </div>
-
-                <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
-                    <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
-                        <div class="text-slate-400">Tracked Symbols</div>
-                        <div id="wsTrackerUniqueCount" class="mono text-2xl font-extrabold text-white mt-1">0</div>
-                    </div>
-                    <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
-                        <div class="text-slate-400">Provider Streams</div>
-                        <div id="wsTrackerStreamsCount" class="mono text-2xl font-extrabold text-indigo-300 mt-1">0</div>
-                    </div>
-                    <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
-                        <div class="text-slate-400">Peak RSI Velocity</div>
-                        <div id="wsTrackerPeakRsi" class="mono text-2xl font-extrabold text-emerald-400 mt-1">--</div>
-                    </div>
-                    <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
-                        <div class="text-slate-400">Peak Price Velocity</div>
-                        <div id="wsTrackerPeakPrice" class="mono text-2xl font-extrabold text-cyan-300 mt-1">--</div>
-                    </div>
-                </div>
-            </div>
+            <div id="trackerKinematicsMount" class="space-y-5"></div>
         </section>
 
         <!-- ========================================================================================= -->
-        <!-- PHASE 3 WORKSPACE SHELL: CONTRACT DETAILS                                                 -->
+        <!-- WORKSPACE: CONTRACT DETAILS (EXECUTION & POSITION LIFECYCLE)                              -->
         <!-- ========================================================================================= -->
         <section id="contractWorkspacePanel" class="hidden space-y-5">
-            <div class="bg-slate-900/60 border border-slate-800/90 rounded-2xl p-6 space-y-5">
-                <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
-                    <div>
-                        <div class="text-xs font-medium text-amber-400">Phase 3 Workspace</div>
-                        <h2 class="text-xl font-bold text-white tracking-tight mt-0.5">Contract Details</h2>
-                        <p class="text-xs text-slate-400 mt-1">Dedicated Contract Details workflow is queued for Phase 3 implementation. Existing drilldowns remain available below.</p>
+            <div class="bg-slate-900/65 border border-slate-800/90 rounded-2xl overflow-hidden shadow-xl">
+                <!-- Panel Action Bar -->
+                <div class="px-5 py-3.5 bg-slate-950/65 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+                    <div class="flex flex-wrap items-center gap-3 min-w-0">
+                        <span class="text-sm font-bold text-white tracking-tight">Execution &amp; Position Monitor</span>
+                        <span class="text-slate-700 hidden sm:inline">|</span>
+                        <div class="flex items-center gap-2 mono text-xs">
+                            <span id="wsContractAcctProviderBadge" class="text-indigo-300 font-semibold uppercase">--</span>
+                            <span class="text-slate-600">&middot;</span>
+                            <span id="wsContractAcctNumberVal" class="font-semibold text-slate-300">--</span>
+                        </div>
                     </div>
-                    <div class="flex flex-wrap items-center gap-2">
-                        <button type="button" onclick="openOptionDrilldown('buyer')" class="px-3.5 py-2 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/35 text-cyan-200 border border-cyan-500/40 text-xs font-semibold transition whitespace-nowrap">
-                            Option Buyer (Open)
-                        </button>
-                        <button type="button" onclick="openOptionDrilldown('seller')" class="px-3.5 py-2 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 text-amber-200 border border-amber-500/40 text-xs font-semibold transition whitespace-nowrap">
-                            Option Seller (Closed)
-                        </button>
-                        <button type="button" onclick="openDynamicExitRulesModal()" class="px-3.5 py-2 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-200 border border-indigo-500/40 text-xs font-semibold transition whitespace-nowrap">
-                            Visualize Parms
-                        </button>
-                        <button type="button" onclick="openWorkspaceView('hub')" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 text-xs font-semibold transition whitespace-nowrap">
-                            &larr; Back to Main Panel
+
+                    <div class="flex flex-wrap items-center gap-2 shrink-0">
+                        <div id="contractPanelActionsWrap" class="relative" data-action-menu-wrap="contractPanelActionsMenu">
+                            <button id="btnContractPanelActions" type="button" onclick="toggleActionMenu('contractPanelActionsMenu', event)" aria-haspopup="menu" aria-expanded="false" class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 hover:border-cyan-500/50 text-xs font-semibold transition inline-flex items-center gap-2 whitespace-nowrap">
+                                <svg class="w-3.5 h-3.5 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h7" /></svg>
+                                <span>Contract Actions</span>
+                                <span class="text-[10px] text-cyan-300">&#9662;</span>
+                            </button>
+                            <div id="contractPanelActionsMenu" data-action-menu role="menu" class="hidden absolute right-0 mt-1.5 w-64 rounded-xl bg-slate-950 border border-slate-700/90 shadow-2xl shadow-black/80 py-1.5 z-[85] text-xs">
+                                <button type="button" role="menuitem" onclick="closeAllActionMenus(); openOptionDrilldown('buyer')" class="w-full text-left px-3.5 py-2 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition">
+                                    <span>Inspect Open Contracts</span>
+                                    <span class="text-[10px] mono text-slate-500 shrink-0">Option Buyer</span>
+                                </button>
+                                <button type="button" role="menuitem" onclick="closeAllActionMenus(); openOptionDrilldown('seller')" class="w-full text-left px-3.5 py-2 text-amber-300 hover:bg-amber-600/20 hover:text-white flex items-center justify-between gap-2 transition">
+                                    <span>Inspect Closed Contracts</span>
+                                    <span class="text-[10px] mono text-slate-500 shrink-0">Option Seller</span>
+                                </button>
+                                <button type="button" role="menuitem" onclick="closeAllActionMenus(); openDynamicExitRulesModal()" class="w-full text-left px-3.5 py-2 text-indigo-300 hover:bg-indigo-600/20 hover:text-white flex items-center justify-between gap-2 transition">
+                                    <span>Visualize Parms</span>
+                                    <span class="text-[10px] mono text-slate-500 shrink-0">parms.ini</span>
+                                </button>
+                                <button type="button" role="menuitem" onclick="closeAllActionMenus(); openOptionLogsPanel('')" class="w-full text-left px-3.5 py-2 text-emerald-300 hover:bg-emerald-600/20 hover:text-white flex items-center justify-between gap-2 transition">
+                                    <span>Buy / Sell Decision Log</span>
+                                    <span class="text-[10px] mono text-slate-500 shrink-0">audit</span>
+                                </button>
+                                <button id="wsContractBtnAnalyzeDay" type="button" role="menuitem" onclick="closeAllActionMenus(); openAnalyzeDayModal()" class="hidden w-full text-left px-3.5 py-2 text-amber-200 hover:bg-amber-600/20 hover:text-white flex items-center justify-between gap-2 transition">
+                                    <span>Analyze Trades</span>
+                                    <span class="text-[10px] mono text-slate-500 shrink-0">range</span>
+                                </button>
+                                <button type="button" role="menuitem" onclick="closeAllActionMenus(); refreshOptionHistoryFromAlpaca()" class="w-full text-left px-3.5 py-2 border-t border-slate-800/80 mt-1 text-slate-200 hover:bg-slate-800/90 hover:text-white flex items-center justify-between gap-2 transition">
+                                    <span>Sync Broker History</span>
+                                    <span class="text-[10px] mono text-slate-500 shrink-0">backfill</span>
+                                </button>
+                                <button type="button" role="menuitem" onclick="closeAllActionMenus(); fetchAllData(true)" class="w-full text-left px-3.5 py-2 text-slate-200 hover:bg-slate-800/90 hover:text-white flex items-center justify-between gap-2 transition">
+                                    <span>Refresh Telemetry</span>
+                                    <span class="text-[10px] mono text-slate-500 shrink-0">sync</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <button type="button" onclick="openWorkspaceView('hub')" class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 hover:text-white border border-slate-700 hover:border-cyan-500/50 text-xs font-semibold transition inline-flex items-center gap-1.5 whitespace-nowrap" title="Back to Main Panel">
+                            <svg class="w-3.5 h-3.5 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" /></svg>
+                            <span>Back to Main Panel</span>
                         </button>
                     </div>
                 </div>
 
-                <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
-                    <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
-                        <div class="text-slate-400">Open Contracts</div>
-                        <div id="wsContractOpenCount" class="mono text-2xl font-extrabold text-cyan-300 mt-1">0</div>
+                <!-- Zone 1: Position Monitor Telemetry Strip -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-800/80 border-b border-slate-800/80 text-xs">
+                    <div class="px-5 py-3.5 flex items-center justify-between gap-3">
+                        <span class="text-slate-400">Position Monitor</span>
+                        <span id="wsContractPosMonitorStatus" class="mono font-semibold text-slate-200">not_loaded</span>
                     </div>
-                    <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
-                        <div class="text-slate-400">Open P/L</div>
-                        <div id="wsContractOpenDelta" class="mono text-xl font-bold text-slate-200 mt-1 truncate">--</div>
+                    <div class="px-5 py-3.5 flex items-center justify-between gap-3">
+                        <span class="text-slate-400 shrink-0">Last Telemetry Poll</span>
+                        <span id="wsContractPosMonitorLastPoll" class="mono text-[11px] text-slate-300 text-right truncate">--</span>
                     </div>
-                    <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
-                        <div class="text-slate-400">Closed Trades</div>
-                        <div id="wsContractClosedCount" class="mono text-2xl font-extrabold text-amber-300 mt-1">0</div>
+                    <div class="px-5 py-3.5 flex items-center justify-between gap-3">
+                        <span class="text-slate-400">Active Equity Positions</span>
+                        <span id="wsContractPosMonitorEquity" class="mono font-bold text-sm text-slate-200 tabular-nums">0</span>
                     </div>
-                    <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
-                        <div class="text-slate-400">Realized P/L</div>
-                        <div id="wsContractClosedDelta" class="mono text-xl font-bold text-slate-200 mt-1 truncate">--</div>
+                    <div class="px-5 py-3.5 flex items-center justify-between gap-3">
+                        <span class="text-slate-400">Active Option Positions</span>
+                        <span id="wsContractPosMonitorOption" class="mono font-bold text-sm text-slate-200 tabular-nums">0</span>
                     </div>
+                </div>
+                <div id="wsContractPosMonitorErrorRow" class="hidden px-5 py-2 bg-rose-950/40 border-b border-rose-800/60 text-[11px] font-mono text-rose-300 break-words"></div>
+
+                <!-- Zone 2: Option Buyer & Option Seller Side-by-Side Execution Blocks -->
+                <div class="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-800/80 border-b border-slate-800/80">
+                    <!-- Option Buyer -->
+                    <div onclick="openOptionDrilldown('buyer')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer');}" class="group cursor-pointer p-5 hover:bg-slate-800/30 transition space-y-3">
+                        <div class="flex items-center justify-between gap-3">
+                            <div class="text-sm font-bold text-white group-hover:text-cyan-200 transition">
+                                Option Buyer (<span id="wsContractOptionBuyerSyncTag">1m Sync</span>)
+                            </div>
+                            <span id="wsContractOptionBuyerStatus" class="mono text-xs font-semibold text-slate-200 truncate text-right min-w-0">not_loaded</span>
+                        </div>
+                        <div class="flex items-center justify-between gap-3 text-xs mono">
+                            <span id="wsContractOptionBuyerContractsCount" class="text-slate-300">0 open contracts</span>
+                            <span class="text-right"><span id="wsContractOptionBuyerValueDelta" class="text-slate-400">Click to inspect</span></span>
+                        </div>
+                        <div class="divide-y divide-slate-800/60 border-t border-slate-800/70 text-xs mono">
+                            <div class="py-2 flex items-center justify-between gap-3">
+                                <span class="text-slate-400">Overall</span>
+                                <span id="wsContractOptionBuyerOverallCounts" class="text-slate-200 tabular-nums">0 open &middot; 0 buys</span>
+                            </div>
+                            <div class="py-2 flex items-center justify-between gap-3">
+                                <span class="text-slate-400">This Run</span>
+                                <span id="wsContractOptionBuyerRunCounts" class="text-cyan-300 tabular-nums">0 open &middot; 0 buys &middot; 0 dry</span>
+                            </div>
+                            <div class="py-2 flex items-center justify-between gap-3">
+                                <span class="text-slate-400">Last Order</span>
+                                <span id="wsContractOptionBuyerLast" class="text-cyan-300 truncate max-w-[240px] text-right">--</span>
+                            </div>
+                        </div>
+                        <div id="wsContractOptionBuyerErrorRow" class="hidden px-3 py-2 rounded-lg bg-rose-950/40 border border-rose-800/60 text-[11px] font-mono text-rose-300 break-words"></div>
+                    </div>
+
+                    <!-- Option Seller -->
+                    <div onclick="openOptionDrilldown('seller')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('seller');}" class="group cursor-pointer p-5 hover:bg-slate-800/30 transition space-y-3">
+                        <div class="flex items-center justify-between gap-3">
+                            <div class="text-sm font-bold text-white group-hover:text-amber-200 transition">
+                                Option Seller (1m Sync)
+                            </div>
+                            <span id="wsContractOptionSellerStatus" class="mono text-xs font-semibold text-slate-200 truncate text-right min-w-0">not_loaded</span>
+                        </div>
+                        <div class="flex items-center justify-between gap-3 text-xs mono">
+                            <span id="wsContractOptionSellerContractsCount" class="text-slate-300">0 closed contracts</span>
+                            <span class="text-right"><span id="wsContractOptionSellerValueDelta" class="text-slate-400">Click to inspect</span></span>
+                        </div>
+                        <div class="divide-y divide-slate-800/60 border-t border-slate-800/70 text-xs mono">
+                            <div class="py-2 flex items-center justify-between gap-3">
+                                <span class="text-slate-400">Overall</span>
+                                <span id="wsContractOptionSellerOverallCounts" class="text-slate-200 tabular-nums">0 closed &middot; 0 sells</span>
+                            </div>
+                            <div class="py-2 flex items-center justify-between gap-3">
+                                <span class="text-slate-400">This Run</span>
+                                <span id="wsContractOptionSellerRunCounts" class="text-amber-300 tabular-nums">0 closed &middot; 0 sells &middot; 0 dry</span>
+                            </div>
+                            <div class="py-2 flex items-center justify-between gap-3">
+                                <span class="text-slate-400">Last Sell</span>
+                                <span id="wsContractOptionSellerLast" class="text-amber-300 truncate max-w-[240px] text-right">--</span>
+                            </div>
+                        </div>
+                        <div id="wsContractOptionSellerErrorRow" class="hidden px-3 py-2 rounded-lg bg-rose-950/40 border border-rose-800/60 text-[11px] font-mono text-rose-300 break-words"></div>
+                    </div>
+                </div>
+
+                <!-- Zone 3: Active Stop Loss Watches & Peak Profit Guard Strip -->
+                <div class="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-800/80 text-xs">
+                    <div class="px-5 py-3.5 flex items-center justify-between gap-3">
+                        <span class="text-slate-300 font-medium shrink-0">Stop Loss Watches</span>
+                        <span id="wsContractOptionSellerStopLoss" class="mono text-rose-300 text-right truncate">0 active</span>
+                    </div>
+                    <div class="px-5 py-3.5 flex items-center justify-between gap-3">
+                        <span class="text-slate-300 font-medium shrink-0">Peak Profit Guard</span>
+                        <span id="wsContractOptionSellerPeakProfit" class="mono text-emerald-300 text-right truncate">0 tracked</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Zone 4: Live Open & Closed Contracts Quick Ledger -->
+            <div id="wsContractLedgerSection" class="bg-slate-900/55 border border-slate-800/90 rounded-2xl overflow-hidden">
+                <div class="px-5 py-3 bg-slate-950/55 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+                    <div class="inline-flex rounded-lg bg-slate-900 p-0.5 border border-slate-800 text-xs font-semibold">
+                        <button id="wsContractTabOpen" type="button" onclick="setContractWorkspaceLedgerTab('open')" class="px-3 py-1 rounded-md bg-cyan-600 text-white transition">
+                            Open Contracts (<span id="wsContractTabOpenCount">0</span>)
+                        </button>
+                        <button id="wsContractTabClosed" type="button" onclick="setContractWorkspaceLedgerTab('closed')" class="px-3 py-1 rounded-md text-slate-400 hover:text-white transition">
+                            Closed Contracts (<span id="wsContractTabClosedCount">0</span>)
+                        </button>
+                    </div>
+                    <span id="wsContractLedgerHint" class="text-[11px] mono text-slate-400">Click any contract row to open full chart drill-down &amp; exit ladder</span>
+                </div>
+                <div id="wsContractLedgerBody" class="overflow-x-auto">
+                    <div class="px-5 py-8 text-center text-xs text-slate-500 mono">Loading contract positions &amp; closed trades...</div>
                 </div>
             </div>
         </section>
@@ -598,6 +758,10 @@
                 </div>
             </div>
         </div>
+
+        <!-- Shared Kinematics Matrix, Instruments Table & Deep-Dive Inspector (shown in Tracker & Legacy) -->
+        <div id="legacyKinematicsMount">
+        <div id="kinematicsSharedHost" class="space-y-5">
 
         <!-- 4-Quadrant Kinematics Matrix Grid -->
         <div class="bg-slate-900/40 border border-slate-800/80 rounded-2xl p-4">
@@ -1012,6 +1176,9 @@
                     </div>
                 </div>
             </div>
+        </div><!-- End #bottomInspectorSection -->
+        </div><!-- End #kinematicsSharedHost -->
+        </div><!-- End #legacyKinematicsMount -->
 
             <!-- Section 2: Emitted Minute Summaries Log & Position Monitor (2 cols) -->
             <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -1107,7 +1274,7 @@
                         <div onclick="openOptionDrilldown('buyer')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer');}" class="group cursor-pointer p-2 rounded-xl bg-slate-950/50 border border-slate-800/80 hover:border-cyan-500/50 hover:bg-slate-900/80 transition space-y-1">
                             <div class="flex justify-between items-center gap-2">
                                 <span class="text-slate-300 group-hover:text-white shrink-0 flex items-center gap-1.5 font-medium">
-                                    Option Buyer (1m Sync)
+                                    Option Buyer (<span id="optionBuyerSyncTag">1m Sync</span>)
                                     <span class="text-[9px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-semibold uppercase tracking-wide">Open &#9656;</span>
                                 </span>
                                 <span id="optionBuyerStatus" class="mono font-semibold text-slate-200 truncate text-right min-w-0">not_loaded</span>
@@ -1237,7 +1404,6 @@
                     </div>
                 </div>
             </div>
-        </div>
         </div><!-- End #legacyMainPanel -->
     </main>
 
@@ -1312,9 +1478,13 @@
                                 Closed Contracts (<span id="optTabClosedCount">0</span>)
                             </button>
                         </div>
-                        <div class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-400 inline-flex items-center gap-1.5" title="Time remaining until next 1-minute finalization">
+                        <div class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-400 inline-flex items-center gap-1.5" title="Time remaining until next 1-minute bar close">
                             <span>Next Minute:</span>
                             <span id="optDrilldownMinuteCountdown" class="mono font-semibold text-amber-300">--s</span>
+                        </div>
+                        <div class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-400 inline-flex items-center gap-1.5" title="Countdown to next live 5s tick / position monitor poll">
+                            <span id="optDrilldownPollLabel">Poll:</span>
+                            <span id="optDrilldownPollCountdown" class="mono font-semibold text-cyan-300">--s</span>
                         </div>
                     </div>
 
@@ -1427,9 +1597,13 @@
                                 <button id="btnDynExitParmsLive" type="button" onclick="setDynamicExitMapParmsSource('live')" class="px-2 py-0.5 rounded font-semibold transition bg-cyan-600/25 text-cyan-200 border border-cyan-500/40">Active parms.ini</button>
                             </div>
                         </div>
-                        <div class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-400 inline-flex items-center gap-1.5" title="Time remaining until next 1-minute bar finalization">
+                        <div class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-400 inline-flex items-center gap-1.5" title="Time remaining until next 1-minute bar close">
                             <span>Next Minute:</span>
                             <span id="dynExitMapMinuteCountdown" class="mono font-semibold text-amber-300">--s</span>
+                        </div>
+                        <div class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-400 inline-flex items-center gap-1.5" title="Countdown to next live 5s tick / position monitor poll">
+                            <span id="dynExitMapPollLabel">Poll:</span>
+                            <span id="dynExitMapPollCountdown" class="mono font-semibold text-cyan-300">--s</span>
                         </div>
                         <span id="dynExitMapSyncBadge" class="text-[10px] mono px-2 py-0.5 rounded bg-emerald-950/50 text-emerald-300 border border-emerald-700/50">1m live sync</span>
                         <button type="button" onclick="refreshDynamicExitRulesModal()" class="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/40 text-[11px] font-semibold transition">

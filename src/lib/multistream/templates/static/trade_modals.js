@@ -319,6 +319,8 @@ async function openOptionDrilldown(mode = 'buyer', focusContract = null) {
     optionDrilldownMode = nextMode;
     if (focusContract && nextMode === 'buyer') {
         selectedBuyerContract = String(focusContract);
+    } else if (focusContract && nextMode === 'seller') {
+        selectedSellerTradeId = String(focusContract);
     }
     const modal = document.getElementById('optionDrilldownModal');
     if (modal) modal.classList.remove('hidden');
@@ -1556,9 +1558,120 @@ async function fetchOptionHistory() {
         if (res.ok && data && data.status === 'ok') {
             latestOptionHistory = data;
             renderOptionDrilldown();
+            if (typeof renderContractWorkspaceLedger === 'function') renderContractWorkspaceLedger();
         }
     } catch (err) {
         console.error('Option history fetch error:', err);
+    }
+}
+
+let contractWorkspaceLedgerTab = 'open'; // 'open' | 'closed'
+
+function setContractWorkspaceLedgerTab(tab) {
+    window._wsContractLedgerTabLocked = true;
+    contractWorkspaceLedgerTab = tab === 'closed' ? 'closed' : 'open';
+    renderContractWorkspaceLedger();
+}
+
+function renderContractWorkspaceLedger() {
+    const body = document.getElementById('wsContractLedgerBody');
+    const tabOpen = document.getElementById('wsContractTabOpen');
+    const tabClosed = document.getElementById('wsContractTabClosed');
+    const openCntEl = document.getElementById('wsContractTabOpenCount');
+    const closedCntEl = document.getElementById('wsContractTabClosedCount');
+    if (!body) return;
+
+    if (!latestOptionHistory) {
+        if (typeof fetchOptionHistory === 'function') fetchOptionHistory();
+        return;
+    }
+
+    const openList = latestOptionHistory.open_contracts || [];
+    const closedList = latestOptionHistory.closed_contracts || [];
+    if (openCntEl) openCntEl.textContent = String(openList.length);
+    if (closedCntEl) closedCntEl.textContent = String(closedList.length);
+
+    if (contractWorkspaceLedgerTab === 'open' && openList.length === 0 && closedList.length > 0 && !window._wsContractLedgerTabLocked) {
+        contractWorkspaceLedgerTab = 'closed';
+    }
+    const isOpenTab = contractWorkspaceLedgerTab !== 'closed';
+    if (tabOpen && tabClosed) {
+        tabOpen.className = isOpenTab
+            ? 'px-3 py-1 rounded-md bg-cyan-600 text-white transition'
+            : 'px-3 py-1 rounded-md text-slate-400 hover:text-white transition';
+        tabClosed.className = !isOpenTab
+            ? 'px-3 py-1 rounded-md bg-amber-600 text-white transition'
+            : 'px-3 py-1 rounded-md text-slate-400 hover:text-white transition';
+    }
+
+    const items = isOpenTab ? openList : closedList;
+    if (items.length === 0) {
+        const nextHtml = `<div class="px-5 py-8 text-center text-xs text-slate-500 mono">No ${isOpenTab ? 'open option contracts' : 'closed round-trip contracts'} recorded yet.</div>`;
+        if (body.dataset.lastHtml !== nextHtml) {
+            body.innerHTML = nextHtml;
+            body.dataset.lastHtml = nextHtml;
+        }
+        return;
+    }
+
+    const rowsHtml = items.map(c => {
+        const key = isOpenTab ? c.contract : c.trade_id;
+        const mode = isOpenTab ? 'buyer' : 'seller';
+        const entryP = safeNum(c.entry_price) ?? 0;
+        const exitOrCur = safeNum(isOpenTab ? c.current_price : c.exit_price) ?? 0;
+        const pnlD = safeNum(isOpenTab ? c.pnl_dollars : c.total_pnl_dollars) ?? 0;
+        const pnlP = safeNum(isOpenTab ? c.pnl_pct : c.total_pnl_pct) ?? 0;
+        const pos = pnlD >= 0;
+        const buyTime = c.purchased_at_utc || c.purchased_minute_utc || '';
+        const sellTime = !isOpenTab ? (c.sold_at_utc || c.closed_at_utc || '') : '';
+        const reason = isOpenTab ? (c.buy_reason || 'Entry recorded') : (c.sell_reason || 'Closed');
+        const spec = c.strike ? `${c.underlying || ''} $${Number(c.strike).toFixed(c.strike % 1 === 0 ? 0 : 2)} ${c.right || ''}` : (c.underlying || '--');
+
+        return `
+            <tr onclick="openOptionDrilldown('${mode}', '${escSvg(key)}')" class="hover:bg-slate-800/40 border-b border-slate-800/60 cursor-pointer transition">
+                <td class="px-4 py-2.5 whitespace-nowrap">
+                    <div class="mono font-bold text-white">${escSvg(c.contract)}</div>
+                    <div class="text-[10.5px] mono text-slate-400">${escSvg(spec)} &middot; x${c.qty || 1}${c.expiry ? ' &middot; ' + escSvg(c.expiry) : ''}</div>
+                </td>
+                <td class="px-3 py-2.5 mono text-slate-300 whitespace-nowrap">
+                    <div>${buyTime ? escSvg(fmtShortLocalTs(buyTime)) : '--'}</div>
+                    ${sellTime ? `<div class="text-[10.5px] text-slate-400">&rarr; ${escSvg(fmtShortLocalTs(sellTime))}</div>` : '<div class="text-[10.5px] text-cyan-300">Open Position</div>'}
+                </td>
+                <td class="px-3 py-2.5 text-right mono text-slate-200 whitespace-nowrap tabular-nums">
+                    $${entryP.toFixed(2)} &rarr; $${exitOrCur.toFixed(2)}
+                </td>
+                <td class="px-3 py-2.5 text-right mono font-bold whitespace-nowrap tabular-nums ${pos ? 'text-emerald-400' : 'text-rose-400'}">
+                    ${fmtSignedDollars(pnlD)} (${pnlP >= 0 ? '+' : ''}${pnlP.toFixed(2)}%)
+                </td>
+                <td class="px-3 py-2.5 text-[11px] mono text-slate-300 max-w-xs truncate" title="${escSvg(reason)}">${escSvg(reason)}</td>
+                <td class="px-4 py-2.5 text-right whitespace-nowrap" onclick="event.stopPropagation()">
+                    <div class="inline-flex items-center gap-1.5">
+                        <button type="button" onclick="openOptionDrilldown('${mode}', '${escSvg(key)}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10.5px] font-semibold mono transition">Chart</button>
+                        <button type="button" onclick="openDynamicExitRulesModal('${escSvg(isOpenTab ? c.contract : (c.trade_id || c.contract))}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700 text-[10.5px] font-semibold mono transition">Parms</button>
+                    </div>
+                </td>
+            </tr>
+        `;
+    }).join('');
+
+    const tableHtml = `
+        <table class="w-full text-left text-xs">
+            <thead class="bg-slate-950/60 border-b border-slate-800 text-[10.5px] uppercase tracking-wider text-slate-400 font-semibold">
+                <tr>
+                    <th class="px-4 py-2.5">Contract</th>
+                    <th class="px-3 py-2.5">Window</th>
+                    <th class="px-3 py-2.5 text-right">Entry &rarr; ${isOpenTab ? 'Current' : 'Exit'}</th>
+                    <th class="px-3 py-2.5 text-right">${isOpenTab ? 'Unrealized P/L' : 'Realized P/L'}</th>
+                    <th class="px-3 py-2.5">${isOpenTab ? 'Buy Reason' : 'Closing Reason'}</th>
+                    <th class="px-4 py-2.5 text-right">Inspect</th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/50">${rowsHtml}</tbody>
+        </table>
+    `;
+    if (body.dataset.lastHtml !== tableHtml) {
+        body.innerHTML = tableHtml;
+        body.dataset.lastHtml = tableHtml;
     }
 }
 
@@ -1585,6 +1698,7 @@ async function refreshOptionHistoryFromAlpaca() {
             window._optLedgerLogsCache = {};
             syncedProv = data.provider || syncedProv;
             renderOptionDrilldown();
+            if (typeof renderContractWorkspaceLedger === 'function') renderContractWorkspaceLedger();
             const brokerName = syncedProv ? (syncedProv.charAt(0).toUpperCase() + syncedProv.slice(1)) : 'broker';
             if (data.backfill_status === 'error' || data.backfill_status === 'disabled') {
                 showToast(`${brokerName} sync ${data.backfill_status}: ${data.backfill_error || 'Check credentials/logs'}`, 'error');
@@ -2580,6 +2694,7 @@ let _dynExitMapSelectedTarget = null; // 'open:<contract>' | 'closed:<trade_id>'
 let _dynExitMapLastContractTarget = null; // remembers last real contract when user switches to/from thresholds-only
 let _dynExitMapParmsSource = 'auto';  // 'auto' | 'trade' | 'live'
 let _dynExitMapResolution = '1m';     // '1m' | '5s'
+let _dynExitMapWindowMin = 0;         // 0 = Full hold | 15 = Last 15m | 5 = Last 5m (in 5s mode)
 let _dynExitMapHoverState = null;
 let _dynExitMapActiveHoverIdx = null;
 let _dynExitMapLinkHover = null;
@@ -2882,6 +2997,7 @@ function selectDynamicExitMapTarget(val) {
         _dynExitMapLastContractTarget = _dynExitMapSelectedTarget;
     }
     _dynExitMapParmsSource = 'auto';
+    _dynExitMapWindowMin = 0;
     _dynExitMapActiveHoverIdx = null;
     _dynExitMapLinkHover = null;
     _dynExitMapLinkPinned = null;
@@ -2894,6 +3010,17 @@ function setDynamicExitMapResolution(mode) {
     const next = mode === '5s' ? '5s' : '1m';
     if (_dynExitMapResolution === next) return;
     _dynExitMapResolution = next;
+    if (next === '1m') _dynExitMapWindowMin = 0;
+    _dynExitMapActiveHoverIdx = null;
+    const body = document.getElementById('dynExitMapBody');
+    if (body) delete body.dataset.lastHtml;
+    renderDynamicExitRulesModal();
+}
+
+function setDynamicExitMapWindow(mins) {
+    const next = [0, 5, 15].includes(Number(mins)) ? Number(mins) : 0;
+    if (_dynExitMapWindowMin === next) return;
+    _dynExitMapWindowMin = next;
     _dynExitMapActiveHoverIdx = null;
     const body = document.getElementById('dynExitMapBody');
     if (body) delete body.dataset.lastHtml;
@@ -3102,12 +3229,18 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
     const ySpan = Math.max(10, yMax - yMin);
     const yOf = (pct) => PY_TOP + ((yMax - pct) / ySpan) * (PY_BOT - PY_TOP);
 
-    // Determine X domain for contract trajectory (0m .. max hold min)
+    // Determine X domain for contract trajectory (minHoldX .. maxHoldM)
     const effLastHoldM = holdPts.length ? Math.max(holdPts[holdPts.length - 1].holdMin, bestKnownHoldM) : bestKnownHoldM;
     const maxHoldM = holdPts.length
         ? Math.max(cfg.min_hold_minutes + 5, effLastHoldM, 15)
         : Math.max(cfg.stagnant_exit_enabled ? cfg.stagnant_exit_minutes + 10 : 30, cfg.min_hold_minutes + 10);
-    const xOfMin = (m) => PX0 + 8 + (Math.min(maxHoldM, Math.max(0, m)) / maxHoldM) * (PLOT_X_MAX - PX0 - 18);
+    const minHoldX = (
+        effResolution === '5s'
+        && _dynExitMapWindowMin > 0
+        && maxHoldM > (_dynExitMapWindowMin + 1)
+    ) ? Math.max(0, maxHoldM - _dynExitMapWindowMin) : 0;
+    const xSpanM = Math.max(0.25, maxHoldM - minHoldX);
+    const xOfMin = (m) => PX0 + 8 + ((Math.min(maxHoldM, Math.max(minHoldX, m)) - minHoldX) / xSpanM) * (PLOT_X_MAX - PX0 - 18);
 
     const els = [];
     // Plot frame
@@ -3121,9 +3254,10 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
             <rect class="dyn-zone-rect" x="${PX0 + 1}" y="${PY_TOP + 1}" width="${PX1 - PX0 - 2}" height="${Math.max(0, yPt - PY_TOP - 1).toFixed(1)}" fill="#f59e0b" fill-opacity="0.065"/>
         </g>`);
     }
-    if (cfg.stop_loss_enabled && cfg.min_hold_minutes > 0) {
+    const graceVisible = cfg.stop_loss_enabled && cfg.min_hold_minutes > minHoldX;
+    if (graceVisible) {
         const graceX = Math.min(PLOT_X_MAX - 24, Math.max(PX0 + 48, xOfMin(cfg.min_hold_minutes)));
-        const graceLabel = `0-${cfg.min_hold_minutes}m GRACE`;
+        const graceLabel = `${minHoldX > 0 ? Math.round(minHoldX) : 0}-${cfg.min_hold_minutes}m GRACE`;
         const graceDetail = `min_hold_minutes=${cfg.min_hold_minutes} (delays Tier 4a Hard & Tier 4b Soft Stop-Loss)`;
         els.push(`<g class="dyn-svg-item" data-dyn-interactive="true" data-dyn-tiers="tier4a,tier4b" data-dyn-sub="grace" data-dyn-item-id="zone_grace" data-dyn-label="${escSvg(graceLabel)}" data-dyn-detail="${escSvg(graceDetail)}" data-dyn-color="#818cf8" style="--dyn-glow:rgba(129,140,248,0.85);" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)">
             <rect class="dyn-zone-rect" style="pointer-events:none;" x="${PX0 + 1}" y="${y0.toFixed(1)}" width="${(graceX - PX0 - 1).toFixed(1)}" height="${(PY_BOT - y0 - 1).toFixed(1)}" fill="#6366f1" fill-opacity="0.13"/>
@@ -3137,7 +3271,7 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
     if (cfg.stop_loss_enabled && cfg.stop_loss_pct > 0) {
         const ySl = yOf(-cfg.stop_loss_pct);
         const yHard = cfg.stop_loss_hard_pct > 0 ? yOf(-cfg.stop_loss_hard_pct) : PY_BOT;
-        const slStartX = (cfg.min_hold_minutes > 0) ? Math.min(PLOT_X_MAX - 24, Math.max(PX0 + 48, xOfMin(cfg.min_hold_minutes))) : PX0 + 1;
+        const slStartX = graceVisible ? Math.min(PLOT_X_MAX - 24, Math.max(PX0 + 48, xOfMin(cfg.min_hold_minutes))) : PX0 + 1;
         els.push(`<g class="dyn-svg-item" data-dyn-tiers="tier4b" data-dyn-item-id="zone_sl_soft" data-dyn-label="SOFT Stop-Loss Zone" data-dyn-detail="P/L below -${cfg.stop_loss_pct}%" data-dyn-color="#fb7185" style="pointer-events:none;--dyn-glow:rgba(251,113,133,0.65);">
             <rect class="dyn-zone-rect" x="${slStartX.toFixed(1)}" y="${ySl.toFixed(1)}" width="${(PX1 - slStartX - 1).toFixed(1)}" height="${Math.max(0, yHard - ySl).toFixed(1)}" fill="#f43f5e" fill-opacity="0.08"/>
         </g>`);
@@ -3392,10 +3526,20 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
         }
     }
 
-    // 5) Minute-by-Minute Contract P/L% Trajectory
+    // 5) Minute-by-Minute / 5s Contract P/L% Trajectory
+    let visibleHoldPts = holdPts;
+    if (minHoldX > 0 && holdPts.length > 0) {
+        const firstInWinIdx = holdPts.findIndex((pt) => pt.holdMin >= minHoldX);
+        if (firstInWinIdx > 0) {
+            const anchor = { ...holdPts[firstInWinIdx - 1], holdMin: minHoldX };
+            visibleHoldPts = [anchor, ...holdPts.slice(firstInWinIdx)];
+        } else if (firstInWinIdx === -1) {
+            visibleHoldPts = [{ ...holdPts[holdPts.length - 1], holdMin: minHoldX }];
+        }
+    }
     const plottedCoords = [];
-    if (holdPts.length > 0) {
-        holdPts.forEach((pt) => {
+    if (visibleHoldPts.length > 0) {
+        visibleHoldPts.forEach((pt) => {
             plottedCoords.push({ ...pt, x: xOfMin(pt.holdMin), y: yOf(pt.pnlPct) });
         });
         const polyPts = plottedCoords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
@@ -3403,9 +3547,11 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
             ? ((plottedCoords[plottedCoords.length - 1].pnlPct >= 0) ? '#38bdf8' : '#fb7185')
             : '#38bdf8';
         els.push(`<polyline points="${polyPts}" fill="none" stroke="${strokeCol}" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>`);
-        // Entry star (matches red BUY star on other charts)
-        const entryStarPts = _dynExitStarPoints(plottedCoords[0].x, plottedCoords[0].y, 7.0, 3.0);
-        els.push(`<polygon points="${entryStarPts}" fill="#ef4444" stroke="#020617" stroke-width="1.1"><title>BUY / Entry (${plottedCoords[0].pnlPct >= 0 ? '+' : ''}${plottedCoords[0].pnlPct.toFixed(2)}%)</title></polygon>`);
+        // Entry star (only when entry is inside the visible window)
+        if (minHoldX <= 0) {
+            const entryStarPts = _dynExitStarPoints(plottedCoords[0].x, plottedCoords[0].y, 7.0, 3.0);
+            els.push(`<polygon points="${entryStarPts}" fill="#ef4444" stroke="#020617" stroke-width="1.1"><title>BUY / Entry (${plottedCoords[0].pnlPct >= 0 ? '+' : ''}${plottedCoords[0].pnlPct.toFixed(2)}%)</title></polygon>`);
+        }
         // Latest (circle for open contract) / Exit (star for closed trade)
         const lastPt = plottedCoords[plottedCoords.length - 1];
         const endFill = isClosed ? '#f59e0b' : (lastPt.pnlPct >= 0 ? '#34d399' : '#fb7185');
@@ -3417,14 +3563,21 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
         }
         const fmtHoldBadge = (m) => {
             if (!Number.isFinite(m) || m <= 0) return '0m';
-            if (m < 1) return `${Math.max(1, Math.round(m * 60))}s`;
+            const totalSec = Math.max(1, Math.round(m * 60));
+            if (effResolution === '5s' || m < 1) {
+                if (totalSec < 60) return `${totalSec}s`;
+                const mm = Math.floor(totalSec / 60);
+                const ss = totalSec % 60;
+                return `${mm}m${String(ss).padStart(2, '0')}s`;
+            }
             return `${Math.round(m)}m`;
         };
         const tagTxt = `${isClosed ? 'EXIT' : 'LIVE'} ${lastPt.pnlPct >= 0 ? '+' : ''}${lastPt.pnlPct.toFixed(2)}% (${fmtHoldBadge(lastPt.holdMin)})`;
-        const tagX = Math.min(PLOT_X_MAX - 122, Math.max(PX0 + 8, lastPt.x - 56));
+        const tagW = Math.max(124, Math.min(168, Math.round(tagTxt.length * 6.0 + 18)));
+        const tagX = Math.min(PLOT_X_MAX - tagW + 2, Math.max(PX0 + 8, lastPt.x - Math.round(tagW / 2)));
         const tagY = Math.max(PY_TOP + 16, Math.min(PY_BOT - 24, lastPt.y - 22));
-        els.push(`<rect x="${tagX.toFixed(1)}" y="${(tagY - 12).toFixed(1)}" width="124" height="18" rx="4" fill="#0f172a" stroke="${endFill}" stroke-width="1.2"/>`);
-        els.push(`<text x="${(tagX + 62).toFixed(1)}" y="${(tagY + 0.5).toFixed(1)}" text-anchor="middle" fill="#f8fafc" font-size="9.2" font-weight="700" font-family="ui-monospace, monospace">${escSvg(tagTxt)}</text>`);
+        els.push(`<rect x="${tagX.toFixed(1)}" y="${(tagY - 12).toFixed(1)}" width="${tagW}" height="18" rx="4" fill="#0f172a" stroke="${endFill}" stroke-width="1.2"/>`);
+        els.push(`<text x="${(tagX + tagW / 2).toFixed(1)}" y="${(tagY + 0.5).toFixed(1)}" text-anchor="middle" fill="#f8fafc" font-size="9.2" font-weight="700" font-family="ui-monospace, monospace">${escSvg(tagTxt)}</text>`);
     } else if (selectedContract) {
         const curPnl = safeNum(isClosed ? selectedContract.total_pnl_pct : selectedContract.pnl_pct);
         if (curPnl !== null) {
@@ -3447,11 +3600,11 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
 
     // X-axis footer markers
     const holdFooterTxt = effResolution === '5s'
-        ? `Hold Time (${holdPts.length} pts · ${fastPts.length} 5s ticks)`
+        ? `Hold Time (${plottedCoords.length} pts · ${fastPts.length} 5s ticks)`
         : (effResolution === '1m_fallback'
             ? `Hold Time (${holdPts.length} 1m bars · no 5s ticks yet)`
             : `Hold Time (${holdPts.length} 1m bars)`);
-    els.push(`<text x="${PX0 + 6}" y="${PY_BOT + 18}" fill="#94a3b8" font-size="9.5" font-family="ui-monospace, monospace">0m</text>`);
+    els.push(`<text x="${PX0 + 6}" y="${PY_BOT + 18}" fill="#94a3b8" font-size="9.5" font-family="ui-monospace, monospace">${Math.round(minHoldX)}m</text>`);
     els.push(`<text x="${((PX0 + PLOT_X_MAX) / 2).toFixed(1)}" y="${PY_BOT + 18}" text-anchor="middle" fill="#64748b" font-size="9.5" font-family="ui-monospace, monospace">${escSvg(holdFooterTxt)} &rarr;</text>`);
     els.push(`<text x="${PLOT_X_MAX}" y="${PY_BOT + 18}" text-anchor="end" fill="#94a3b8" font-size="9.5" font-family="ui-monospace, monospace">${Math.round(maxHoldM)}m</text>`);
     els.push(`<text x="${BADGE_X + BADGE_W / 2}" y="${PY_BOT + 18}" text-anchor="middle" fill="#64748b" font-size="9.5" font-family="ui-monospace, monospace">${escSvg(footerSourceLabel || 'Active [option_seller] Thresholds (parms.ini)')}</text>`);
@@ -3888,10 +4041,18 @@ function renderDynamicExitRulesModal() {
         ? (dynMap[selectedContract.contract] || dynMap[String(selectedContract.contract || '').toUpperCase()] || null)
         : null;
 
+    const selFastTicks = (selectedContract && Array.isArray(selectedContract.fast_history))
+        ? selectedContract.fast_history.length
+        : 0;
     if (syncBadge) {
         if (usingTradeSnapshot) {
             syncBadge.textContent = `at-trade parms${snapMeta.snapId ? ` #${snapMeta.snapId.slice(0, 8)}` : ''}`;
             syncBadge.className = 'text-[10px] mono px-2 py-0.5 rounded bg-amber-950/60 text-amber-200 border border-amber-500/50';
+        } else if (selectedContract && !isClosed && _dynExitMapResolution === '5s') {
+            syncBadge.textContent = selFastTicks > 0
+                ? `5s live (${selFastTicks} tick${selFastTicks === 1 ? '' : 's'})`
+                : '5s live (awaiting tick)';
+            syncBadge.className = 'text-[10px] mono px-2 py-0.5 rounded bg-cyan-950/60 text-cyan-200 border border-cyan-500/50';
         } else if (selectedContract && !isClosed) {
             syncBadge.textContent = `1m + ${cfg.fast_pnl_exit_enabled ? '5s fast P/L' : '1m'} live`;
             syncBadge.className = 'text-[10px] mono px-2 py-0.5 rounded bg-emerald-950/50 text-emerald-300 border border-emerald-700/50';
@@ -3974,13 +4135,25 @@ function renderDynamicExitRulesModal() {
             `;
         }
 
+        const fastPtsB = Array.isArray(selectedContract.fast_history) ? selectedContract.fast_history : [];
+        const fastModeOn = _dynExitMapResolution === '5s' && fastPtsB.length > 0;
+        const holdTotalSecB = Math.max(0, Math.round(holdM * 60));
+        const holdLabelB = fastModeOn
+            ? (holdTotalSecB >= 60 ? `${Math.floor(holdTotalSecB / 60)}m ${String(holdTotalSecB % 60).padStart(2, '0')}s` : `${holdTotalSecB}s`)
+            : fmtDurationMin(holdM);
+        const lastFastIsoB = fastModeOn ? (fastPtsB[fastPtsB.length - 1].timestamp || '') : '';
+        const lastFastClockB = lastFastIsoB ? fmtShortLocalTsWithSec(lastFastIsoB) : '';
+        const holdCountSuffix = fastModeOn
+            ? `(${fastPtsB.length} 5s tick${fastPtsB.length === 1 ? '' : 's'}${lastFastClockB ? ` · last ${lastFastClockB}` : ''})`
+            : `(${pts.length}m bars)`;
+
         contractBannerHtml = `
             <div class="px-3.5 py-2.5 rounded-xl bg-slate-950/75 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] mono">
                 <div class="flex flex-wrap items-center gap-2">
                     <span class="font-extrabold text-white text-xs">${escSvg(selectedContract.contract)}</span>
                     <span class="text-[9.5px] px-1.5 py-0.5 rounded border font-bold ${sb.cls}">${escSvg(sb.label)}</span>
                     ${parmsSourceBadgeHtml}
-                    <span class="text-slate-400">Hold: <strong class="text-slate-200">${fmtDurationMin(holdM)}</strong> (${pts.length}m bars)</span>
+                    <span class="text-slate-400">Hold: <strong class="text-slate-200">${escSvg(holdLabelB)}</strong> ${escSvg(holdCountSuffix)}</span>
                 </div>
                 <div class="flex flex-wrap items-center gap-3">
                     <span>P/L: <strong class="${pnlCls}">${pnlP !== null ? (pnlP >= 0 ? '+' : '') + pnlP.toFixed(2) + '%' : '--'}${pnlD !== null ? ' (' + fmtSignedDollars(pnlD) + ')' : ''}</strong></span>
@@ -4185,6 +4358,13 @@ function renderDynamicExitRulesModal() {
                             <button type="button" onclick="setDynamicExitMapResolution('1m')" class="px-2 py-0.5 rounded-md font-semibold transition cursor-pointer ${_dynExitMapResolution === '1m' ? 'bg-sky-500/25 text-sky-200 border border-sky-400/50' : 'text-slate-400 hover:text-slate-200 border border-transparent'}" title="Plot 1-minute bars (1 point per minute)">1m</button>
                             <button type="button" onclick="setDynamicExitMapResolution('5s')" class="px-2 py-0.5 rounded-md font-semibold transition cursor-pointer ${_dynExitMapResolution === '5s' ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/50' : 'text-slate-400 hover:text-slate-200 border border-transparent'}" title="${fastTicksCount > 0 ? `Plot recorded 5-second live ticks (${fastTicksCount} ticks)` : 'Plot 5-second live ticks once recorded (falls back to 1m bars if none recorded yet)'}">5s${fastTicksCount > 0 ? ` (${fastTicksCount})` : ''}</button>
                         </div>
+                        ${is5sActive ? `
+                            <div class="inline-flex items-center rounded-lg border border-slate-700/80 bg-slate-900/90 p-0.5 text-[10px] mono shrink-0" role="group" aria-label="5s Window Zoom">
+                                <button type="button" onclick="setDynamicExitMapWindow(0)" class="px-1.5 py-0.5 rounded-md font-semibold transition cursor-pointer ${_dynExitMapWindowMin === 0 ? 'bg-indigo-500/25 text-indigo-200 border border-indigo-400/50' : 'text-slate-400 hover:text-slate-200 border border-transparent'}" title="Show full hold duration">Full</button>
+                                <button type="button" onclick="setDynamicExitMapWindow(15)" class="px-1.5 py-0.5 rounded-md font-semibold transition cursor-pointer ${_dynExitMapWindowMin === 15 ? 'bg-indigo-500/25 text-indigo-200 border border-indigo-400/50' : 'text-slate-400 hover:text-slate-200 border border-transparent'}" title="Zoom into the last 15 minutes of 5s ticks">15m</button>
+                                <button type="button" onclick="setDynamicExitMapWindow(5)" class="px-1.5 py-0.5 rounded-md font-semibold transition cursor-pointer ${_dynExitMapWindowMin === 5 ? 'bg-indigo-500/25 text-indigo-200 border border-indigo-400/50' : 'text-slate-400 hover:text-slate-200 border border-transparent'}" title="Zoom into the last 5 minutes of 5s ticks">5m</button>
+                            </div>
+                        ` : ''}
                         <button id="btnDynExitClosingRule" type="button" onclick="openClosingRulePopup()" class="px-2.5 py-0.5 rounded-lg text-[10px] font-semibold mono transition cursor-pointer whitespace-nowrap border ${selectedContract ? (isClosed ? 'bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border-amber-400/55 shadow-sm' : 'bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-200 border-cyan-400/50') : 'bg-slate-800/80 hover:bg-slate-700 text-slate-300 border-slate-600/80'}" title="Show detailed explanation of the actual closing/selling rule(s) for this contract">Closing rule</button>
                     </div>
                     <div class="flex flex-wrap items-center gap-2.5 text-[10px] mono text-slate-400">

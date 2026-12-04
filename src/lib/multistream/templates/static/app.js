@@ -36,6 +36,8 @@ if (STRIKE_ANALYZER_ENABLED) {
 if (ANALYZE_DAY_ENABLED) {
     const analyzeDayBtn = document.getElementById('btnAnalyzeDay');
     if (analyzeDayBtn) analyzeDayBtn.classList.remove('hidden');
+    const wsAnalyzeDayBtn = document.getElementById('wsContractBtnAnalyzeDay');
+    if (wsAnalyzeDayBtn) wsAnalyzeDayBtn.classList.remove('hidden');
 }
 // 30-Day RSI is always collected & displayed; RSI_30D_ENABLED only activates the OptionBuyer buy gate
 (function initRsi30HeaderUi() {
@@ -73,19 +75,25 @@ function _hubId(id) {
     return id ? `hub${id.charAt(0).toUpperCase()}${id.slice(1)}` : id;
 }
 
+function _wsContractId(id) {
+    return id ? `wsContract${id.charAt(0).toUpperCase()}${id.slice(1)}` : id;
+}
+
 function _getPairedEls(legacyId) {
     return [
         document.getElementById(legacyId),
         document.getElementById(_hubId(legacyId)),
+        document.getElementById(_wsContractId(legacyId)),
     ].filter(Boolean);
 }
 
 function _syncLegacyQueueSummary() {
-    const qEl = document.getElementById('hubLegacyQueueSummary');
-    if (!qEl) return;
     const pending = window._latestPendingQueueSize ?? 0;
     const late = window._latestLateRecordsCount ?? 0;
-    qEl.textContent = `Queue: ${pending} · Late: ${late}`;
+    const qEl = document.getElementById('hubLegacyQueueSummary');
+    if (qEl) qEl.textContent = `Queue: ${pending} · Late: ${late}`;
+    const wsQlEl = document.getElementById('wsTrackerQueueLate');
+    if (wsQlEl) wsQlEl.textContent = `${pending} / ${late}`;
 }
 
 function renderNasdaqAndRsi30Telemetry(nq, rsi30Info) {
@@ -357,6 +365,14 @@ let userSelectedSymbol = false;
 let chartCaptureEnabledState = null;
 let latestData = null;
 let nextMinuteUtc = null;
+let nextBarCloseUtc = null;
+let nextPollUtc = null;
+let activePollIntervalSec = 15;
+let fastPollActiveState = false;
+let positionMonitorEnabled = true;
+let positionMonitorStatus = 'uninitialized';
+let positionMonitorError = '';
+let _lastAutoFastFetchMs = 0;
 let serverClockOffsetMs = 0;
 let countdownTimer = null;
 let expandedSymbols = new Set();
@@ -364,10 +380,16 @@ let displayTzIana = _DASH_CFG.displayTzIana || 'America/New_York';
 let displayTzAbbr = _DASH_CFG.displayTzLabel || 'ET';
 let currentWorkspaceView = 'hub'; // 'hub' | 'tracker' | 'contracts' | 'legacy'
 const _WORKSPACE_VIEW_LABELS = {
-    hub: 'Main Panel',
-    tracker: 'Symbol / Option Price Tracker',
+    hub: 'RSI & Price Kinematics Engine',
+    tracker: 'Symbol/Option Price Tracker',
     contracts: 'Contract Details',
     legacy: 'Legacy Main Panel',
+};
+const _WORKSPACE_VIEW_SUBTITLES = {
+    hub: 'Multi-Stream Aggregation • 1m Velocities • Accelerations • Dynamic Phase Regimes',
+    tracker: 'Cross-provider price kinematics, 4-quadrant velocity/acceleration regimes, and 1m RSI projections',
+    contracts: 'Position monitor, Option Buyer & Seller telemetry, active watches, and contract lifecycle',
+    legacy: 'Classic Full Dashboard • KPI Grid, 4-Quadrant Matrix, Table, Deep-Dive Inspector & Telemetry',
 };
 
 function _resolveInitialWorkspaceView() {
@@ -397,10 +419,31 @@ function openWorkspaceView(viewName, updateHash = true) {
         if (el) el.classList.toggle('hidden', key !== normalized);
     });
 
+    const host = document.getElementById('kinematicsSharedHost');
+    const trackerMount = document.getElementById('trackerKinematicsMount');
+    const legacyMount = document.getElementById('legacyKinematicsMount');
+    if (host) {
+        if (normalized === 'tracker' && trackerMount && host.parentElement !== trackerMount) {
+            trackerMount.appendChild(host);
+        } else if (normalized !== 'tracker' && legacyMount && host.parentElement !== legacyMount) {
+            legacyMount.appendChild(host);
+        }
+    }
+
+    const hdrTitle = document.getElementById('mainHeaderTitle');
+    const hdrSubtitle = document.getElementById('mainHeaderSubtitle');
+    if (hdrTitle) hdrTitle.textContent = _WORKSPACE_VIEW_LABELS[normalized] || 'RSI & Price Kinematics Engine';
+    if (hdrSubtitle) hdrSubtitle.textContent = _WORKSPACE_VIEW_SUBTITLES[normalized] || '';
+
     const bc = document.getElementById('workspaceHeaderBreadcrumb');
     const lbl = document.getElementById('workspaceActiveLabel');
     if (bc) bc.classList.toggle('hidden', normalized === 'hub');
-    if (lbl) lbl.textContent = _WORKSPACE_VIEW_LABELS[normalized] || '';
+    if (lbl) lbl.textContent = '';
+
+    const trackerBar = document.getElementById('trackerHeaderInfoBar');
+    const contractBar = document.getElementById('contractHeaderInfoBar');
+    if (trackerBar) trackerBar.classList.toggle('hidden', normalized !== 'tracker');
+    if (contractBar) contractBar.classList.toggle('hidden', normalized !== 'contracts');
 
     if (updateHash && window.history && typeof window.history.replaceState === 'function') {
         const targetHash = normalized === 'hub'
@@ -413,13 +456,20 @@ function openWorkspaceView(viewName, updateHash = true) {
         }
     }
 
-    if (normalized === 'legacy') {
+    if (normalized === 'tracker' || normalized === 'legacy') {
         if (latestData) {
             applyFilters();
             renderSymbolDeepDive();
         }
-        if (typeof fetchMinuteSummaries === 'function') {
+        if (normalized === 'legacy' && typeof fetchMinuteSummaries === 'function') {
             fetchMinuteSummaries();
+        }
+    } else if (normalized === 'contracts') {
+        if (typeof renderContractWorkspaceLedger === 'function') {
+            renderContractWorkspaceLedger();
+        }
+        if (typeof fetchAllData === 'function' && !latestOptionHistory) {
+            fetchAllData();
         }
     }
 
@@ -474,6 +524,14 @@ function fmtTzDateShort(raw) {
         // fallback
     }
     return d.toLocaleDateString('en-US', fmtOpts);
+}
+
+function fmtShortLocal(raw) {
+    if (!raw) return '--';
+    const dStr = fmtTzDateShort(raw);
+    const tStr = fmtTzClock(raw, { second: '2-digit' });
+    const tz = displayTzAbbr ? ` ${displayTzAbbr}` : '';
+    return dStr ? `${dStr} ${tStr}${tz}` : `${tStr}${tz}`;
 }
 
 function fmtCurrency(v) {
@@ -687,8 +745,8 @@ function selectAndInspectSymbol(sym) {
         window._cxAnchorTs = null;
         window._cxHoverIdx = null;
     }
-    if (currentWorkspaceView !== 'legacy') {
-        openWorkspaceView('legacy');
+    if (currentWorkspaceView !== 'legacy' && currentWorkspaceView !== 'tracker') {
+        openWorkspaceView('tracker');
     }
     renderSymbolDeepDive();
     const el = document.getElementById('bottomInspectorSection');
@@ -779,18 +837,125 @@ function formatCountdownSeconds(sec) {
 }
 
 function updateCountdown() {
-    if (!nextMinuteUtc || isNaN(nextMinuteUtc.getTime())) return;
     const serverNowMs = Date.now() - serverClockOffsetMs;
-    const diff = Math.max(0, Math.ceil((nextMinuteUtc.getTime() - serverNowMs) / 1000));
-    const label = formatCountdownSeconds(diff);
-    const cls = diff <= 5 ? 'mono font-semibold text-rose-400 animate-pulse' : 'mono font-semibold text-amber-300';
-    ['minuteCountdown', 'optLogsMinuteCountdown', 'optDrilldownMinuteCountdown', 'dynExitMapMinuteCountdown'].forEach((id) => {
+    const barTargetMs = nextBarCloseUtc && !isNaN(nextBarCloseUtc.getTime())
+        ? nextBarCloseUtc.getTime()
+        : null;
+    const finTargetMs = nextMinuteUtc && !isNaN(nextMinuteUtc.getTime())
+        ? nextMinuteUtc.getTime()
+        : null;
+
+    let diffSec = null;
+    if (barTargetMs !== null && (barTargetMs - serverNowMs) > 90000) {
+        diffSec = Math.max(0, Math.ceil((barTargetMs - serverNowMs) / 1000));
+    } else if (barTargetMs !== null || finTargetMs !== null) {
+        const nextWallMinMs = (Math.floor(serverNowMs / 60000) + 1) * 60000;
+        diffSec = Math.max(1, Math.min(60, Math.ceil((nextWallMinMs - serverNowMs) / 1000)));
+    }
+
+    if (diffSec !== null) {
+        const label = formatCountdownSeconds(diffSec);
+        const cls = diffSec <= 5 ? 'mono font-semibold text-rose-400 animate-pulse' : 'mono font-semibold text-amber-300';
+        const finRemain = finTargetMs !== null ? Math.max(0, Math.ceil((finTargetMs - serverNowMs) / 1000)) : null;
+        const minTip = (finRemain !== null && finRemain > 60)
+            ? `Next 1-minute bar close in ${label} · Summary finalization (with delay) in ${formatCountdownSeconds(finRemain)}`
+            : `Next 1-minute bar close in ${label}`;
+        ['minuteCountdown', 'optLogsMinuteCountdown', 'optDrilldownMinuteCountdown', 'dynExitMapMinuteCountdown'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) {
+                el.textContent = label;
+                el.className = cls;
+                if (el.parentElement) el.parentElement.title = minTip;
+            }
+        });
+    }
+
+    // Live 5s / 15s PositionMonitor poll countdown
+    const effIntervalSec = Math.max(2, Number(activePollIntervalSec) || 15);
+    const intervalMs = effIntervalSec * 1000;
+    const pmDisabled = !positionMonitorEnabled || positionMonitorStatus === 'disabled' || positionMonitorStatus === 'not_loaded';
+    let pollRemainSec = null;
+    if (!pmDisabled) {
+        if (nextPollUtc && !isNaN(nextPollUtc.getTime())) {
+            const rawDiffMs = nextPollUtc.getTime() - serverNowMs;
+            if (rawDiffMs > 0) {
+                pollRemainSec = Math.max(1, Math.min(effIntervalSec, Math.ceil(rawDiffMs / 1000)));
+            } else {
+                const wrappedMs = ((rawDiffMs % intervalMs) + intervalMs) % intervalMs;
+                pollRemainSec = Math.max(1, Math.min(effIntervalSec, Math.ceil((wrappedMs === 0 ? intervalMs : wrappedMs) / 1000)));
+                const contractsModal = document.getElementById('optionDrilldownModal');
+                const dynExitModal = document.getElementById('dynamicExitRulesModal');
+                const modalVisible = (contractsModal && !contractsModal.classList.contains('hidden'))
+                    || (dynExitModal && !dynExitModal.classList.contains('hidden'));
+                if (fastPollActiveState && modalVisible && !_fetchAllInFlight && (Date.now() - _lastAutoFastFetchMs) >= 1800) {
+                    _lastAutoFastFetchMs = Date.now();
+                    fetchAllData();
+                }
+            }
+        } else {
+            // Compute aligned fallback schedule (:02, :17, :32, :47 for 15s cadence) while PositionMonitor initializes or runs first poll
+            const baseMinMs = Math.floor(serverNowMs / 60000) * 60000;
+            let candMs = baseMinMs + 2000;
+            if (!fastPollActiveState && effIntervalSec >= 5) {
+                let found = false;
+                for (let off = 2; off < 60; off += effIntervalSec) {
+                    const c = baseMinMs + off * 1000;
+                    if (c > serverNowMs + 250) {
+                        candMs = c;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) candMs = baseMinMs + 62000;
+            } else {
+                const remMs = ((serverNowMs % intervalMs) === 0) ? intervalMs : (intervalMs - (serverNowMs % intervalMs));
+                candMs = serverNowMs + remMs;
+            }
+            pollRemainSec = Math.max(1, Math.min(effIntervalSec, Math.ceil((candMs - serverNowMs) / 1000)));
+        }
+    }
+    const fastChip = document.getElementById('fastPollCountdownChip');
+    if (fastChip) {
+        fastChip.className = pmDisabled
+            ? 'flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/60 border border-slate-700/50 rounded-lg text-xs whitespace-nowrap'
+            : (fastPollActiveState
+                ? 'flex items-center gap-1.5 px-2.5 py-1 bg-cyan-950/35 border border-cyan-500/40 rounded-lg text-xs whitespace-nowrap'
+                : 'flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs whitespace-nowrap');
+        fastChip.title = pmDisabled
+            ? `Position Monitor ${positionMonitorStatus}${positionMonitorError ? ': ' + positionMonitorError : ''}`
+            : `Position Monitor (${positionMonitorStatus || 'active'}) · Countdown to next ${effIntervalSec}s broker position poll`;
+    }
+    const pollLblPrefix = pmDisabled
+        ? 'Poll:'
+        : (fastPollActiveState ? `${effIntervalSec}s Live:` : `${effIntervalSec}s Poll:`);
+    ['fastPollCountdownLabel', 'optDrilldownPollLabel', 'dynExitMapPollLabel'].forEach((id) => {
         const el = document.getElementById(id);
         if (el) {
-            el.textContent = label;
-            el.className = cls;
+            el.textContent = pollLblPrefix;
+            el.className = (!pmDisabled && fastPollActiveState) ? 'text-cyan-300 font-medium' : 'text-slate-400';
         }
     });
+    if (pmDisabled) {
+        ['fastPollCountdown', 'optDrilldownPollCountdown', 'dynExitMapPollCountdown'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) {
+                el.textContent = 'off';
+                el.className = 'mono font-semibold text-slate-500';
+            }
+        });
+    } else if (pollRemainSec !== null) {
+        const pollTxt = `${pollRemainSec}s`;
+        const pollCls = fastPollActiveState
+            ? (pollRemainSec <= 1 ? 'mono font-bold text-emerald-300' : 'mono font-semibold text-cyan-300')
+            : 'mono font-semibold text-slate-300';
+        ['fastPollCountdown', 'optDrilldownPollCountdown', 'dynExitMapPollCountdown'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) {
+                el.textContent = pollTxt;
+                el.className = pollCls;
+            }
+        });
+    }
 }
 
 function _fetchWithTimeout(url, opts = {}, timeoutMs = 12000) {
@@ -818,11 +983,12 @@ async function fetchAllData(manual = false) {
         const contractsOpen = contractsModal && !contractsModal.classList.contains('hidden');
         const dynExitModal = document.getElementById('dynamicExitRulesModal');
         const dynExitOpen = dynExitModal && !dynExitModal.classList.contains('hidden');
+        const contractWorkspaceOpen = currentWorkspaceView === 'contracts';
         const logsModal = document.getElementById('optionLogsModal');
         const logsOpen = logsModal && !logsModal.classList.contains('hidden');
         const shouldPollLogs = logsOpen && !_optionLogsInFlight;
         const logsFetchSeq = shouldPollLogs ? ++_optionLogsReqSeq : 0;
-        if (contractsOpen || dynExitOpen) {
+        if (contractsOpen || dynExitOpen || contractWorkspaceOpen) {
             jobs.push(_fetchWithTimeout('/api/option-history', { cache: 'no-store' }, 15000).then(_jsonIfOk).catch(() => null));
         } else {
             jobs.push(Promise.resolve(null));
@@ -837,21 +1003,32 @@ async function fetchAllData(manual = false) {
         if (_idleRedirecting) return;
 
         if (statusRes && statusRes.metrics) {
-            renderStatusMetrics(statusRes.metrics);
+            try {
+                renderStatusMetrics(statusRes.metrics);
+            } catch (statusErr) {
+                console.error("Status render error:", statusErr);
+            }
         }
 
         if (kinRes && kinRes.status === 'ok') {
-            latestData = kinRes;
-            renderKinematics(kinRes);
-            renderSymbolDeepDive();
-            refreshDetailBuySellMiniLog(Boolean(manual));
+            try {
+                latestData = kinRes;
+                renderKinematics(kinRes);
+                renderSymbolDeepDive();
+                refreshDetailBuySellMiniLog(Boolean(manual));
+            } catch (kinErr) {
+                console.error("Kinematics render error:", kinErr);
+            }
         }
 
-        if ((contractsOpen || dynExitOpen) && optRes && optRes.status === 'ok') {
+        if ((contractsOpen || dynExitOpen || contractWorkspaceOpen) && optRes && optRes.status === 'ok') {
             latestOptionHistory = optRes;
             if (contractsOpen) renderOptionDrilldown();
             if (dynExitOpen && typeof renderDynamicExitRulesModal === 'function') {
                 renderDynamicExitRulesModal();
+            }
+            if (contractWorkspaceOpen && typeof renderContractWorkspaceLedger === 'function') {
+                renderContractWorkspaceLedger();
             }
         } else if (dynExitOpen && typeof renderDynamicExitRulesModal === 'function') {
             renderDynamicExitRulesModal();
@@ -885,14 +1062,34 @@ function renderStatusMetrics(m) {
         }
     }
     const nextTargetIso = m.next_finalize_utc || m.next_due_minute_utc;
+    const nextBarIso = m.next_bar_close_utc || m.next_due_minute_utc || nextTargetIso;
     if (nextTargetIso) {
         nextMinuteUtc = new Date(nextTargetIso);
-        updateCountdown();
+    }
+    if (nextBarIso) {
+        nextBarCloseUtc = new Date(nextBarIso);
     }
 
     if (m.position_monitor) {
         const pm = m.position_monitor;
         const pmSt = pm.status || 'not_loaded';
+        positionMonitorStatus = pmSt;
+        positionMonitorEnabled = (pm.enabled !== undefined)
+            ? Boolean(pm.enabled)
+            : !['disabled', 'not_loaded'].includes(String(pmSt).toLowerCase());
+        positionMonitorError = pm.last_error_detail || '';
+        activePollIntervalSec = safeNum(pm.active_poll_interval_seconds) ?? safeNum(pm.poll_interval_seconds) ?? 15;
+        fastPollActiveState = Boolean(pm.fast_poll_active);
+        const parsedNextPoll = pm.next_poll_utc ? new Date(pm.next_poll_utc) : null;
+        nextPollUtc = (parsedNextPoll && !isNaN(parsedNextPoll.getTime())) ? parsedNextPoll : null;
+
+        const syncTagText = fastPollActiveState ? `${activePollIntervalSec}s Live` : '1m Sync';
+        const syncTagCls = fastPollActiveState ? 'text-cyan-300 font-semibold' : '';
+        _getPairedEls('optionBuyerSyncTag').forEach(el => {
+            el.textContent = syncTagText;
+            el.className = syncTagCls;
+        });
+
         const pmStatusCls = `mono font-semibold ${
             (String(pmSt).includes('error') || pmSt === 'disabled')
                 ? 'text-rose-400'
@@ -905,17 +1102,18 @@ function renderStatusMetrics(m) {
         _getPairedEls('posMonitorEquity').forEach(el => { el.textContent = pm.active_equity_positions ?? 0; });
         _getPairedEls('posMonitorOption').forEach(el => { el.textContent = pm.active_option_positions ?? 0; });
 
+        const effInterval = safeNum(pm.active_poll_interval_seconds) ?? safeNum(pm.poll_interval_seconds);
         const pollEls = _getPairedEls('posMonitorLastPoll');
         if (pm.last_poll_utc) {
             const dStr = fmtTzDateShort(pm.last_poll_utc);
             const tStr = fmtTzClock(pm.last_poll_utc, { second: '2-digit' });
             const metaParts = [];
             if (safeNum(pm.poll_count) !== null && pm.poll_count > 0) metaParts.push(`#${pm.poll_count}`);
-            if (safeNum(pm.poll_interval_seconds) !== null) metaParts.push(`${pm.poll_interval_seconds}s`);
+            if (effInterval !== null) metaParts.push(`${effInterval}s`);
             if (safeNum(pm.last_poll_duration_ms) !== null) metaParts.push(`${pm.last_poll_duration_ms}ms`);
             const suffix = metaParts.length ? ` · ${metaParts.join(' · ')}` : '';
             const pollTxt = `${dStr ? dStr + ' ' : ''}${tStr} ${displayTzAbbr}${suffix}`;
-            const pollTip = `Provider: ${String(pm.provider || '--').toUpperCase()} | Poll #${pm.poll_count ?? 0} | Cadence: ${pm.poll_interval_seconds ?? '--'}s | Latency: ${pm.last_poll_duration_ms ?? '--'}ms | UTC: ${pm.last_poll_utc}`;
+            const pollTip = `Provider: ${String(pm.provider || '--').toUpperCase()} | Poll #${pm.poll_count ?? 0} | Active Cadence: ${effInterval ?? '--'}s (Base: ${pm.poll_interval_seconds ?? '--'}s) | Latency: ${pm.last_poll_duration_ms ?? '--'}ms | UTC: ${pm.last_poll_utc}`;
             pollEls.forEach(pollEl => {
                 pollEl.textContent = pollTxt;
                 pollEl.title = pollTip;
@@ -978,12 +1176,17 @@ function renderStatusMetrics(m) {
             });
 
             const tFmt = fmtSignedPl(acct.today_pl, acct.today_pl_pct);
-            const closedSources = new Set(['weekend', 'market_holiday', 'pre_session_reset']);
-            const isClosedSrc = closedSources.has(String(acct.today_pl_source || ''));
-            let tTip = `Today's P/L source: ${acct.today_pl_source || 'broker'}`;
-            if (isClosedSrc && safeNum(acct.last_session_pl) !== null) {
+            const closedSources = new Set(['weekend', 'market_holiday', 'pre_session_reset', 'pre_market_options']);
+            const tSrc = String(acct.today_pl_source || '');
+            const isClosedSrc = closedSources.has(tSrc);
+            let tTip = `Today's P/L source: ${tSrc || 'broker'}`;
+            if (tSrc === 'pre_market_options') {
+                tTip = `Options market opens 09:30 ET (no option trades today) | Open Unrealized: ${fmtCurrency(acct.open_unrealized_pl)}`;
+            } else if (isClosedSrc && safeNum(acct.last_session_pl) !== null) {
                 const lsFmt = fmtSignedPl(acct.last_session_pl, acct.last_session_pl_pct);
-                tTip = `Market closed (${acct.today_pl_source}) | Last trading session: ${lsFmt.text}`;
+                tTip = `Market closed (${tSrc}) | Last trading session: ${lsFmt.text}`;
+            } else if (tSrc === 'positions_intraday' || tSrc === 'session_baseline') {
+                tTip = `Today's P/L (${tSrc}): Open Unrealized ${fmtCurrency(acct.open_unrealized_pl)} | Closed Today tracked live`;
             }
             todayPlEls.forEach(el => {
                 el.textContent = tFmt.text;
@@ -1062,7 +1265,20 @@ function renderStatusMetrics(m) {
                 obErrEl.classList.add('hidden');
             }
         });
-        _getPairedEls('optionBuyerLast').forEach(el => { el.textContent = ob.last_order_contract || '--'; });
+        const lastBuyContract = ob.last_order_contract || obSum.last_buy_contract || '--';
+        const lastBuyReason = ob.last_order_reason || obSum.last_buy_reason || '';
+        const lastBuyUtc = ob.last_order_utc || obSum.last_buy_utc || '';
+        const lastBuyTitle = lastBuyContract !== '--'
+            ? [
+                lastBuyContract,
+                lastBuyUtc ? fmtShortLocal(lastBuyUtc) : '',
+                lastBuyReason ? `Reason: ${lastBuyReason}` : '',
+            ].filter(Boolean).join(' · ')
+            : 'No buy orders recorded yet';
+        _getPairedEls('optionBuyerLast').forEach(el => {
+            el.textContent = lastBuyContract;
+            el.title = lastBuyTitle;
+        });
         _getPairedEls('optionBuyerContractsCount').forEach(el => {
             el.textContent = `${cnt} open contract${cnt === 1 ? '' : 's'}`;
         });
@@ -1096,12 +1312,13 @@ function renderStatusMetrics(m) {
         ['hubCardOpenDelta', 'wsContractOpenDelta'].forEach(id => {
             const el = document.getElementById(id);
             if (!el) return;
+            const clsSize = id === 'wsContractOpenDelta' ? 'text-xs' : 'text-sm mt-0.5';
             if (hasOpenPnl) {
                 el.textContent = openDeltaText;
-                el.className = `mono font-semibold truncate mt-0.5 ${id === 'wsContractOpenDelta' ? 'text-xl mt-1 ' : 'text-sm '}${pnlD >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
+                el.className = `mono font-semibold truncate tabular-nums ${clsSize} ${pnlD >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
             } else {
                 el.textContent = '--';
-                el.className = `mono font-semibold truncate ${id === 'wsContractOpenDelta' ? 'text-xl text-slate-400 mt-1' : 'text-sm text-slate-400 mt-0.5'}`;
+                el.className = `mono font-semibold truncate tabular-nums text-slate-400 ${clsSize}`;
             }
         });
     }
@@ -1185,12 +1402,13 @@ function renderStatusMetrics(m) {
         ['hubCardClosedDelta', 'wsContractClosedDelta'].forEach(id => {
             const el = document.getElementById(id);
             if (!el) return;
+            const clsSize = id === 'wsContractClosedDelta' ? 'text-xs' : 'text-sm mt-0.5';
             if (hasClosedPnl) {
                 el.textContent = closedDeltaText;
-                el.className = `mono font-semibold truncate ${id === 'wsContractClosedDelta' ? 'text-xl mt-1 ' : 'text-sm mt-0.5 '}${pnlD >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
+                el.className = `mono font-semibold truncate tabular-nums ${clsSize} ${pnlD >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
             } else {
                 el.textContent = '--';
-                el.className = `mono font-semibold truncate ${id === 'wsContractClosedDelta' ? 'text-xl text-slate-400 mt-1' : 'text-sm text-slate-400 mt-0.5'}`;
+                el.className = `mono font-semibold truncate tabular-nums text-slate-400 ${clsSize}`;
             }
         });
 
@@ -1261,6 +1479,7 @@ function renderStatusMetrics(m) {
             });
         });
     }
+    updateCountdown();
 }
 
 function formatFeedStatusBadge(status, compact = false) {
@@ -1356,11 +1575,13 @@ function renderKinematics(data) {
     document.getElementById('bullCount').textContent = `${bull} Bull`;
     document.getElementById('bearCount').textContent = `${bear} Bear`;
     document.getElementById('neutralCount').textContent = `${neutral} Neutral`;
-    const hubSplitEl = document.getElementById('hubTrackerRegimeSplit');
-    if (hubSplitEl) {
-        hubSplitEl.textContent = `${bull}B / ${bear}S / ${neutral}N`;
-        hubSplitEl.title = `${bull} Bull · ${bear} Bear · ${neutral} Neutral`;
-    }
+    ['hubTrackerRegimeSplit', 'wsTrackerRegimeSplit'].forEach(id => {
+        const splitEl = document.getElementById(id);
+        if (splitEl) {
+            splitEl.textContent = `${bull}B / ${bear}S / ${neutral}N`;
+            splitEl.title = `${bull} Bull · ${bear} Bear · ${neutral} Neutral`;
+        }
+    });
 
     // 3. Peak values across instruments
     let maxRsiVel = null, maxRsiVelSym = null, maxRsiRegime = 'Bull';
@@ -1394,7 +1615,8 @@ function renderKinematics(data) {
             const el = document.getElementById(id);
             if (el) {
                 el.textContent = peakTxt;
-                el.className = `mono font-bold ${id === 'wsTrackerPeakRsi' ? 'text-2xl mt-1 ' : 'text-sm mt-0.5 '}${maxRsiVel >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
+                const szCls = id === 'wsTrackerPeakRsi' ? 'text-xs' : 'text-sm mt-0.5';
+                el.className = `mono font-bold tabular-nums ${szCls} ${maxRsiVel >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
             }
         });
     }
@@ -1404,11 +1626,14 @@ function renderKinematics(data) {
         const wsPriceEl = document.getElementById('wsTrackerPeakPrice');
         if (wsPriceEl) {
             wsPriceEl.textContent = `${fmtNum(maxPriceVel, 2, '+')}% (${maxPriceVelSym || '--'})`;
-            wsPriceEl.className = `mono text-2xl font-extrabold mt-1 ${maxPriceVel >= 0 ? 'text-cyan-300' : 'text-rose-400'}`;
+            wsPriceEl.className = `mono font-bold tabular-nums text-xs ${maxPriceVel >= 0 ? 'text-cyan-300' : 'text-rose-400'}`;
         }
     }
     if (maxRsiAccel !== null) {
-        document.getElementById('peakRsiAccel').textContent = fmtNum(maxRsiAccel, 2, '+');
+        const accelTxt = fmtNum(maxRsiAccel, 2, '+');
+        document.getElementById('peakRsiAccel').textContent = accelTxt;
+        const wsAccelEl = document.getElementById('wsTrackerMaxAccel');
+        if (wsAccelEl) wsAccelEl.textContent = accelTxt;
     }
 
     // 4. Update Dropdown Options in bottom panel

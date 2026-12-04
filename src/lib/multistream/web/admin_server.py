@@ -1072,10 +1072,32 @@ class AdminCliProvider(AdminTlsAuthMixin):
             os_entry = _get_provider_registry().get("OPTION_SELLER", {})
             osel = os_entry.get("router")
 
+            pm_enabled = bool(pm and getattr(pm, "client", None) is not None)
+            pm_active_cadence = (
+                getattr(
+                    pm,
+                    "active_poll_interval_seconds",
+                    getattr(
+                        pm, "poll_interval_seconds", _cfg.OPTION_POSITION_POLL_SECONDS
+                    ),
+                )
+                if pm
+                else _cfg.OPTION_POSITION_POLL_SECONDS
+            )
+            pm_next_poll = getattr(pm, "next_poll_utc", None) if pm else None
+            if pm_enabled and not pm_next_poll and hasattr(pm, "_next_poll_target_utc"):
+                try:
+                    pm_next_poll = pm._next_poll_target_utc(
+                        datetime.now(UTC), pm_active_cadence
+                    ).isoformat()
+                except Exception:
+                    pm_next_poll = None
+
             position_monitor_report = {
                 "provider": (
                     pm.transaction_provider if pm else _cfg.OPTION_TRANSACTION_PROVIDER
                 ),
+                "enabled": pm_enabled,
                 "status": pm.last_status if pm else "not_loaded",
                 "last_error_detail": (
                     getattr(pm, "last_error_detail", None) if pm else None
@@ -1090,6 +1112,14 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     if pm
                     else _cfg.OPTION_POSITION_POLL_SECONDS
                 ),
+                "open_poll_interval_seconds": int(
+                    _cfg.OPTION_OPEN_POSITION_POLL_SECONDS or 0
+                ),
+                "active_poll_interval_seconds": pm_active_cadence,
+                "fast_poll_active": (
+                    bool(getattr(pm, "fast_poll_active", False)) if pm else False
+                ),
+                "next_poll_utc": pm_next_poll,
                 "active_equity_positions": pm.equity_count if pm else 0,
                 "active_option_positions": pm.option_count if pm else 0,
                 "active_total_positions": pm.position_count if pm else 0,
@@ -1099,14 +1129,52 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     else None
                 ),
             }
+            buyer_hist_summary = (
+                self.coordinator.option_history.get_buyer_summary()
+                if hasattr(self.coordinator, "option_history")
+                else {}
+            )
+            ob_last_utc = ob.last_order_utc if ob else None
+            ob_last_contract = ob.last_order_contract if ob else None
+            ob_last_reason = ob.last_order_reason if ob else None
+            b_hist_last_utc = buyer_hist_summary.get("last_buy_utc")
+            b_hist_last_contract = buyer_hist_summary.get("last_buy_contract")
+            b_hist_last_reason = buyer_hist_summary.get("last_buy_reason")
+            eff_buy_utc = ob_last_utc
+            eff_buy_contract = ob_last_contract
+            eff_buy_reason = ob_last_reason
+            if b_hist_last_contract:
+                if not eff_buy_contract:
+                    eff_buy_utc = b_hist_last_utc
+                    eff_buy_contract = b_hist_last_contract
+                    eff_buy_reason = b_hist_last_reason or eff_buy_reason
+                elif b_hist_last_utc and eff_buy_utc:
+                    try:
+                        b_hist_dt = datetime.fromisoformat(
+                            str(b_hist_last_utc).strip().replace("Z", "+00:00")
+                        )
+                        ob_dt = datetime.fromisoformat(
+                            str(eff_buy_utc).strip().replace("Z", "+00:00")
+                        )
+                        if b_hist_dt.tzinfo is None:
+                            b_hist_dt = b_hist_dt.replace(tzinfo=UTC)
+                        if ob_dt.tzinfo is None:
+                            ob_dt = ob_dt.replace(tzinfo=UTC)
+                        if b_hist_dt >= ob_dt:
+                            eff_buy_utc = b_hist_last_utc
+                            eff_buy_contract = b_hist_last_contract
+                            eff_buy_reason = b_hist_last_reason or eff_buy_reason
+                    except Exception:
+                        pass
+
             option_buyer_report = {
                 "status": ob.last_status if ob else "not_loaded",
                 "mode": ob.mode if ob else "disabled",
                 "orders_submitted": ob.orders_submitted if ob else 0,
                 "dry_run_orders": ob.dry_run_orders if ob else 0,
-                "last_order_utc": ob.last_order_utc if ob else None,
-                "last_order_contract": ob.last_order_contract if ob else None,
-                "last_order_reason": ob.last_order_reason if ob else None,
+                "last_order_utc": eff_buy_utc,
+                "last_order_contract": eff_buy_contract,
+                "last_order_reason": eff_buy_reason,
                 "last_error_detail": (
                     getattr(ob, "last_error_detail", None) if ob else None
                 ),
@@ -1129,11 +1197,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 "nasdaq_symbol": str(_cfg.NASDAQ_SYMBOL or "QQQ"),
                 "rsi_30d_enabled": bool(_cfg.RSI_30D_ENABLED),
                 "rsi_30d_min": float(_cfg.RSI_30D_MIN),
-                "history_summary": (
-                    self.coordinator.option_history.get_buyer_summary()
-                    if hasattr(self.coordinator, "option_history")
-                    else {}
-                ),
+                "history_summary": buyer_hist_summary,
             }
             seller_hist_summary = (
                 self.coordinator.option_history.get_seller_summary()
@@ -1346,6 +1410,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     "history_max_bars": _cfg.OPTION_HISTORY_MAX_BARS,
                     "pre_entry_lookback_minutes": _cfg.OPTION_HISTORY_PRE_ENTRY_MINUTES,
                     "position_poll_seconds": _cfg.OPTION_POSITION_POLL_SECONDS,
+                    "open_position_poll_seconds": _cfg.OPTION_OPEN_POSITION_POLL_SECONDS,
                 },
                 "dashboard_server": {
                     "host": self.host,
@@ -1374,6 +1439,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 "unique_symbols_count": len(self.coordinator.symbols),
                 "total_stream_feeds": len(self.coordinator.kinematics_history),
                 "next_due_minute_utc": self.coordinator.next_minute.isoformat(),
+                "next_bar_close_utc": (self.coordinator.next_minute + MINUTE).isoformat(),
                 "next_finalize_utc": (
                     self.coordinator.next_minute + MINUTE + self.coordinator.delay
                 ).isoformat(),

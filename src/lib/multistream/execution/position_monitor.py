@@ -32,6 +32,7 @@ from lib.multistream.config import (
 )
 from lib.multistream.http_pool import http_request_bytes
 from lib.multistream.occ_utils import (
+    _is_option_contract_symbol,
     _opt_safe_float,
     _parse_occ_contract,
 )
@@ -421,8 +422,78 @@ def extract_account_snapshot(
     pos_invested = 0.0
     open_unrealized_pl = 0.0
     open_cost_basis = 0.0
+
+    # Closed / open / filled option activity for Today (US/Eastern)
+    closed_realized_pl = 0.0
+    closed_cost_basis = 0.0
+    closed_today_pl = 0.0
+    today_closed_count = 0
+    overnight_closed_today = 0
+    today_fill_count = 0
+    bought_today_syms = set()
+    et_today = poll_dt.astimezone(MARKET_TZ).date()
+    if coordinator is not None and hasattr(coordinator, "option_history"):
+        try:
+            seller_sum = coordinator.option_history.get_seller_summary() or {}
+            closed_realized_pl = round(
+                _opt_safe_float(seller_sum.get("total_pnl_dollars"), 0.0) or 0.0, 2
+            )
+            closed_cost_basis = round(
+                abs(_opt_safe_float(seller_sum.get("total_cost_basis"), 0.0) or 0.0), 2
+            )
+            with coordinator.option_history._lock:
+                for rec in list(coordinator.option_history.closed_contracts):
+                    if rec.get("dry_run"):
+                        continue
+                    p_dt = _opt_parse_utc(rec.get("purchased_at_utc"))
+                    s_dt = _opt_parse_utc(rec.get("sold_at_utc"))
+                    if p_dt is not None and p_dt.astimezone(MARKET_TZ).date() == et_today:
+                        today_fill_count += 1
+                    if s_dt is not None and s_dt.astimezone(MARKET_TZ).date() == et_today:
+                        today_closed_count += 1
+                        today_fill_count += 1
+                        closed_today_pl += (
+                            _opt_safe_float(rec.get("total_pnl_dollars"), 0.0) or 0.0
+                        )
+                        if p_dt is None or p_dt.astimezone(MARKET_TZ).date() < et_today:
+                            overnight_closed_today += 1
+                for sym_o, rec_o in list(coordinator.option_history.open_contracts.items()):
+                    if not isinstance(rec_o, dict) or rec_o.get("dry_run"):
+                        continue
+                    p_dt = _opt_parse_utc(
+                        rec_o.get("purchased_at_utc") or rec_o.get("purchased_minute_utc")
+                    )
+                    if p_dt is not None and p_dt.astimezone(MARKET_TZ).date() == et_today:
+                        today_fill_count += 1
+                        bought_today_syms.add(str(sym_o or "").strip().upper())
+                for fo in list(coordinator.option_history.filled_orders_history):
+                    if not isinstance(fo, dict) or fo.get("dry_run"):
+                        continue
+                    f_dt = _opt_parse_utc(
+                        fo.get("executed_at_utc") or fo.get("filled_at_utc") or fo.get("minute_utc")
+                    )
+                    if f_dt is not None and f_dt.astimezone(MARKET_TZ).date() == et_today:
+                        today_fill_count += 1
+                        if str(fo.get("side") or "").strip().lower() == "buy" and fo.get("contract"):
+                            bought_today_syms.add(str(fo.get("contract") or "").strip().upper())
+            closed_today_pl = round(closed_today_pl, 2)
+        except Exception:
+            pass
+
     intraday_pl_vals = []
+    intraday_pl_corrupt = False
+    equity_pos_count = 0
+    option_pos_count = 0
     for p in pos_list:
+        p_sym = str(
+            (p.get("symbol") if isinstance(p, dict) else getattr(p, "symbol", "")) or ""
+        ).strip().upper()
+        p_ac = p.get("asset_class") if isinstance(p, dict) else getattr(p, "asset_class", None)
+        is_opt_pos = _is_option_contract_symbol(p_sym, p_ac)
+        if is_opt_pos:
+            option_pos_count += 1
+        else:
+            equity_pos_count += 1
         mv = abs(_extract_account_field_num(p, "market_value", default=0.0) or 0.0)
         cb = abs(_extract_account_field_num(p, "cost_basis", default=0.0) or 0.0)
         pos_invested += mv if mv > 0 else cb
@@ -431,8 +502,19 @@ def extract_account_snapshot(
         )
         open_cost_basis += cb
         ipl = _extract_account_field_num(p, "unrealized_intraday_pl", default=None)
+        lastday_p = _extract_account_field_num(p, "lastday_price", default=None)
         if ipl is not None:
-            intraday_pl_vals.append(ipl)
+            # Guard against carried-over options whose broker lastday_price reset to 0 (causing ipl == full mv)
+            if (
+                is_opt_pos
+                and p_sym not in bought_today_syms
+                and mv > 1.0
+                and abs(ipl - mv) <= 0.05
+                and (lastday_p is None or lastday_p <= 0.0)
+            ):
+                intraday_pl_corrupt = True
+            else:
+                intraday_pl_vals.append(ipl)
     pos_invested = round(pos_invested, 2)
     open_unrealized_pl = round(open_unrealized_pl, 2)
     open_cost_basis = round(open_cost_basis, 2)
@@ -451,42 +533,14 @@ def extract_account_snapshot(
         2,
     )
 
-    # Closed option history P/L (for Overall P/L and Today's P/L fallback)
-    closed_realized_pl = 0.0
-    closed_cost_basis = 0.0
-    closed_today_pl = 0.0
-    et_today = poll_dt.astimezone(MARKET_TZ).date()
-    if coordinator is not None and hasattr(coordinator, "option_history"):
-        try:
-            seller_sum = coordinator.option_history.get_seller_summary() or {}
-            closed_realized_pl = round(
-                _opt_safe_float(seller_sum.get("total_pnl_dollars"), 0.0) or 0.0, 2
-            )
-            closed_cost_basis = round(
-                abs(_opt_safe_float(seller_sum.get("total_cost_basis"), 0.0) or 0.0), 2
-            )
-            with coordinator.option_history._lock:
-                for rec in list(coordinator.option_history.closed_contracts):
-                    s_dt = _opt_parse_utc(rec.get("sold_at_utc"))
-                    if s_dt is not None and s_dt.astimezone(MARKET_TZ).date() == et_today:
-                        closed_today_pl += (
-                            _opt_safe_float(rec.get("total_pnl_dollars"), 0.0) or 0.0
-                        )
-            closed_today_pl = round(closed_today_pl, 2)
-        except Exception:
-            pass
-
-    # Determine if US equity/options market is closed for the entire calendar day
-    # (weekend, NYSE holiday via broker clock, or weekday before 04:00 ET daily reset).
+    # Determine if US equity/options market is closed for today's active session:
+    # (weekend, NYSE holiday via broker clock, pre-04:00 ET reset, or pre-09:30 ET when holding no equities & 0 trades today).
     now_et = poll_dt.astimezone(MARKET_TZ)
-    closed_day_reason = None
-    if now_et.weekday() >= 5:
-        closed_day_reason = "weekend"
-    elif now_et.hour < 4:
-        closed_day_reason = "pre_session_reset"
-    elif market_clock is not None:
+    clk_open_flag = None
+    clk_next_open = None
+    if market_clock is not None:
         try:
-            clk_open = bool(
+            clk_open_flag = bool(
                 market_clock.get("is_open")
                 if isinstance(market_clock, dict)
                 else getattr(market_clock, "is_open", False)
@@ -496,36 +550,135 @@ def extract_account_snapshot(
                 if isinstance(market_clock, dict)
                 else getattr(market_clock, "next_open", None)
             )
-            if not clk_open and clk_next_open is not None and now_et.hour < 16:
-                next_dt = (
-                    clk_next_open
-                    if isinstance(clk_next_open, datetime)
-                    else _opt_parse_utc(str(clk_next_open))
-                )
-                if next_dt is not None:
-                    if next_dt.tzinfo is None:
-                        next_dt = next_dt.replace(tzinfo=UTC)
-                    if next_dt.astimezone(MARKET_TZ).date() > now_et.date():
-                        closed_day_reason = "market_holiday"
+        except Exception:
+            clk_open_flag = None
+            clk_next_open = None
+
+    closed_day_reason = None
+    if now_et.weekday() >= 5:
+        closed_day_reason = "weekend"
+    elif now_et.hour < 4:
+        closed_day_reason = "pre_session_reset"
+    elif clk_open_flag is False and clk_next_open is not None and now_et.hour < 16:
+        try:
+            next_dt = (
+                clk_next_open
+                if isinstance(clk_next_open, datetime)
+                else _opt_parse_utc(str(clk_next_open))
+            )
+            if next_dt is not None:
+                if next_dt.tzinfo is None:
+                    next_dt = next_dt.replace(tzinfo=UTC)
+                if next_dt.astimezone(MARKET_TZ).date() > now_et.date():
+                    closed_day_reason = "market_holiday"
         except Exception:
             pass
+    if (
+        closed_day_reason is None
+        and clk_open_flag is not True
+        and (now_et.hour < 9 or (now_et.hour == 9 and now_et.minute < 30))
+        and equity_pos_count == 0
+        and today_fill_count == 0
+        and closed_today_pl == 0.0
+    ):
+        closed_day_reason = "pre_market_options"
 
-    # Today's P/L (broker equity delta -> Tastytrade realized day gain + intraday -> intraday/baseline)
+    # Today's P/L (broker equity delta with stale overnight last_equity guard -> day gain + intraday -> intraday/baseline)
     today_pl = None
     today_pl_pct = None
     today_pl_source = "unavailable"
     last_session_pl = None
     last_session_pl_pct = None
     last_equity = _extract_account_field_num(account, "last_equity", default=None)
+    base_key = (prov, acct_num or "default", et_today.isoformat())
+    stale_key = ("stale_last_equity", prov, acct_num or "default", et_today.isoformat())
+
     if last_equity is not None and last_equity > 0:
         raw_sess_pl = round(equity - last_equity, 2)
         raw_sess_pct = round((raw_sess_pl / last_equity) * 100.0, 2)
-        last_session_pl = raw_sess_pl
-        last_session_pl_pct = raw_sess_pct
+        has_complete_intraday = (
+            not intraday_pl_corrupt
+            and len(intraday_pl_vals) == len(pos_list)
+        )
+        expected_today_pl = (
+            round(closed_today_pl + sum(intraday_pl_vals), 2)
+            if has_complete_intraday
+            else None
+        )
+        # Detect Alpaca Paper overnight rollover bug where last_equity omits carried option market_value
+        can_audit_last_eq = (
+            overnight_closed_today == 0
+            and (equity_pos_count == 0 or (today_fill_count == 0 and today_closed_count == 0))
+        )
+        is_stale_last_equity = False
+        if (
+            can_audit_last_eq
+            and expected_today_pl is not None
+            and abs(raw_sess_pl - expected_today_pl) > max(25.0, 0.25 * max(balance_invested, 100.0))
+        ):
+            is_stale_last_equity = True
+        elif (
+            can_audit_last_eq
+            and balance_invested > 25.0
+            and today_fill_count == 0
+            and today_closed_count == 0
+            and equity_pos_count == 0
+            and abs(raw_sess_pl - balance_invested) <= max(25.0, 0.25 * balance_invested)
+        ):
+            is_stale_last_equity = True
+        elif (
+            day_baseline_map is not None
+            and stale_key in day_baseline_map
+            and abs(last_equity - day_baseline_map[stale_key]) > 5.0
+        ):
+            is_stale_last_equity = True
+
+        if not is_stale_last_equity:
+            last_session_pl = raw_sess_pl
+            last_session_pl_pct = raw_sess_pct
+
         if closed_day_reason and closed_today_pl == 0.0:
+            if is_stale_last_equity and day_baseline_map is not None and equity > 0:
+                day_baseline_map.setdefault(stale_key, equity)
             today_pl = 0.0
             today_pl_pct = 0.0
             today_pl_source = closed_day_reason
+        elif is_stale_last_equity:
+            if expected_today_pl is not None and (today_fill_count == 0 and today_closed_count == 0):
+                today_pl = expected_today_pl
+                prior_eq = equity - today_pl
+                if day_baseline_map is not None and prior_eq > 0:
+                    day_baseline_map[stale_key] = round(prior_eq, 2)
+                today_pl_pct = (
+                    round((today_pl / prior_eq) * 100.0, 2) if prior_eq > 0 else 0.0
+                )
+                today_pl_source = "positions_intraday"
+            elif day_baseline_map is not None and stale_key in day_baseline_map and equity > 0:
+                base_eq = day_baseline_map[stale_key]
+                today_pl = round(equity - base_eq, 2)
+                today_pl_pct = (
+                    round((today_pl / base_eq) * 100.0, 2) if base_eq > 0 else 0.0
+                )
+                today_pl_source = "session_baseline"
+            elif expected_today_pl is not None:
+                today_pl = expected_today_pl
+                prior_eq = equity - today_pl
+                today_pl_pct = (
+                    round((today_pl / prior_eq) * 100.0, 2) if prior_eq > 0 else 0.0
+                )
+                today_pl_source = "positions_intraday"
+            elif day_baseline_map is not None and equity > 0:
+                day_baseline_map.setdefault(stale_key, equity)
+                base_eq = day_baseline_map[stale_key]
+                today_pl = round(equity - base_eq, 2)
+                today_pl_pct = (
+                    round((today_pl / base_eq) * 100.0, 2) if base_eq > 0 else 0.0
+                )
+                today_pl_source = "session_baseline"
+            else:
+                today_pl = 0.0
+                today_pl_pct = 0.0
+                today_pl_source = "session_baseline"
         else:
             today_pl = raw_sess_pl
             today_pl_pct = raw_sess_pct
@@ -561,7 +714,6 @@ def extract_account_snapshot(
             )
             today_pl_source = "closed_today"
         elif day_baseline_map is not None and equity > 0:
-            base_key = (prov, acct_num or "default", et_today.isoformat())
             if base_key not in day_baseline_map:
                 day_baseline_map[base_key] = equity
             base_eq = day_baseline_map[base_key]
@@ -638,7 +790,7 @@ class PositionMonitor:
         self.client = build_trading_client(self.credentials)
         # --- Status & Account Telemetry State Variables ---
         self.last_poll_utc = None
-        self.last_status = "uninitialized"
+        self.last_status = "disabled" if self.client is None else "uninitialized"
         self.last_error_detail = (
             diagnose_trading_client_config(self.credentials)
             if self.client is None
@@ -651,6 +803,15 @@ class PositionMonitor:
         self.last_poll_duration_ms = None
         self.poll_interval_seconds = max(
             5, min(60, int(_cfg.OPTION_POSITION_POLL_SECONDS or 15))
+        )
+        self.active_poll_interval_seconds = self.poll_interval_seconds
+        self.fast_poll_active = False
+        self.next_poll_utc = (
+            self._next_poll_target_utc(
+                datetime.now(UTC), self.poll_interval_seconds
+            ).isoformat()
+            if self.client is not None
+            else None
         )
         self.account_snapshot = None
         self._last_account_obj = None
@@ -819,10 +980,21 @@ class PositionMonitor:
             5, min(60, int(_cfg.OPTION_POSITION_POLL_SECONDS or 15))
         )
         open_cadence = int(_cfg.OPTION_OPEN_POSITION_POLL_SECONDS or 0)
-        fast_open_tick = (
+        has_monitored_pos = bool(options) if _cfg.OPTIONS_ONLY else bool(positions)
+        is_fast_open_mode = (
             open_cadence > 0
             and open_cadence < self.poll_interval_seconds
-            and (bool(options) if _cfg.OPTIONS_ONLY else bool(positions))
+            and has_monitored_pos
+            and regular_session(minute_utc(poll_now_dt))
+        )
+        self.fast_poll_active = bool(is_fast_open_mode)
+        self.active_poll_interval_seconds = (
+            max(2, min(60, int(open_cadence)))
+            if is_fast_open_mode
+            else self.poll_interval_seconds
+        )
+        fast_open_tick = (
+            is_fast_open_mode
             and self._last_account_obj is not None
             and not self._metadata_refresh_requested
             and (now_mono - self._last_account_fetched_mono) < float(self.poll_interval_seconds)
@@ -1000,6 +1172,15 @@ class PositionMonitor:
         )
         while True:
             self._wake_event.clear()
+            pre_now = datetime.now(UTC)
+            pre_cadence = max(
+                5, min(60, int(_cfg.OPTION_POSITION_POLL_SECONDS or poll_sec or 15))
+            )
+            cur_next_dt = _opt_parse_utc(self.next_poll_utc) if self.next_poll_utc else None
+            if cur_next_dt is None or cur_next_dt <= pre_now:
+                self.next_poll_utc = self._next_poll_target_utc(
+                    pre_now, pre_cadence
+                ).isoformat()
             try:
                 await asyncio.to_thread(self.poll)
             except asyncio.CancelledError:
@@ -1013,6 +1194,10 @@ class PositionMonitor:
                     exc,
                 )
             now = datetime.now(UTC)
+            base_cadence = max(
+                5, min(60, int(_cfg.OPTION_POSITION_POLL_SECONDS or 15))
+            )
+            self.poll_interval_seconds = base_cadence
             open_cadence = int(_cfg.OPTION_OPEN_POSITION_POLL_SECONDS or 0)
             has_monitored_pos = (
                 self.option_count > 0
@@ -1025,11 +1210,18 @@ class PositionMonitor:
                 and regular_session(minute_utc(now))
             ):
                 wait_s = max(2.0, min(60.0, float(open_cadence)))
+                self.active_poll_interval_seconds = max(
+                    2, min(60, int(round(wait_s)))
+                )
+                self.fast_poll_active = True
             else:
                 target = self._next_poll_target_utc(
                     now, _cfg.OPTION_POSITION_POLL_SECONDS
                 )
                 wait_s = max(1.0, (target - now).total_seconds())
+                self.active_poll_interval_seconds = base_cadence
+                self.fast_poll_active = False
+            self.next_poll_utc = (now + timedelta(seconds=wait_s)).isoformat()
             try:
                 await asyncio.wait_for(self._wake_event.wait(), timeout=wait_s)
             except asyncio.TimeoutError:
