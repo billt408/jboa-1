@@ -10,6 +10,7 @@ import inspect
 import json
 import logging
 import math
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -33,6 +34,7 @@ from lib.multistream.execution.buyer import (
     _extract_rsi_30d_metric,
     _fmt_log_price,
     _fmt_log_total,
+    _get_provider_registry,
     _is_no_quote_market_rejection,
 )
 from lib.multistream.execution.position_monitor import (
@@ -153,6 +155,7 @@ class OptionSeller:
         self.open_capture_errors = 0
         self.last_open_capture_utc = None
         self.fast_pnl_exits = 0
+        self.last_submitted_order_meta = None
         self._eval_lock = asyncio.Lock()
         self._fast_eval_running = False
 
@@ -871,7 +874,7 @@ class OptionSeller:
         )
 
     def _update_stop_loss_streak(
-        self, pos_sym, pnl_pct, minute_key, minute_dt, threshold_override=None
+        self, pos_sym, pnl_pct, minute_key, minute_dt, threshold_override=None, entry_at=None
     ):
         """Track consecutive 1-minute evaluations where position loss > threshold%."""
         st = self.stop_loss_state_by_symbol.setdefault(
@@ -881,8 +884,15 @@ class OptionSeller:
                 "last_minute_key": None,
                 "last_minute_dt": None,
                 "last_pnl_pct": None,
+                "entry_at": entry_at,
             },
         )
+        if entry_at is not None and st.get("entry_at") != entry_at:
+            st["streak"] = 0
+            st["last_minute_key"] = None
+            st["last_minute_dt"] = None
+            st["last_pnl_pct"] = None
+            st["entry_at"] = entry_at
         if st["last_minute_key"] == minute_key:
             return st["streak"]
 
@@ -1312,6 +1322,7 @@ class OptionSeller:
 
         force_market = (
             _cfg.OPTION_SELL_ORDER_TYPE != "limit"
+            or trigger_kind == "panic_sell"
             or (
                 trigger_kind == "stop_loss"
                 and _cfg.OPTION_SELL_STOP_LOSS_FORCE_MARKET
@@ -2057,6 +2068,20 @@ class OptionSeller:
                 order_qty,
                 reason,
             )
+            self.last_submitted_order_meta = {
+                "contract": pos_sym,
+                "order_id": None,
+                "order_status": f"dry_run:{tt_dry_info}",
+                "order_type": eff_order_type,
+                "unit_price": round(float(est_sell_unit), 4)
+                if (est_sell_unit is not None and math.isfinite(float(est_sell_unit)))
+                else None,
+                "total_sale": round(float(est_total_sale), 2)
+                if (est_total_sale is not None and math.isfinite(float(est_total_sale)))
+                else None,
+                "qty": order_qty,
+                "dry_run": True,
+            }
             return True
 
         try:
@@ -2139,6 +2164,20 @@ class OptionSeller:
                     pass
 
             self.orders_submitted += 1
+            self.last_submitted_order_meta = {
+                "contract": pos_sym,
+                "order_id": str(order_id) if order_id is not None else None,
+                "order_status": str(getattr(order_status, "value", order_status) or "submitted"),
+                "order_type": eff_order_type,
+                "unit_price": round(float(actual_sell_unit), 4)
+                if (actual_sell_unit is not None and math.isfinite(float(actual_sell_unit)))
+                else None,
+                "total_sale": round(float(actual_total_sale), 2)
+                if (actual_total_sale is not None and math.isfinite(float(actual_total_sale)))
+                else None,
+                "qty": order_qty,
+                "dry_run": False,
+            }
             if is_fast_pnl:
                 self.fast_pnl_exits += 1
             if hasattr(self.coordinator, "invalidate_shared_positions"):
@@ -2291,6 +2330,315 @@ class OptionSeller:
                 exc,
             )
             return False
+
+    def _cancel_all_open_sell_orders_sync(self, client, pos_sym, underlying):
+        """Cancel any resting open SELL orders on pos_sym so panic MARKET sells never fail on locked qty."""
+        if client is None or not hasattr(client, "get_orders"):
+            return 0
+        canceled = 0
+        try:
+            if isinstance(client, TastytradeClient):
+                open_orders = client.get_orders(status="open", symbols=[pos_sym], limit=25) or []
+            else:
+                try:
+                    from alpaca.trading.enums import QueryOrderStatus
+                    from alpaca.trading.requests import GetOrdersRequest
+
+                    req = GetOrdersRequest(
+                        status=QueryOrderStatus.OPEN,
+                        symbols=[pos_sym],
+                        limit=25,
+                    )
+                    open_orders = client.get_orders(filter=req) or []
+                except Exception:
+                    open_orders = client.get_orders(status="open", symbols=[pos_sym], limit=25) or []
+        except Exception as exc:
+            self.logger.warning(
+                "PANIC_SELL_OPEN_ORDER_SCAN_FAILED symbol=%s error_type=%s detail=%s",
+                pos_sym,
+                type(exc).__name__,
+                exc,
+            )
+            return 0
+
+        for ord_obj in open_orders:
+            try:
+                sym = str(getattr(ord_obj, "symbol", "") or "").strip().upper()
+                if sym != pos_sym:
+                    continue
+                raw_side = getattr(ord_obj, "side", None)
+                side_s = str(getattr(raw_side, "value", raw_side) or "").strip().lower()
+                if "sell" not in side_s:
+                    continue
+                st_str = self._order_status_str(ord_obj)
+                if st_str in {"filled", "canceled", "cancelled", "expired", "rejected", "replaced"}:
+                    continue
+                oid = getattr(ord_obj, "id", None)
+                if oid is None:
+                    continue
+                if hasattr(client, "cancel_order_by_id"):
+                    client.cancel_order_by_id(oid)
+                elif hasattr(client, "cancel_order"):
+                    client.cancel_order(oid)
+                canceled += 1
+                self.limit_order_cancels += 1
+                filled_qty = PositionMonitor._num(ord_obj, "filled_qty", 0.0) or 0.0
+                orig_qty = PositionMonitor._num(ord_obj, "qty", None)
+                rem_qty = (
+                    max(1, int(round(orig_qty - float(filled_qty))))
+                    if (orig_qty is not None and orig_qty > float(filled_qty))
+                    else max(1, int(round(orig_qty or 1)))
+                )
+                cancel_dt = datetime.now(UTC)
+                if hasattr(self.coordinator, "record_option_cancel_event"):
+                    self.coordinator.record_option_cancel_event(
+                        symbol=underlying,
+                        canceled_at=cancel_dt,
+                        contract=pos_sym,
+                        side="sell",
+                        qty=rem_qty,
+                        filled_qty=filled_qty,
+                        order_id=oid,
+                        reason="panic_sell_replaced_open_sell",
+                        status="canceled",
+                        dry_run=False,
+                    )
+                if hasattr(self.coordinator, "option_history") and hasattr(
+                    self.coordinator.option_history, "record_order_canceled"
+                ):
+                    self.coordinator.option_history.record_order_canceled(
+                        contract=pos_sym,
+                        underlying=underlying,
+                        side="sell",
+                        order_id=oid,
+                        canceled_at=cancel_dt,
+                        order_qty=orig_qty,
+                        filled_qty=filled_qty,
+                        reason="panic_sell_replaced_open_sell",
+                        status="canceled",
+                        dry_run=False,
+                    )
+                self.logger.warning(
+                    "PANIC_SELL_OPEN_SELL_CANCELED symbol=%s underlying=%s order_id=%s",
+                    pos_sym,
+                    underlying,
+                    oid,
+                )
+            except Exception as exc:
+                self.logger.warning(
+                    "PANIC_SELL_OPEN_SELL_CANCEL_FAILED symbol=%s error_type=%s detail=%s",
+                    pos_sym,
+                    type(exc).__name__,
+                    exc,
+                )
+        return canceled
+
+    async def panic_sell_contract(self, contract_symbol):
+        """Immediately submit (or dry-run) a full-position MARKET sell for contract_symbol."""
+        pos_sym = str(contract_symbol or "").strip().upper()
+        if not pos_sym or not re.match(r"^[A-Z0-9._-]{1,32}$", pos_sym):
+            return False, 400, {"status": "error", "message": "Invalid contract symbol."}
+
+        async with self._eval_lock:
+            client = self.client
+            if client is None:
+                pm_router = (
+                    (_get_provider_registry().get("POSITIONS_MONITOR") or {}).get("router")
+                )
+                if pm_router is not None and getattr(pm_router, "client", None) is not None:
+                    client = pm_router.client
+                    self.client = client
+
+            is_dry_run = bool(_cfg.OPTION_SELL_DRY_RUN)
+            pos = None
+            canceled_open_sells = 0
+
+            if client is not None:
+                try:
+                    positions = await asyncio.to_thread(client.get_all_positions)
+                except Exception as exc:
+                    if not is_dry_run:
+                        return False, 502, {
+                            "status": "error",
+                            "message": f"Failed to fetch broker positions: {str(exc)[:160]}",
+                        }
+                    positions = []
+                for cand in list(positions or []):
+                    csym = str(
+                        (cand.get("symbol") if isinstance(cand, dict) else getattr(cand, "symbol", ""))
+                        or ""
+                    ).strip().upper()
+                    if csym == pos_sym:
+                        pos = cand
+                        break
+            elif not is_dry_run:
+                return False, 503, {
+                    "status": "error",
+                    "message": "Broker trading client is not configured for live panic sell.",
+                }
+
+            # In dry-run mode, also support simulating from OptionContractHistoryTracker open_contracts
+            if pos is None and is_dry_run and hasattr(self.coordinator, "option_history"):
+                with self.coordinator.option_history._lock:
+                    oh_rec = self.coordinator.option_history.open_contracts.get(pos_sym)
+                    if isinstance(oh_rec, dict) and not oh_rec.get("dry_run"):
+                        cur_px = PositionMonitor._num(oh_rec, "current_price", None) or PositionMonitor._num(oh_rec, "entry_price", 0.0) or 0.0
+                        ent_px = PositionMonitor._num(oh_rec, "entry_price", 0.0) or 0.0
+                        q_val = PositionMonitor._num(oh_rec, "qty", 1.0) or 1.0
+                        pos = {
+                            "symbol": pos_sym,
+                            "qty": q_val,
+                            "side": "long",
+                            "current_price": cur_px,
+                            "avg_entry_price": ent_px,
+                            "cost_basis": PositionMonitor._num(oh_rec, "cost_basis", ent_px * q_val * 100.0),
+                            "unrealized_plpc": (
+                                ((cur_px - ent_px) / ent_px)
+                                if (ent_px and ent_px > 0 and cur_px > 0)
+                                else 0.0
+                            ),
+                        }
+
+            if pos is None:
+                return False, 404, {
+                    "status": "error",
+                    "message": f"Open position for {pos_sym} not found on broker.",
+                }
+
+            raw_side = pos.get("side") if isinstance(pos, dict) else getattr(pos, "side", None)
+            pos_side = str(getattr(raw_side, "value", raw_side) or "long").strip().lower()
+            raw_qty = PositionMonitor._num(pos, "qty", 0.0) or 0.0
+            if pos_side == "short" or raw_qty <= 0:
+                return False, 400, {
+                    "status": "error",
+                    "message": f"Position {pos_sym} is not an open long holding (side={pos_side}, qty={raw_qty}).",
+                }
+
+            is_option = PositionMonitor._is_option(pos)
+            underlying = (
+                OptionBuyer._infer_occ_underlying(pos_sym)
+                if is_option
+                else pos_sym
+            )
+
+            # Live panic sell: cancel any resting open SELL orders locking qty_available, then confirm still open
+            if not is_dry_run and client is not None:
+                canceled_open_sells = await asyncio.to_thread(
+                    self._cancel_all_open_sell_orders_sync,
+                    client,
+                    pos_sym,
+                    underlying,
+                )
+                if canceled_open_sells > 0:
+                    await asyncio.sleep(0.35)
+                    try:
+                        refreshed = await asyncio.to_thread(client.get_all_positions)
+                    except Exception:
+                        refreshed = None
+                    if refreshed is not None:
+                        pos = None
+                        for cand in list(refreshed or []):
+                            csym = str(
+                                (cand.get("symbol") if isinstance(cand, dict) else getattr(cand, "symbol", ""))
+                                or ""
+                            ).strip().upper()
+                            if csym == pos_sym:
+                                pos = cand
+                                break
+                        if pos is None or (PositionMonitor._num(pos, "qty", 0.0) or 0.0) <= 0:
+                            if hasattr(self.coordinator, "invalidate_shared_positions"):
+                                self.coordinator.invalidate_shared_positions()
+                            pm_router = (
+                                (_get_provider_registry().get("POSITIONS_MONITOR") or {}).get("router")
+                            )
+                            if pm_router is not None and hasattr(pm_router, "notify_trade_activity"):
+                                pm_router.notify_trade_activity()
+                            return True, 200, {
+                                "status": "ok",
+                                "dry_run": False,
+                                "already_closed": True,
+                                "contract": pos_sym,
+                                "underlying": underlying,
+                                "canceled_open_sells": canceled_open_sells,
+                                "message": f"{pos_sym} filled while canceling resting sell order (position is now closed).",
+                            }
+                        raw_qty = PositionMonitor._num(pos, "qty", 0.0) or 0.0
+
+            order_qty = max(1, int(round(raw_qty))) if is_option else raw_qty
+            pnl_pct = self._position_pnl_pct(pos)
+            now = datetime.now(UTC)
+            minute_key = now.replace(second=0, microsecond=0)
+            entry = None
+            provider = "MANUAL"
+            with self.coordinator.state_lock:
+                latest_by_sym = self.coordinator.latest_by_symbol.get(underlying)
+                if isinstance(latest_by_sym, dict):
+                    provider = str(latest_by_sym.get("provider") or "MANUAL")
+                    entry = dict(latest_by_sym)
+
+            self.last_submitted_order_meta = None
+            ok = await self._execute_sell_order(
+                pos=pos,
+                pos_sym=pos_sym,
+                underlying=underlying,
+                is_option=is_option,
+                raw_qty=raw_qty,
+                order_qty=order_qty,
+                trigger_kind="panic_sell",
+                reason="manual_panic_sell_market",
+                pnl_pct=pnl_pct if pnl_pct is not None else 0.0,
+                provider=provider,
+                entry=entry,
+                minute_key=minute_key,
+                now=now,
+                is_fast_pnl=True,
+            )
+
+            pm_router = (
+                (_get_provider_registry().get("POSITIONS_MONITOR") or {}).get("router")
+            )
+            if pm_router is not None and hasattr(pm_router, "notify_trade_activity"):
+                pm_router.notify_trade_activity()
+
+            if not ok:
+                err_msg = self.last_error_detail or f"Broker rejected MARKET sell order for {pos_sym}."
+                return False, 400, {
+                    "status": "error",
+                    "dry_run": is_dry_run,
+                    "contract": pos_sym,
+                    "underlying": underlying,
+                    "canceled_open_sells": canceled_open_sells,
+                    "message": err_msg,
+                }
+
+            meta = dict(self.last_submitted_order_meta or {})
+            oid = meta.get("order_id")
+            otype = meta.get("order_type") or "market"
+            uprice = meta.get("unit_price")
+            tsale = meta.get("total_sale")
+            if is_dry_run:
+                msg = (
+                    f"DRY RUN: Simulated {otype.upper()} sell for {order_qty} x {pos_sym} "
+                    f"([option_seller] dry_run = true)."
+                )
+            else:
+                oid_part = f" (Order ID {oid})" if oid else ""
+                px_part = f" @ ~${uprice:.2f}" if isinstance(uprice, (int, float)) else ""
+                msg = f"PANIC {otype.upper()} SELL submitted for {order_qty} x {pos_sym}{px_part}{oid_part}."
+            return True, 200, {
+                "status": "ok",
+                "dry_run": is_dry_run,
+                "contract": pos_sym,
+                "underlying": underlying,
+                "qty": order_qty,
+                "order_type": otype,
+                "order_id": oid,
+                "order_status": meta.get("order_status"),
+                "unit_price": uprice,
+                "total_sale": tsale,
+                "canceled_open_sells": canceled_open_sells,
+                "message": msg,
+            }
 
     def schedule_fast_pnl_exits(self, positions, now_dt=None):
         """Thread-safe entrypoint invoked by PositionMonitor immediately after polling positions."""
@@ -2875,14 +3223,32 @@ class OptionSeller:
                 else _cfg.OPTION_SELL_STOP_LOSS_PCT
             )
             loss_streak = 0
-            if _cfg.OPTION_SELL_STOP_LOSS_ENABLED:
-                loss_streak = self._update_stop_loss_streak(
-                    pos_sym,
-                    pnl_pct,
-                    minute_key,
-                    target_min_dt,
-                    threshold_override=eff_sl_threshold,
+            entry_dt = self.first_seen_at_by_symbol.get(pos_sym)
+            is_partial_entry_bar = (
+                hold_minutes < 1.0
+                or (
+                    entry_dt is not None
+                    and target_min_dt is not None
+                    and target_min_dt < entry_dt
                 )
+            )
+            if _cfg.OPTION_SELL_STOP_LOSS_ENABLED:
+                if is_partial_entry_bar:
+                    prev_st = self.stop_loss_state_by_symbol.get(pos_sym)
+                    if isinstance(prev_st, dict) and prev_st.get("entry_at") == entry_dt:
+                        loss_streak = int(prev_st.get("streak") or 0)
+                    elif entry_dt is not None:
+                        self.stop_loss_state_by_symbol.pop(pos_sym, None)
+                        loss_streak = 0
+                else:
+                    loss_streak = self._update_stop_loss_streak(
+                        pos_sym,
+                        pnl_pct,
+                        minute_key,
+                        target_min_dt,
+                        threshold_override=eff_sl_threshold,
+                        entry_at=entry_dt,
+                    )
 
             dedup_key = (pos_sym, minute_key)
             if dedup_key in self.attempted_minutes:

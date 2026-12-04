@@ -16,7 +16,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 _OCC_SIMPLE_RE = re.compile(r"^[A-Z]{1,6}\d{6}[CP]\d{8}$")
 _OCC_DETAIL_RE = re.compile(r"^([A-Z]{1,6})(\d{2})(\d{2})(\d{2})([CP])(\d{8})$")
@@ -310,18 +312,132 @@ def _fetch_alpaca_portfolio_history(credentials, paper=None, timeout=8.0):
     if not isinstance(data, dict):
         return None
     base_val = _opt_safe_float(data.get("base_value"), None)
+    eq_list = data.get("equity") or []
+    ts_list = data.get("timestamp") or []
     if base_val is None or base_val <= 0:
-        eq_list = data.get("equity") or []
         for eq_item in eq_list:
             ev = _opt_safe_float(eq_item, None)
             if ev is not None and ev > 0:
                 base_val = ev
                 break
+    daily_equity_by_date = {}
+    for ts_item, eq_item in zip(ts_list, eq_list):
+        ev = _opt_safe_float(eq_item, None)
+        ts_num = _opt_safe_float(ts_item, None)
+        if ev is not None and ev > 0 and ts_num is not None and ts_num > 0:
+            try:
+                d_et = datetime.fromtimestamp(ts_num, tz=timezone.utc).astimezone(MARKET_TZ).date().isoformat()
+                daily_equity_by_date[d_et] = round(ev, 2)
+            except Exception:
+                pass
     return {
         "base_value": round(base_val, 2) if (base_val is not None and base_val > 0) else None,
+        "daily_equity_by_date": daily_equity_by_date,
         "timeframe": data.get("timeframe"),
         "fetched_utc": datetime.now(timezone.utc).isoformat(),
     }
+
+
+_POS_SNAPSHOT_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})(?:,\d+)?\s+\w+\s+POSITIONS_SNAPSHOT\s+(.*)$"
+)
+_OPT_POS_LINE_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})(?:,\d+)?\s+\w+\s+OPTION_POSITION\s+(.*)$"
+)
+
+
+def _baseline_key(kind, prov, acct_num, date_str):
+    return f"{kind}|{prov}|{acct_num or 'default'}|{date_str}"
+
+
+def _baseline_get(baseline_map, kind, prov, acct_num, date_str, default=None):
+    if baseline_map is None:
+        return default
+    acct = acct_num or "default"
+    s_key = _baseline_key(kind, prov, acct, date_str)
+    if s_key in baseline_map:
+        return baseline_map[s_key]
+    if acct != "default":
+        d_key = _baseline_key(kind, prov, "default", date_str)
+        if d_key in baseline_map:
+            return baseline_map[d_key]
+    t_key = (prov, acct, date_str) if kind == "base" else (kind, prov, acct, date_str)
+    if t_key in baseline_map:
+        return baseline_map[t_key]
+    return default
+
+
+def _baseline_set(baseline_map, kind, prov, acct_num, date_str, val):
+    if baseline_map is None:
+        return
+    baseline_map[_baseline_key(kind, prov, acct_num or "default", date_str)] = val
+
+
+def _parse_kv_fields(tail):
+    out = {}
+    for tok in str(tail or "").split():
+        if "=" in tok:
+            k, v = tok.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def _resolve_prior_option_mark(sym, et_today, coordinator=None, open_opt_marks=None):
+    """Return (prior_day_or_premarket_close_price, source) for a carried option."""
+    if isinstance(open_opt_marks, dict):
+        m_val = _opt_safe_float(open_opt_marks.get(sym), None)
+        if m_val is not None and m_val > 0:
+            return round(m_val, 4), "premarket_log_mark"
+
+    if coordinator is None or not hasattr(coordinator, "option_history"):
+        return None, None
+    oh = coordinator.option_history
+    best_prev_dt = None
+    best_prev_px = None
+    earliest_pre_dt = None
+    earliest_pre_px = None
+    try:
+        with oh._lock:
+            entry = oh.open_contracts.get(sym)
+            if not isinstance(entry, dict):
+                return None, None
+            p_dt = _opt_parse_utc(entry.get("purchased_at_utc") or entry.get("purchased_minute_utc"))
+            purchased_before_today = (
+                p_dt is not None and p_dt.astimezone(MARKET_TZ).date() < et_today
+            )
+            pts = list(entry.get("history") or []) + list(entry.get("fast_history") or [])
+            for pt in pts:
+                if not isinstance(pt, dict) or pt.get("pre_entry"):
+                    continue
+                px = _opt_safe_float(pt.get("price"), None)
+                if px is None or px <= 0:
+                    continue
+                t_dt = _opt_parse_utc(pt.get("timestamp") or pt.get("minute_utc"))
+                if t_dt is None:
+                    continue
+                et_dt = t_dt.astimezone(MARKET_TZ)
+                et_d = et_dt.date()
+                if et_d < et_today:
+                    if best_prev_dt is None or et_dt >= best_prev_dt:
+                        best_prev_dt = et_dt
+                        best_prev_px = px
+                elif (
+                    et_d == et_today
+                    and purchased_before_today
+                    and (et_dt.hour < 9 or (et_dt.hour == 9 and et_dt.minute < 30))
+                    and str(pt.get("source") or "") in {"live_poll", "position_log", "order_fill"}
+                ):
+                    if earliest_pre_dt is None or et_dt < earliest_pre_dt:
+                        earliest_pre_dt = et_dt
+                        earliest_pre_px = px
+    except Exception:
+        return None, None
+
+    if best_prev_px is not None:
+        return round(best_prev_px, 4), "option_history_prev_day"
+    if earliest_pre_px is not None:
+        return round(earliest_pre_px, 4), "option_history_pre_market"
+    return None, None
 
 
 def extract_account_snapshot(
@@ -480,6 +596,7 @@ def extract_account_snapshot(
         except Exception:
             pass
 
+    open_opt_marks = _baseline_get(day_baseline_map, "open_opt_marks", prov, acct_num, et_today.isoformat(), None)
     intraday_pl_vals = []
     intraday_pl_corrupt = False
     equity_pos_count = 0
@@ -496,6 +613,7 @@ def extract_account_snapshot(
             equity_pos_count += 1
         mv = abs(_extract_account_field_num(p, "market_value", default=0.0) or 0.0)
         cb = abs(_extract_account_field_num(p, "cost_basis", default=0.0) or 0.0)
+        pos_qty = _extract_account_field_num(p, "qty", default=0.0) or 0.0
         pos_invested += mv if mv > 0 else cb
         open_unrealized_pl += (
             _extract_account_field_num(p, "unrealized_pl", default=0.0) or 0.0
@@ -503,6 +621,21 @@ def extract_account_snapshot(
         open_cost_basis += cb
         ipl = _extract_account_field_num(p, "unrealized_intraday_pl", default=None)
         lastday_p = _extract_account_field_num(p, "lastday_price", default=None)
+        if (
+            is_opt_pos
+            and p_sym not in bought_today_syms
+            and pos_qty > 0
+            and mv > 0
+        ):
+            prior_mark, _ = _resolve_prior_option_mark(
+                p_sym, et_today, coordinator=coordinator, open_opt_marks=open_opt_marks
+            )
+            if (
+                prior_mark is not None
+                and prior_mark > 0
+                and (lastday_p is None or lastday_p <= 0 or abs(prior_mark - lastday_p) > 0.005)
+            ):
+                ipl = round(mv - (prior_mark * pos_qty * 100.0), 2)
         if ipl is not None:
             # Guard against carried-over options whose broker lastday_price reset to 0 (causing ipl == full mv)
             if (
@@ -590,8 +723,52 @@ def extract_account_snapshot(
     last_session_pl = None
     last_session_pl_pct = None
     last_equity = _extract_account_field_num(account, "last_equity", default=None)
-    base_key = (prov, acct_num or "default", et_today.isoformat())
-    stale_key = ("stale_last_equity", prov, acct_num or "default", et_today.isoformat())
+    et_today_str = et_today.isoformat()
+    base_key = (prov, acct_num or "default", et_today_str)
+    stale_key = ("stale_last_equity", prov, acct_num or "default", et_today_str)
+
+    # Record clean start-of-day baseline & option marks whenever pre-market options session is observed
+    # (options do not trade before 09:30 ET; equity == prior closing value when no equities or fills exist).
+    if closed_day_reason == "pre_market_options" and equity > 0 and day_baseline_map is not None:
+        _baseline_set(day_baseline_map, "open_baseline", prov, acct_num, et_today_str, round(equity, 2))
+        cur_opt_marks = {}
+        for p in pos_list:
+            p_sym = str(
+                (p.get("symbol") if isinstance(p, dict) else getattr(p, "symbol", "")) or ""
+            ).strip().upper()
+            p_ac = p.get("asset_class") if isinstance(p, dict) else getattr(p, "asset_class", None)
+            if p_sym and _is_option_contract_symbol(p_sym, p_ac):
+                cp = _extract_account_field_num(p, "current_price", default=None)
+                if cp is not None and cp > 0:
+                    cur_opt_marks[p_sym] = round(cp, 4)
+        if cur_opt_marks:
+            _baseline_set(day_baseline_map, "open_opt_marks", prov, acct_num, et_today_str, cur_opt_marks)
+
+    open_baseline_eq = _opt_safe_float(
+        _baseline_get(day_baseline_map, "open_baseline", prov, acct_num, et_today_str, None),
+        None,
+    )
+    if (
+        (open_baseline_eq is None or open_baseline_eq <= 0)
+        and isinstance(portfolio_history, dict)
+        and isinstance(portfolio_history.get("daily_equity_by_date"), dict)
+    ):
+        prior_dates = sorted(
+            d for d in portfolio_history["daily_equity_by_date"].keys() if d < et_today_str
+        )
+        if prior_dates:
+            pf_prev_eq = _opt_safe_float(portfolio_history["daily_equity_by_date"].get(prior_dates[-1]), None)
+            # Only adopt portfolio_history previous-day close if it reconciles reasonably (not missing carried MV)
+            if (
+                pf_prev_eq is not None
+                and pf_prev_eq > 0
+                and (
+                    today_fill_count > 0
+                    or equity_pos_count > 0
+                    or abs((equity - pf_prev_eq) - sum(intraday_pl_vals)) <= max(50.0, 0.25 * max(balance_invested, 100.0))
+                )
+            ):
+                open_baseline_eq = round(pf_prev_eq, 2)
 
     if last_equity is not None and last_equity > 0:
         raw_sess_pl = round(equity - last_equity, 2)
@@ -606,6 +783,7 @@ def extract_account_snapshot(
             else None
         )
         # Detect Alpaca Paper overnight rollover bug where last_equity omits carried option market_value
+        # or disagrees with pre-market/prior-day open_baseline_eq.
         can_audit_last_eq = (
             overnight_closed_today == 0
             and (equity_pos_count == 0 or (today_fill_count == 0 and today_closed_count == 0))
@@ -615,6 +793,13 @@ def extract_account_snapshot(
             can_audit_last_eq
             and expected_today_pl is not None
             and abs(raw_sess_pl - expected_today_pl) > max(25.0, 0.25 * max(balance_invested, 100.0))
+        ):
+            is_stale_last_equity = True
+        elif (
+            can_audit_last_eq
+            and open_baseline_eq is not None
+            and open_baseline_eq > 0
+            and abs(raw_sess_pl - (equity - open_baseline_eq)) > max(25.0, 0.25 * max(balance_invested, 100.0))
         ):
             is_stale_last_equity = True
         elif (
@@ -644,7 +829,13 @@ def extract_account_snapshot(
             today_pl_pct = 0.0
             today_pl_source = closed_day_reason
         elif is_stale_last_equity:
-            if expected_today_pl is not None and (today_fill_count == 0 and today_closed_count == 0):
+            if open_baseline_eq is not None and open_baseline_eq > 0 and equity > 0:
+                today_pl = round(equity - open_baseline_eq, 2)
+                if day_baseline_map is not None:
+                    day_baseline_map[stale_key] = round(open_baseline_eq, 2)
+                today_pl_pct = round((today_pl / open_baseline_eq) * 100.0, 2)
+                today_pl_source = "open_baseline"
+            elif expected_today_pl is not None and (today_fill_count == 0 and today_closed_count == 0):
                 today_pl = expected_today_pl
                 prior_eq = equity - today_pl
                 if day_baseline_map is not None and prior_eq > 0:
@@ -691,6 +882,10 @@ def extract_account_snapshot(
             today_pl = 0.0
             today_pl_pct = 0.0
             today_pl_source = closed_day_reason
+        elif open_baseline_eq is not None and open_baseline_eq > 0 and equity > 0:
+            today_pl = round(equity - open_baseline_eq, 2)
+            today_pl_pct = round((today_pl / open_baseline_eq) * 100.0, 2)
+            today_pl_source = "open_baseline"
         elif realized_day_gain is not None or intraday_pl_vals:
             day_open_pl = round(sum(intraday_pl_vals), 2)
             day_real_pl = (
@@ -819,6 +1014,8 @@ class PositionMonitor:
         self._metadata_refresh_requested = False
         self._portfolio_history_inflight = False
         self._day_equity_baselines = {}
+        self._baseline_persisted_sig = None
+        self._load_day_baselines()
         self._portfolio_history_cache = None
         self._portfolio_history_fetched_mono = 0.0
         self._market_clock_cache = None
@@ -828,6 +1025,144 @@ class PositionMonitor:
         self.on_positions_callback = None
         self._wake_event = None
         self._event_loop = None
+
+    def _baseline_path(self):
+        if self.transaction_provider == "tastytrade":
+            env = str(_cfg.TASTYTRADE_TRANSACTION_ENV or "sandbox").strip().lower()
+            slug = f"tastytrade_{'prod' if env == 'live' else env}"
+        else:
+            slug = "alpaca_paper" if _cfg.ALPACA_PAPER else "alpaca"
+        return Path(_cfg.LOG_ROOT) / f"account_day_baseline_{slug}.json"
+
+    def _load_day_baselines(self):
+        """Restore saved daily equity & pre-market option baselines, plus bootstrap from recent POSITIONS logs."""
+        try:
+            p = self._baseline_path()
+            if p.exists():
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    for k, v in raw.items():
+                        if isinstance(k, str):
+                            self._day_equity_baselines[k] = v
+        except Exception:
+            pass
+        self._bootstrap_baselines_from_position_logs()
+
+    def _bootstrap_baselines_from_position_logs(self):
+        """Recover today's pre-09:30 ET equity/marks or prior-day EOD snapshot from local POSITIONS logs."""
+        prov = self.transaction_provider
+        et_today = datetime.now(UTC).astimezone(MARKET_TZ).date()
+        et_today_str = et_today.isoformat()
+        if any(
+            isinstance(k, str) and k.startswith(f"open_baseline|{prov}|") and k.endswith(f"|{et_today_str}")
+            for k in self._day_equity_baselines.keys()
+        ):
+            return
+        pos_dir = Path(_cfg.LOG_ROOT) / "positions"
+        if not pos_dir.exists():
+            return
+        try:
+            log_tz = ZoneInfo(str(_cfg.DISPLAY_TZ_IANA or "America/New_York"))
+        except Exception:
+            log_tz = timezone.utc
+
+        prefix = f"{prov.upper()}-POSITIONS-"
+        files = sorted(
+            (f for f in pos_dir.iterdir() if f.is_file() and f.name.startswith(prefix) and f.name.endswith(".log")),
+            key=lambda f: f.stat().st_mtime,
+            reverse=True,
+        )[:25]
+        if not files:
+            return
+
+        pre_best_dt = None
+        pre_best_snap = None
+        pre_best_opts = {}
+        prev_best_dt = None
+        prev_best_snap = None
+        prev_best_opts = {}
+
+        for fp in files:
+            try:
+                text = fp.read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                continue
+            cur_snap_dt = None
+            cur_snap_kind = None
+            for line in text.splitlines():
+                m_s = _POS_SNAPSHOT_RE.match(line)
+                if m_s:
+                    cur_snap_kind = None
+                    try:
+                        naive_dt = datetime.strptime(m_s.group(1), "%Y-%m-%d %H:%M:%S")
+                        et_dt = naive_dt.replace(tzinfo=log_tz).astimezone(MARKET_TZ)
+                    except Exception:
+                        continue
+                    kv = _parse_kv_fields(m_s.group(2))
+                    if str(kv.get("provider") or "").strip().lower() != prov:
+                        continue
+                    eq = _opt_safe_float(kv.get("equity"), None)
+                    if eq is None or eq <= 0:
+                        continue
+                    tot_pos = int(_opt_safe_float(kv.get("positions"), 0) or 0)
+                    opt_pos = int(_opt_safe_float(kv.get("options"), 0) or 0)
+                    acct = str(kv.get("account") or "").strip() or "default"
+                    et_d = et_dt.date()
+                    if (
+                        et_d == et_today
+                        and tot_pos == opt_pos
+                        and (et_dt.hour < 9 or (et_dt.hour == 9 and et_dt.minute < 30))
+                    ):
+                        if pre_best_dt is None or et_dt >= pre_best_dt:
+                            pre_best_dt = et_dt
+                            pre_best_snap = (acct, round(eq, 2))
+                            pre_best_opts = {}
+                            cur_snap_kind = "pre"
+                            cur_snap_dt = et_dt
+                    elif et_d < et_today:
+                        if prev_best_dt is None or et_dt >= prev_best_dt:
+                            prev_best_dt = et_dt
+                            prev_best_snap = (acct, round(eq, 2))
+                            prev_best_opts = {}
+                            cur_snap_kind = "prev"
+                            cur_snap_dt = et_dt
+                    continue
+                m_o = _OPT_POS_LINE_RE.match(line)
+                if m_o and cur_snap_kind in {"pre", "prev"} and cur_snap_dt is not None:
+                    kv_o = _parse_kv_fields(m_o.group(2))
+                    sym = str(kv_o.get("symbol") or "").strip().upper()
+                    cpx = _opt_safe_float(kv_o.get("current_price"), None)
+                    if sym and cpx is not None and cpx > 0:
+                        if cur_snap_kind == "pre":
+                            pre_best_opts[sym] = round(cpx, 4)
+                        else:
+                            prev_best_opts[sym] = round(cpx, 4)
+
+        chosen_snap = pre_best_snap or prev_best_snap
+        chosen_opts = pre_best_opts if pre_best_snap else prev_best_opts
+        if chosen_snap:
+            acct, eq_val = chosen_snap
+            _baseline_set(self._day_equity_baselines, "open_baseline", prov, acct, et_today_str, eq_val)
+            if chosen_opts:
+                _baseline_set(self._day_equity_baselines, "open_opt_marks", prov, acct, et_today_str, chosen_opts)
+            self._persist_day_baselines()
+
+    def _persist_day_baselines(self):
+        try:
+            serializable = {
+                str(k): v
+                for k, v in (self._day_equity_baselines or {}).items()
+                if isinstance(k, str)
+            }
+            payload = json.dumps(serializable, sort_keys=True)
+            if payload == self._baseline_persisted_sig:
+                return
+            p = self._baseline_path()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(payload, encoding="utf-8")
+            self._baseline_persisted_sig = payload
+        except Exception:
+            pass
 
     def notify_trade_activity(self):
         """Wake the monitor loop early after a buy/sell order is submitted."""
@@ -1053,6 +1388,7 @@ class PositionMonitor:
                 portfolio_history=self._portfolio_history_cache,
                 market_clock=self._market_clock_cache,
             )
+            self._persist_day_baselines()
         except Exception as acct_exc:
             self.logger.warning(
                 "ACCOUNT_SNAPSHOT_WARN provider=%s error_type=%s detail=%s",

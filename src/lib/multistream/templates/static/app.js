@@ -364,6 +364,39 @@ let selectedSymbol = null;
 let userSelectedSymbol = false;
 let chartCaptureEnabledState = null;
 let latestData = null;
+let latestOptionBuyerStatus = null;
+let _buyNowTargetSymbol = null;
+let _buyNowSelectedSide = 'CALL';
+let _buyNowSelectedOrderType = 'limit';
+let _buyNowSelectedContractMode = 'plus2_otm';
+const _DEFAULT_VALID_CONTRACT_SELECTION_MODES = [
+    'plus2_otm',
+    'atm',
+    'itm1',
+    'itm2',
+    'otm1',
+    'atm_itm_low_spread',
+    'delta_mid',
+    'delta_itm_low_spread',
+    'composite_score',
+];
+const _CONTRACT_SELECTION_MODE_LABELS = {
+    plus2_otm: 'plus2_otm — +2 OTM (default heuristic)',
+    atm: 'atm — Closest strike to spot',
+    itm1: 'itm1 — 1 strike ITM',
+    itm2: 'itm2 — 2 strikes ITM',
+    otm1: 'otm1 — 1 strike OTM',
+    atm_itm_low_spread: 'atm_itm_low_spread — ATM/ITM min spread%',
+    delta_mid: 'delta_mid — Nearest target |delta|',
+    delta_itm_low_spread: 'delta_itm_low_spread — |delta| range + min spread%',
+    composite_score: 'composite_score — Combined delta/spread/liquidity',
+};
+let _buyNowInFlight = false;
+let _buyNowPreviewData = null;
+let _buyNowPreviewLoading = false;
+let _buyNowPreviewReqSeq = 0;
+let _buyNowLimitPriceDirty = false;
+let _inspectorBuyNowBanner = null;
 let nextMinuteUtc = null;
 let nextBarCloseUtc = null;
 let nextPollUtc = null;
@@ -1150,11 +1183,19 @@ function renderStatusMetrics(m) {
         const envLbl = acct && acct.env ? ` · ${String(acct.env).toUpperCase()}` : '';
         badgeEls.forEach(el => { el.textContent = `${provLbl}${envLbl}`; });
 
+        const _applyTip = (el, tip) => {
+            if (!el) return;
+            if (el.title !== tip) el.title = tip;
+            if (el.parentElement && el.parentElement.title !== tip) {
+                el.parentElement.title = tip;
+            }
+        };
+
         if (acct) {
             const numTip = `Account: ${acct.account_number || '--'} | Equity: ${fmtCurrency(acct.equity)} | Cash: ${fmtCurrency(acct.cash)} | Buying Power: ${fmtCurrency(acct.buying_power)}`;
             numEls.forEach(el => {
                 el.textContent = acct.account_number || '--';
-                el.title = numTip;
+                if (el.title !== numTip) el.title = numTip;
             });
 
             const remAvail = safeNum(acct.remaining_investable_budget);
@@ -1165,14 +1206,14 @@ function renderStatusMetrics(m) {
             const availTip = `Available to invest (${wpLbl !== null ? wpLbl.toFixed(0) : 0}% buffer applied): ${availStr} | Raw Available: ${fmtCurrency(acct.available_to_invest)} | Cash: ${fmtCurrency(acct.cash)} | Buying Power: ${fmtCurrency(acct.buying_power)}${availSrc}`;
             availEls.forEach(el => {
                 el.textContent = availStr;
-                el.title = availTip;
+                _applyTip(el, availTip);
             });
 
             const invStr = fmtCurrency(acct.balance_invested);
             const invTip = `Balance invested: ${invStr} | Max allowed (${Number(acct.invest_buffer_withhold_pct ?? 0).toFixed(1)}% buffer): ${fmtCurrency(acct.max_investable_balance)}`;
             invEls.forEach(el => {
                 el.textContent = invStr;
-                el.title = invTip;
+                _applyTip(el, invTip);
             });
 
             const tFmt = fmtSignedPl(acct.today_pl, acct.today_pl_pct);
@@ -1185,14 +1226,16 @@ function renderStatusMetrics(m) {
             } else if (isClosedSrc && safeNum(acct.last_session_pl) !== null) {
                 const lsFmt = fmtSignedPl(acct.last_session_pl, acct.last_session_pl_pct);
                 tTip = `Market closed (${tSrc}) | Last trading session: ${lsFmt.text}`;
+            } else if (tSrc === 'open_baseline') {
+                tTip = `Today's P/L (open_baseline): Delta vs persisted pre-market/prior-day closing equity | Open Unrealized: ${fmtCurrency(acct.open_unrealized_pl)}`;
             } else if (tSrc === 'positions_intraday' || tSrc === 'session_baseline') {
                 tTip = `Today's P/L (${tSrc}): Open Unrealized ${fmtCurrency(acct.open_unrealized_pl)} | Closed Today tracked live`;
             }
             todayPlEls.forEach(el => {
                 el.textContent = tFmt.text;
                 const isHub = el.id === 'hubAcctTodayPlVal';
-                el.className = (isClosedSrc ? 'font-semibold text-slate-300' : tFmt.cls) + (isHub ? ' mono text-sm' : '');
-                el.title = tTip;
+                el.className = (isClosedSrc ? 'font-semibold text-slate-300' : tFmt.cls) + (isHub ? ' mono text-sm cursor-help' : ' cursor-help');
+                _applyTip(el, tTip);
             });
 
             const oFmt = fmtSignedPl(acct.overall_pl, acct.overall_pl_pct);
@@ -1202,8 +1245,8 @@ function renderStatusMetrics(m) {
             overallPlEls.forEach(el => {
                 el.textContent = oFmt.text;
                 const isHub = el.id === 'hubAcctOverallPlVal';
-                el.className = oFmt.cls + (isHub ? ' mono text-sm' : '');
-                el.title = oTip;
+                el.className = oFmt.cls + (isHub ? ' mono text-sm cursor-help' : ' cursor-help');
+                _applyTip(el, oTip);
             });
 
             const cap = safeNum(acct.max_single_trade_dollars);
@@ -1235,6 +1278,7 @@ function renderStatusMetrics(m) {
 
     if (m.option_buyer) {
         const ob = m.option_buyer;
+        latestOptionBuyerStatus = ob;
         const obStatusLabel = ob.status || 'not_loaded';
         const obRunBuys = ob.orders_submitted ?? 0;
         const obRunDry = ob.dry_run_orders ?? 0;
@@ -1321,6 +1365,7 @@ function renderStatusMetrics(m) {
                 el.className = `mono font-semibold truncate tabular-nums text-slate-400 ${clsSize}`;
             }
         });
+        _syncInspectorBuyNowButton();
     }
 
     if (m.option_seller) {
@@ -2122,6 +2167,8 @@ function renderSymbolDeepDive() {
         detailLogBtn.textContent = `Buy/Sell Log · ${sym}`;
         detailLogBtn.setAttribute('onclick', `openOptionLogsPanel('${escSvg(sym)}')`);
     }
+    _syncInspectorBuyNowButton(sym, symbolData);
+    _renderInspectorBuyNowBanner();
 
     ensureDeepHistoryForSymbol(sym, Number(symbolData.history_total_bars || 0));
     const deepCached = window._cxHistoryCache[sym];
@@ -2584,6 +2631,802 @@ function copySummaryJson(idx) {
         btn.textContent = 'Copied!';
         setTimeout(() => { btn.textContent = 'Copy JSON'; }, 2000);
     });
+}
+
+
+function _isOptionBuyerDryRun() {
+    const ob = latestOptionBuyerStatus || {};
+    const mode = String(ob.mode || '').trim().toLowerCase();
+    return Boolean(ob.dry_run || mode === 'dry_run');
+}
+
+function _getInspectedSymbolRecord(explicitSym = null) {
+    const sym = String(explicitSym || selectedSymbol || '').trim().toUpperCase();
+    if (!sym) return null;
+    const consolidated = (latestData && Array.isArray(latestData.consolidated_symbols))
+        ? latestData.consolidated_symbols
+        : [];
+    return consolidated.find(s => String(s.symbol || '').trim().toUpperCase() === sym) || { symbol: sym };
+}
+
+function _defaultBuyNowOrderTypeFromParms() {
+    const ob = latestOptionBuyerStatus || {};
+    const raw = String(ob.order_type || 'limit').trim().toLowerCase();
+    return raw === 'market' ? 'market' : 'limit';
+}
+
+function _validBuyNowSelectionModes() {
+    const pv = _buyNowPreviewData;
+    const ob = latestOptionBuyerStatus || {};
+    const raw = (pv && Array.isArray(pv.valid_contract_selection_modes) && pv.valid_contract_selection_modes.length > 0)
+        ? pv.valid_contract_selection_modes
+        : (Array.isArray(ob.valid_contract_selection_modes) && ob.valid_contract_selection_modes.length > 0
+            ? ob.valid_contract_selection_modes
+            : _DEFAULT_VALID_CONTRACT_SELECTION_MODES);
+    const seen = new Set();
+    const out = [];
+    for (const item of raw) {
+        const key = String(item || '').trim().toLowerCase();
+        if (key && !seen.has(key)) {
+            seen.add(key);
+            out.push(key);
+        }
+    }
+    return out.length > 0 ? out : [..._DEFAULT_VALID_CONTRACT_SELECTION_MODES];
+}
+
+function _defaultBuyNowSelectionModeFromParms() {
+    const ob = latestOptionBuyerStatus || {};
+    const pv = _buyNowPreviewData;
+    const valid = _validBuyNowSelectionModes();
+    const raw = String(
+        (ob.contract_selection_mode || (pv && pv.default_contract_selection_mode) || 'plus2_otm')
+    ).trim().toLowerCase();
+    return valid.includes(raw) ? raw : valid[0];
+}
+
+function _populateBuyNowSelectionModesSelect(selectedMode = null) {
+    const selEl = document.getElementById('buyNowSelectionModeSelect');
+    const defTag = document.getElementById('buyNowSelectionDefaultTag');
+    const summaryEl = document.getElementById('buyNowConfirmSelection');
+    const valid = _validBuyNowSelectionModes();
+    const parmsMode = _defaultBuyNowSelectionModeFromParms();
+    const active = (selectedMode && valid.includes(selectedMode))
+        ? selectedMode
+        : (valid.includes(_buyNowSelectedContractMode) ? _buyNowSelectedContractMode : parmsMode);
+    _buyNowSelectedContractMode = active;
+
+    if (selEl) {
+        const html = valid.map((modeKey) => {
+            const baseLabel = _CONTRACT_SELECTION_MODE_LABELS[modeKey] || modeKey;
+            const suffix = modeKey === parmsMode ? ' (parms.ini default)' : '';
+            const selAttr = modeKey === active ? ' selected' : '';
+            return `<option value="${escSvg(modeKey)}"${selAttr}>${escSvg(baseLabel + suffix)}</option>`;
+        }).join('');
+        if (selEl.dataset.renderedSig !== `${valid.join(',')}|${parmsMode}`) {
+            selEl.innerHTML = html;
+            selEl.dataset.renderedSig = `${valid.join(',')}|${parmsMode}`;
+        }
+        selEl.value = active;
+    }
+    if (defTag) {
+        defTag.textContent = `(parms: ${parmsMode})`;
+    }
+    if (summaryEl) {
+        summaryEl.textContent = active === parmsMode
+            ? `${active} (parms.ini)`
+            : `${active} (override · parms: ${parmsMode})`;
+    }
+}
+
+function _syncInspectorBuyNowButton(explicitSym = null, symbolData = null) {
+    const btn = document.getElementById('btnInspectorBuyNow');
+    const lbl = document.getElementById('btnInspectorBuyNowLabel');
+    const dryTag = document.getElementById('btnInspectorBuyNowDryTag');
+    if (!btn) return;
+    const rec = symbolData || _getInspectedSymbolRecord(explicitSym);
+    const sym = rec && rec.symbol ? String(rec.symbol).trim().toUpperCase() : '';
+    const isDry = _isOptionBuyerDryRun();
+    const ot = _defaultBuyNowOrderTypeFromParms().toUpperCase();
+    if (lbl) lbl.textContent = sym ? `Buy Now! · ${sym}` : 'Buy Now!';
+    if (dryTag) dryTag.classList.toggle('hidden', !isDry);
+    btn.disabled = !sym;
+    btn.title = sym
+        ? (isDry
+            ? `Simulate ${ot}/MARKET option buy for ${sym} ([option_buyer] dry_run = true)`
+            : `Instant ${ot}/MARKET option buy for ${sym} via [option_buyer] chain rules`)
+        : 'Select a symbol to place an instant option buy';
+}
+
+function _renderInspectorBuyNowBanner() {
+    const box = document.getElementById('inspectorBuyNowBanner');
+    const txt = document.getElementById('inspectorBuyNowBannerText');
+    if (!box || !txt) return;
+    if (!_inspectorBuyNowBanner || (Date.now() - _inspectorBuyNowBanner.ts) > 30000) {
+        box.classList.add('hidden');
+        return;
+    }
+    const isDry = Boolean(_inspectorBuyNowBanner.isDryRun);
+    box.className = isDry
+        ? 'rounded-xl border border-amber-500/60 bg-amber-950/45 text-amber-200 px-3.5 py-2.5 text-xs mono flex items-center justify-between gap-3'
+        : 'rounded-xl border border-emerald-500/60 bg-emerald-950/45 text-emerald-200 px-3.5 py-2.5 text-xs mono flex items-center justify-between gap-3';
+    txt.textContent = _inspectorBuyNowBanner.message || '';
+    box.classList.remove('hidden');
+}
+
+function dismissInspectorBuyNowBanner() {
+    _inspectorBuyNowBanner = null;
+    const box = document.getElementById('inspectorBuyNowBanner');
+    if (box) box.classList.add('hidden');
+}
+
+function _parsedBuyNowQty() {
+    const inp = document.getElementById('buyNowQtyInput');
+    if (!inp) return null;
+    const raw = String(inp.value || '').trim();
+    if (!/^\d+$/.test(raw)) return null;
+    const n = Number(raw);
+    if (!Number.isSafeInteger(n) || n < 1 || n > 10000) return null;
+    return n;
+}
+
+function _parsedBuyNowLimitPrice() {
+    const inp = document.getElementById('buyNowLimitPriceInput');
+    if (!inp) return null;
+    const raw = String(inp.value || '').trim();
+    if (!raw) return null;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0 || n > 100000) return null;
+    return Math.round(n * 100) / 100;
+}
+
+function _fmtQuoteDollars(val) {
+    const n = safeNum(val);
+    return (n !== null && n > 0) ? `$${n.toFixed(2)}` : '--';
+}
+
+function _renderBuyNowModeAndCopy() {
+    const ob = latestOptionBuyerStatus || {};
+    const obMode = String(ob.mode || '').trim().toLowerCase();
+    const isDry = _isOptionBuyerDryRun();
+    const isLimit = _buyNowSelectedOrderType === 'limit';
+    const otUpper = isLimit ? 'LIMIT' : 'MARKET';
+    const sym = _buyNowTargetSymbol || '--';
+    const cancelSec = Number(
+        (_buyNowPreviewData && _buyNowPreviewData.limit_order_cancel_seconds != null)
+            ? _buyNowPreviewData.limit_order_cancel_seconds
+            : (ob.limit_order_cancel_seconds || 0)
+    );
+    const aggr = Number(
+        (_buyNowPreviewData && _buyNowPreviewData.limit_aggression != null)
+            ? _buyNowPreviewData.limit_aggression
+            : (ob.limit_aggression != null ? ob.limit_aggression : 0.25)
+    );
+
+    const titleEl = document.getElementById('buyNowModalTitle');
+    const subtitleEl = document.getElementById('buyNowModalSubtitle');
+    const modeBadge = document.getElementById('buyNowModeBadge');
+    const qtyLabel = document.getElementById('buyNowQtyLabel');
+    const limitSection = document.getElementById('buyNowLimitSection');
+    const parmsHintEl = document.getElementById('buyNowLimitParmsHint');
+    const warnEl = document.getElementById('buyNowConfirmWarning');
+
+    if (titleEl) {
+        titleEl.textContent = isLimit ? 'Buy Now! — Limit Buy' : 'Buy Now! — Market Buy';
+    }
+    if (subtitleEl) {
+        subtitleEl.textContent = isLimit
+            ? `Places Day LIMIT buy (parms aggression ${aggr.toFixed(2)}${cancelSec > 0 ? `, auto-cancel ${cancelSec}s` : ''}) via [option_buyer] rules`
+            : 'Instant option contract purchase @ MARKET via [option_buyer] chain rules';
+    }
+    if (modeBadge) {
+        if (isDry) {
+            modeBadge.textContent = `DRY RUN (${otUpper})`;
+            modeBadge.className = 'text-[9.5px] px-2 py-0.5 rounded border font-bold uppercase mono bg-amber-500/20 text-amber-200 border-amber-400/60';
+        } else if (obMode === 'paper' || obMode === 'sandbox') {
+            modeBadge.textContent = `${obMode.toUpperCase()} ${otUpper}`;
+            modeBadge.className = isLimit
+                ? 'text-[9.5px] px-2 py-0.5 rounded border font-bold uppercase mono bg-cyan-500/20 text-cyan-200 border-cyan-400/60'
+                : 'text-[9.5px] px-2 py-0.5 rounded border font-bold uppercase mono bg-emerald-500/20 text-emerald-200 border-emerald-400/60';
+        } else {
+            modeBadge.textContent = `LIVE ${otUpper}`;
+            modeBadge.className = isLimit
+                ? 'text-[9.5px] px-2 py-0.5 rounded border font-bold uppercase mono bg-cyan-600/35 text-white border-cyan-400'
+                : 'text-[9.5px] px-2 py-0.5 rounded border font-bold uppercase mono bg-emerald-600/35 text-white border-emerald-400';
+        }
+    }
+    if (qtyLabel) {
+        qtyLabel.textContent = `Contract Qty (@ ${otUpper})`;
+    }
+    if (limitSection) {
+        limitSection.classList.toggle('hidden', !isLimit);
+    }
+    if (parmsHintEl) {
+        const ttlStr = cancelSec > 0 ? `cancel ${cancelSec}s` : 'no auto-cancel';
+        parmsHintEl.textContent = `parms aggr ${aggr.toFixed(2)} · ${ttlStr}`;
+    }
+    if (warnEl) {
+        if (isDry) {
+            warnEl.innerHTML = isLimit
+                ? `<code>[option_buyer] dry_run = true</code> is active. Confirming will run chain selection for <strong class="text-white">${escSvg(sym)}</strong> and log a simulated <strong class="text-amber-200">DRY-RUN LIMIT</strong> buy at your limit price while enforcing trade limits.`
+                : `<code>[option_buyer] dry_run = true</code> is active. Confirming will run chain selection for <strong class="text-white">${escSvg(sym)}</strong> and log a simulated <strong class="text-amber-200">DRY-RUN MARKET</strong> buy while enforcing trade limits.`;
+        } else {
+            warnEl.innerHTML = isLimit
+                ? `Submits a Day <strong class="text-cyan-200">LIMIT</strong> buy order for <strong class="text-white">${escSvg(sym)}</strong> using the selected quote${cancelSec > 0 ? ` (arms <code>limit_order_cancel_seconds=${cancelSec}s</code>)` : ''}, while enforcing <code>max_open_contracts</code> &amp; <code>max_single_trade_dollars</code>.`
+                : `Selects an option contract for <strong class="text-white">${escSvg(sym)}</strong> via <code>[option_buyer]</code> chain rules and immediately submits a <strong class="text-white">MARKET</strong> buy order while enforcing <code>max_open_contracts</code> &amp; <code>max_single_trade_dollars</code>.`;
+        }
+    }
+}
+
+function _renderBuyNowQuotePreview() {
+    const pv = _buyNowPreviewData;
+    const contractEl = document.getElementById('buyNowPreviewContract');
+    const bidEl = document.getElementById('buyNowQuoteBid');
+    const askEl = document.getElementById('buyNowQuoteAsk');
+    const midEl = document.getElementById('buyNowQuoteMid');
+    const spreadEl = document.getElementById('buyNowQuoteSpread');
+    const statusEl = document.getElementById('buyNowQuoteStatus');
+    const refreshBtn = document.getElementById('btnBuyNowRefreshQuote');
+
+    const btnBid = document.getElementById('btnBuyNowFillBid');
+    const btnParms = document.getElementById('btnBuyNowFillParms');
+    const btnMid = document.getElementById('btnBuyNowFillMid');
+    const btnAsk = document.getElementById('btnBuyNowFillAsk');
+
+    if (refreshBtn) {
+        refreshBtn.disabled = _buyNowPreviewLoading || _buyNowInFlight;
+        refreshBtn.textContent = _buyNowPreviewLoading ? 'Fetching...' : '↻ Quote';
+    }
+
+    if (!pv) {
+        if (contractEl) {
+            contractEl.textContent = _buyNowPreviewLoading
+                ? 'Fetching option chain & live Bid/Ask...'
+                : 'Quote preview unavailable';
+        }
+        if (bidEl) bidEl.textContent = '--';
+        if (askEl) askEl.textContent = '--';
+        if (midEl) midEl.textContent = '--';
+        if (spreadEl) {
+            spreadEl.textContent = '--';
+            spreadEl.className = 'text-xs font-bold text-slate-300 mt-0.5';
+        }
+        if (btnBid) { btnBid.textContent = 'Bid --'; btnBid.disabled = true; }
+        if (btnParms) { btnParms.textContent = 'Parms --'; btnParms.disabled = true; }
+        if (btnMid) { btnMid.textContent = 'Mid --'; btnMid.disabled = true; }
+        if (btnAsk) { btnAsk.textContent = 'Ask --'; btnAsk.disabled = true; }
+        return;
+    }
+
+    if (pv.error) {
+        if (contractEl) contractEl.textContent = 'Quote lookup warning';
+        if (statusEl) {
+            statusEl.textContent = pv.error;
+            statusEl.className = 'text-[10.5px] text-rose-300 leading-snug';
+            statusEl.classList.remove('hidden');
+        }
+        if (btnBid) { btnBid.textContent = 'Bid --'; btnBid.disabled = true; }
+        if (btnParms) { btnParms.textContent = 'Parms --'; btnParms.disabled = true; }
+        if (btnMid) { btnMid.textContent = 'Mid --'; btnMid.disabled = true; }
+        if (btnAsk) { btnAsk.textContent = 'Ask --'; btnAsk.disabled = true; }
+        return;
+    }
+
+    const parts = [pv.contract || '--'];
+    if (pv.otm_rank != null && Number.isFinite(Number(pv.otm_rank))) {
+        const r = Number(pv.otm_rank);
+        parts.push(r === 0 ? 'ATM' : (r > 0 ? `+${r} OTM` : `${Math.abs(r)} ITM`));
+    }
+    if (pv.delta != null && Number.isFinite(Number(pv.delta))) {
+        parts.push(`Δ ${Math.abs(Number(pv.delta)).toFixed(2)}`);
+    }
+    if (contractEl) contractEl.textContent = parts.join(' · ');
+
+    const bid = safeNum(pv.bid);
+    const ask = safeNum(pv.ask);
+    const mid = safeNum(pv.mid);
+    const sug = safeNum(pv.suggested_limit_price);
+    const spr = safeNum(pv.spread_pct);
+
+    if (bidEl) bidEl.textContent = _fmtQuoteDollars(bid);
+    if (askEl) askEl.textContent = _fmtQuoteDollars(ask);
+    if (midEl) midEl.textContent = _fmtQuoteDollars(mid);
+    if (spreadEl) {
+        spreadEl.textContent = spr !== null ? `${spr.toFixed(2)}%` : '--';
+        spreadEl.className = pv.wide_spread_warning
+            ? 'text-xs font-extrabold text-amber-300 mt-0.5'
+            : 'text-xs font-bold text-slate-300 mt-0.5';
+    }
+
+    if (btnBid) {
+        btnBid.textContent = `Bid ${_fmtQuoteDollars(bid)}`;
+        btnBid.disabled = !(bid !== null && bid > 0);
+    }
+    if (btnParms) {
+        btnParms.textContent = `Parms ${_fmtQuoteDollars(sug)}`;
+        btnParms.disabled = !(sug !== null && sug > 0);
+    }
+    if (btnMid) {
+        const midRounded = (mid !== null && mid > 0) ? Math.round(mid * 100) / 100 : null;
+        btnMid.textContent = `Mid ${_fmtQuoteDollars(midRounded)}`;
+        btnMid.disabled = !(midRounded !== null && midRounded > 0);
+    }
+    if (btnAsk) {
+        btnAsk.textContent = `Ask ${_fmtQuoteDollars(ask)}`;
+        btnAsk.disabled = !(ask !== null && ask > 0);
+    }
+
+    const limitsEl = document.getElementById('buyNowConfirmLimits');
+    if (limitsEl) {
+        const openCnt = pv.open_option_count != null ? Number(pv.open_option_count) : 0;
+        const maxOpen = pv.max_open_contracts != null ? Number(pv.max_open_contracts) : null;
+        const maxSingle = safeNum(pv.max_single_trade_dollars);
+        const openPart = (maxOpen && maxOpen > 0) ? `Open ${openCnt}/${maxOpen}` : `Open ${openCnt}`;
+        const capPart = (maxSingle && maxSingle > 0) ? `Cap $${maxSingle.toLocaleString('en-US', { maximumFractionDigits: 0 })}` : 'No $ Cap';
+        limitsEl.textContent = `${openPart} · ${capPart}`;
+    }
+
+    const warnings = [];
+    if (pv.open_limit_reached) {
+        warnings.push(`Open contracts limit reached (${pv.open_option_count}/${pv.max_open_contracts}).`);
+    }
+    if (pv.wide_spread_warning && spr !== null) {
+        warnings.push(`Wide bid/ask spread (${spr.toFixed(2)}% > max ${Number(pv.max_spread_pct || 0).toFixed(1)}%).`);
+    }
+    if (bid === null && ask === null) {
+        warnings.push('Live bid/ask quote unavailable; enter a manual Limit Price or switch to MARKET.');
+    }
+    if (statusEl) {
+        if (warnings.length > 0) {
+            statusEl.textContent = warnings.join(' ');
+            statusEl.className = 'text-[10.5px] text-amber-300 leading-snug';
+            statusEl.classList.remove('hidden');
+        } else {
+            statusEl.textContent = '';
+            statusEl.classList.add('hidden');
+        }
+    }
+}
+
+async function refreshBuyNowQuote(resetLimitPrice = false) {
+    if (!_buyNowTargetSymbol) return;
+    const modal = document.getElementById('buyNowConfirmModal');
+    if (modal && modal.classList.contains('hidden')) return;
+
+    const reqSeq = ++_buyNowPreviewReqSeq;
+    _buyNowPreviewLoading = true;
+    _renderBuyNowQuotePreview();
+
+    const sym = _buyNowTargetSymbol;
+    const side = _buyNowSelectedSide === 'PUT' ? 'PUT' : 'CALL';
+    const qtyVal = _parsedBuyNowQty() || 1;
+    const orderType = _buyNowSelectedOrderType === 'market' ? 'market' : 'limit';
+    const selMode = _buyNowSelectedContractMode || _defaultBuyNowSelectionModeFromParms();
+
+    try {
+        const qs = new URLSearchParams({
+            symbol: sym,
+            right: side,
+            qty: String(qtyVal),
+            order_type: orderType,
+            contract_selection_mode: selMode,
+        });
+        const res = await fetch(`/api/option-orders/buy-now/preview?${qs.toString()}`, {
+            headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (
+            reqSeq !== _buyNowPreviewReqSeq
+            || _buyNowTargetSymbol !== sym
+            || _buyNowSelectedSide !== side
+            || _buyNowSelectedContractMode !== selMode
+        ) {
+            return;
+        }
+        _buyNowPreviewLoading = false;
+        if (!res.ok || data.status !== 'ok') {
+            _buyNowPreviewData = {
+                error: data.message || `Quote preview failed (HTTP ${res.status})`,
+            };
+        } else {
+            _buyNowPreviewData = data;
+            _populateBuyNowSelectionModesSelect(_buyNowSelectedContractMode);
+            if (resetLimitPrice || !_buyNowLimitPriceDirty) {
+                const inp = document.getElementById('buyNowLimitPriceInput');
+                const sug = safeNum(data.suggested_limit_price);
+                if (inp && sug !== null && sug > 0) {
+                    inp.value = sug.toFixed(2);
+                    _buyNowLimitPriceDirty = false;
+                }
+            }
+        }
+    } catch (err) {
+        if (reqSeq !== _buyNowPreviewReqSeq) return;
+        _buyNowPreviewLoading = false;
+        _buyNowPreviewData = {
+            error: err && err.message ? err.message : 'Unable to fetch live option quote.',
+        };
+    }
+
+    _renderBuyNowModeAndCopy();
+    _renderBuyNowQuotePreview();
+    updateBuyNowSubmitLabel();
+}
+
+function onBuyNowSelectionModeChange(mode) {
+    const valid = _validBuyNowSelectionModes();
+    const raw = String(mode || '').trim().toLowerCase();
+    const norm = valid.includes(raw) ? raw : _defaultBuyNowSelectionModeFromParms();
+    const changed = norm !== _buyNowSelectedContractMode;
+    _buyNowSelectedContractMode = norm;
+    _populateBuyNowSelectionModesSelect(norm);
+    if (changed) {
+        _buyNowPreviewData = null;
+        _buyNowLimitPriceDirty = false;
+        const lpInp = document.getElementById('buyNowLimitPriceInput');
+        if (lpInp) lpInp.value = '';
+    }
+    _renderBuyNowModeAndCopy();
+    updateBuyNowSubmitLabel();
+    if (_buyNowTargetSymbol) {
+        refreshBuyNowQuote(true);
+    }
+}
+
+function setBuyNowSide(side) {
+    const norm = String(side || 'CALL').trim().toUpperCase() === 'PUT' ? 'PUT' : 'CALL';
+    const changed = norm !== _buyNowSelectedSide;
+    _buyNowSelectedSide = norm;
+    const btnCall = document.getElementById('btnBuyNowSideCall');
+    const btnPut = document.getElementById('btnBuyNowSidePut');
+    if (btnCall) {
+        btnCall.className = norm === 'CALL'
+            ? 'px-2.5 py-1.5 rounded-md text-xs font-extrabold transition cursor-pointer bg-emerald-600/30 text-emerald-200 border border-emerald-400/70'
+            : 'px-2.5 py-1.5 rounded-md text-xs font-extrabold transition cursor-pointer text-slate-400 hover:text-white border border-transparent';
+    }
+    if (btnPut) {
+        btnPut.className = norm === 'PUT'
+            ? 'px-2.5 py-1.5 rounded-md text-xs font-extrabold transition cursor-pointer bg-rose-600/30 text-rose-200 border border-rose-400/70'
+            : 'px-2.5 py-1.5 rounded-md text-xs font-extrabold transition cursor-pointer text-slate-400 hover:text-white border border-transparent';
+    }
+    if (changed) {
+        _buyNowPreviewData = null;
+        _buyNowLimitPriceDirty = false;
+        const lpInp = document.getElementById('buyNowLimitPriceInput');
+        if (lpInp) lpInp.value = '';
+    }
+    updateBuyNowSubmitLabel();
+    if (_buyNowTargetSymbol) {
+        refreshBuyNowQuote(true);
+    }
+}
+
+function setBuyNowOrderType(orderType) {
+    const norm = String(orderType || 'limit').trim().toLowerCase() === 'market' ? 'market' : 'limit';
+    _buyNowSelectedOrderType = norm;
+    const btnLimit = document.getElementById('btnBuyNowTypeLimit');
+    const btnMarket = document.getElementById('btnBuyNowTypeMarket');
+    if (btnLimit) {
+        btnLimit.className = norm === 'limit'
+            ? 'px-2.5 py-1.5 rounded-md text-xs font-extrabold transition cursor-pointer bg-cyan-600/30 text-cyan-200 border border-cyan-400/70'
+            : 'px-2.5 py-1.5 rounded-md text-xs font-extrabold transition cursor-pointer text-slate-400 hover:text-white border border-transparent';
+    }
+    if (btnMarket) {
+        btnMarket.className = norm === 'market'
+            ? 'px-2.5 py-1.5 rounded-md text-xs font-extrabold transition cursor-pointer bg-emerald-600/30 text-emerald-200 border border-emerald-400/70'
+            : 'px-2.5 py-1.5 rounded-md text-xs font-extrabold transition cursor-pointer text-slate-400 hover:text-white border border-transparent';
+    }
+    if (norm === 'limit') {
+        const inp = document.getElementById('buyNowLimitPriceInput');
+        if (inp && !String(inp.value || '').trim() && _buyNowPreviewData && _buyNowPreviewData.suggested_limit_price) {
+            const sug = safeNum(_buyNowPreviewData.suggested_limit_price);
+            if (sug !== null && sug > 0) {
+                inp.value = sug.toFixed(2);
+                _buyNowLimitPriceDirty = false;
+            }
+        }
+    }
+    _renderBuyNowModeAndCopy();
+    updateBuyNowSubmitLabel();
+}
+
+function stepBuyNowQty(delta) {
+    const inp = document.getElementById('buyNowQtyInput');
+    if (!inp) return;
+    const cur = _parsedBuyNowQty() || 1;
+    const next = Math.max(1, Math.min(10000, cur + Number(delta || 0)));
+    inp.value = String(next);
+    updateBuyNowSubmitLabel();
+}
+
+function setBuyNowQtyPreset(val) {
+    const inp = document.getElementById('buyNowQtyInput');
+    if (!inp) return;
+    const next = Math.max(1, Math.min(10000, Number(val || 1)));
+    inp.value = String(next);
+    updateBuyNowSubmitLabel();
+}
+
+function onBuyNowLimitPriceInput() {
+    _buyNowLimitPriceDirty = true;
+    updateBuyNowSubmitLabel();
+}
+
+function stepBuyNowLimitPrice(delta) {
+    const inp = document.getElementById('buyNowLimitPriceInput');
+    if (!inp) return;
+    const cur = _parsedBuyNowLimitPrice();
+    const pv = _buyNowPreviewData || {};
+    const seed = cur !== null ? cur : (safeNum(pv.suggested_limit_price) || safeNum(pv.ask) || safeNum(pv.bid) || 0.05);
+    const next = Math.max(0.01, Math.min(100000, Math.round((seed + Number(delta || 0)) * 100) / 100));
+    inp.value = next.toFixed(2);
+    _buyNowLimitPriceDirty = true;
+    updateBuyNowSubmitLabel();
+}
+
+function applyBuyNowLimitPreset(kind) {
+    const inp = document.getElementById('buyNowLimitPriceInput');
+    const pv = _buyNowPreviewData || {};
+    if (!inp) return;
+    let raw = null;
+    if (kind === 'bid') raw = safeNum(pv.bid);
+    else if (kind === 'ask') raw = safeNum(pv.ask);
+    else if (kind === 'mid') raw = safeNum(pv.mid);
+    else raw = safeNum(pv.suggested_limit_price);
+    if (raw === null || raw <= 0) return;
+    const rounded = Math.max(0.01, Math.round(raw * 100) / 100);
+    inp.value = rounded.toFixed(2);
+    _buyNowLimitPriceDirty = (kind !== 'suggested');
+    updateBuyNowSubmitLabel();
+}
+
+function updateBuyNowSubmitLabel() {
+    const submitBtn = document.getElementById('btnBuyNowConfirmSubmit');
+    const errEl = document.getElementById('buyNowConfirmError');
+    const estLabelEl = document.getElementById('buyNowEstTotalLabel');
+    const estValEl = document.getElementById('buyNowEstTotalValue');
+    if (!submitBtn || _buyNowInFlight) return;
+    const isDry = _isOptionBuyerDryRun();
+    const isLimit = _buyNowSelectedOrderType === 'limit';
+    const qtyVal = _parsedBuyNowQty();
+    const limitVal = isLimit ? _parsedBuyNowLimitPrice() : null;
+    const side = _buyNowSelectedSide === 'PUT' ? 'PUT' : 'CALL';
+    const pv = _buyNowPreviewData || {};
+
+    if (errEl && !errEl.classList.contains('hidden')) {
+        errEl.textContent = '';
+        errEl.classList.add('hidden');
+    }
+
+    const refUnit = isLimit
+        ? limitVal
+        : (safeNum(pv.ask) || safeNum(pv.bid) || safeNum(pv.suggested_limit_price));
+    if (estLabelEl) {
+        estLabelEl.textContent = isLimit ? 'Est. Limit Total (100x)' : 'Est. Market Total (@ Ask × 100)';
+    }
+    if (estValEl) {
+        if (qtyVal !== null && refUnit !== null && refUnit > 0) {
+            const total = qtyVal * refUnit * 100;
+            const maxSingle = safeNum(pv.max_single_trade_dollars ?? (latestOptionBuyerStatus && latestOptionBuyerStatus.max_single_trade_dollars));
+            const overCap = maxSingle !== null && maxSingle > 0 && total > (maxSingle + 0.01);
+            estValEl.textContent = `$${total.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${overCap ? ' (EXCEEDS CAP)' : ''}`;
+            estValEl.className = overCap ? 'font-extrabold text-rose-300' : 'font-extrabold text-white';
+        } else {
+            estValEl.textContent = '--';
+            estValEl.className = 'font-extrabold text-slate-400';
+        }
+    }
+
+    if (qtyVal === null) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = isDry ? `SIMULATE ${side} BUY (INVALID QTY)` : 'ENTER VALID QTY (>= 1)';
+        return;
+    }
+    if (isLimit && limitVal === null) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = _buyNowPreviewLoading
+            ? `LOADING ${side} QUOTE...`
+            : `ENTER LIMIT PRICE (> $0.00)`;
+        return;
+    }
+
+    submitBtn.disabled = false;
+    if (isLimit) {
+        const pxStr = `$${limitVal.toFixed(2)}`;
+        submitBtn.textContent = isDry
+            ? `SIMULATE ${qtyVal}x ${side} @ ${pxStr} LIMIT (DRY)`
+            : `BUY ${qtyVal}x ${side} @ ${pxStr} LIMIT`;
+    } else {
+        submitBtn.textContent = isDry
+            ? `SIMULATE ${qtyVal}x ${side} @ MARKET (DRY)`
+            : `BUY ${qtyVal}x ${side} @ MARKET`;
+    }
+}
+
+function openBuyNowConfirmModal() {
+    const rec = _getInspectedSymbolRecord();
+    if (!rec || !rec.symbol) return;
+    const modal = document.getElementById('buyNowConfirmModal');
+    if (!modal) return;
+
+    const sym = String(rec.symbol).trim().toUpperCase();
+    _buyNowTargetSymbol = sym;
+    _buyNowPreviewData = null;
+    _buyNowPreviewLoading = false;
+    _buyNowLimitPriceDirty = false;
+    _buyNowSelectedSide = 'CALL';
+    _buyNowSelectedOrderType = _defaultBuyNowOrderTypeFromParms();
+    _buyNowSelectedContractMode = _defaultBuyNowSelectionModeFromParms();
+
+    const ob = latestOptionBuyerStatus || {};
+    const defaultQty = Math.max(1, Number(ob.qty) || 1);
+    const openCnt = (ob.history_summary && ob.history_summary.open_count != null) ? ob.history_summary.open_count : 0;
+    const maxOpen = ob.max_open_contracts != null ? Number(ob.max_open_contracts) : null;
+    const maxSingle = safeNum(ob.max_single_trade_dollars);
+
+    const symEl = document.getElementById('buyNowConfirmSymbol');
+    const spotForecastEl = document.getElementById('buyNowConfirmSpotForecast');
+    const limitsEl = document.getElementById('buyNowConfirmLimits');
+    const qtyInput = document.getElementById('buyNowQtyInput');
+    const lpInput = document.getElementById('buyNowLimitPriceInput');
+    const defaultTag = document.getElementById('buyNowOrderTypeDefaultTag');
+    const errEl = document.getElementById('buyNowConfirmError');
+    const cancelBtn = document.getElementById('btnBuyNowCancel');
+
+    if (symEl) symEl.textContent = sym;
+    if (spotForecastEl) {
+        const pxStr = safeNum(rec.close) !== null ? fmtPrice(rec.close) : '--';
+        const fcStr = rec.trading_action || (FORECAST_CONFIG[rec.forecast_direction] && FORECAST_CONFIG[rec.forecast_direction].label) || 'Neutral';
+        spotForecastEl.textContent = `${pxStr} · ${fcStr}`;
+    }
+    _populateBuyNowSelectionModesSelect(_buyNowSelectedContractMode);
+    if (limitsEl) {
+        const openPart = (maxOpen && maxOpen > 0) ? `Open ${openCnt}/${maxOpen}` : `Open ${openCnt}`;
+        const capPart = (maxSingle && maxSingle > 0) ? `Cap $${maxSingle.toLocaleString('en-US', { maximumFractionDigits: 0 })}` : 'No $ Cap';
+        limitsEl.textContent = `${openPart} · ${capPart}`;
+    }
+    if (defaultTag) {
+        defaultTag.textContent = `(parms: ${_buyNowSelectedOrderType})`;
+    }
+    if (qtyInput) qtyInput.value = String(defaultQty);
+    if (lpInput) lpInput.value = '';
+    if (errEl) {
+        errEl.textContent = '';
+        errEl.classList.add('hidden');
+    }
+    if (cancelBtn) cancelBtn.disabled = false;
+    _buyNowInFlight = false;
+
+    const btnCall = document.getElementById('btnBuyNowSideCall');
+    const btnPut = document.getElementById('btnBuyNowSidePut');
+    if (btnCall) {
+        btnCall.className = 'px-2.5 py-1.5 rounded-md text-xs font-extrabold transition cursor-pointer bg-emerald-600/30 text-emerald-200 border border-emerald-400/70';
+    }
+    if (btnPut) {
+        btnPut.className = 'px-2.5 py-1.5 rounded-md text-xs font-extrabold transition cursor-pointer text-slate-400 hover:text-white border border-transparent';
+    }
+    setBuyNowOrderType(_buyNowSelectedOrderType);
+    _renderBuyNowModeAndCopy();
+    _renderBuyNowQuotePreview();
+    modal.classList.remove('hidden');
+    updateBuyNowSubmitLabel();
+    refreshBuyNowQuote(true);
+
+    if (qtyInput) {
+        qtyInput.focus();
+        qtyInput.select();
+    }
+}
+
+function closeBuyNowConfirmModal() {
+    if (_buyNowInFlight) return;
+    _buyNowPreviewReqSeq += 1;
+    _buyNowPreviewLoading = false;
+    const modal = document.getElementById('buyNowConfirmModal');
+    if (modal) modal.classList.add('hidden');
+}
+
+async function executeBuyNowOrder() {
+    if (_buyNowInFlight || !_buyNowTargetSymbol) return;
+    const qtyVal = _parsedBuyNowQty();
+    const orderType = _buyNowSelectedOrderType === 'market' ? 'market' : 'limit';
+    const limitVal = orderType === 'limit' ? _parsedBuyNowLimitPrice() : null;
+    const errEl = document.getElementById('buyNowConfirmError');
+
+    if (qtyVal === null) {
+        if (errEl) {
+            errEl.textContent = 'Enter a whole integer quantity >= 1.';
+            errEl.classList.remove('hidden');
+        }
+        return;
+    }
+    if (orderType === 'limit' && limitVal === null) {
+        if (errEl) {
+            errEl.textContent = 'Enter a valid Limit Price >= $0.01.';
+            errEl.classList.remove('hidden');
+        }
+        return;
+    }
+
+    const symbol = _buyNowTargetSymbol;
+    const right = _buyNowSelectedSide === 'PUT' ? 'PUT' : 'CALL';
+    const selMode = _buyNowSelectedContractMode || _defaultBuyNowSelectionModeFromParms();
+    const pvContract = (
+        _buyNowPreviewData
+        && typeof _buyNowPreviewData.contract === 'string'
+        && _buyNowPreviewData.contract.trim()
+        && (!_buyNowPreviewData.contract_selection_mode || _buyNowPreviewData.contract_selection_mode === selMode)
+    )
+        ? _buyNowPreviewData.contract.trim().toUpperCase()
+        : null;
+    const submitBtn = document.getElementById('btnBuyNowConfirmSubmit');
+    const cancelBtn = document.getElementById('btnBuyNowCancel');
+    const refreshBtn = document.getElementById('btnBuyNowRefreshQuote');
+
+    _buyNowInFlight = true;
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = orderType === 'limit'
+            ? `Submitting ${qtyVal}x ${right} @ $${limitVal.toFixed(2)} LIMIT...`
+            : `Submitting ${qtyVal}x ${right} @ MARKET...`;
+    }
+    if (cancelBtn) cancelBtn.disabled = true;
+    if (refreshBtn) refreshBtn.disabled = true;
+    if (errEl) {
+        errEl.textContent = '';
+        errEl.classList.add('hidden');
+    }
+
+    const reqPayload = {
+        symbol,
+        qty: qtyVal,
+        right,
+        order_type: orderType,
+        contract_selection_mode: selMode,
+    };
+    if (orderType === 'limit') {
+        reqPayload.limit_price = limitVal;
+    }
+    if (pvContract) {
+        reqPayload.contract = pvContract;
+    }
+
+    try {
+        const res = await fetch('/api/option-orders/buy-now', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            body: JSON.stringify(reqPayload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.status !== 'ok') {
+            throw new Error(data.message || `Request failed (HTTP ${res.status})`);
+        }
+        _inspectorBuyNowBanner = {
+            isDryRun: Boolean(data.dry_run),
+            message: data.message || `${orderType.toUpperCase()} buy executed for ${qtyVal}x ${data.contract || symbol}.`,
+            ts: Date.now(),
+        };
+        _buyNowInFlight = false;
+        if (cancelBtn) cancelBtn.disabled = false;
+        if (refreshBtn) refreshBtn.disabled = false;
+        closeBuyNowConfirmModal();
+        _renderInspectorBuyNowBanner();
+        if (typeof fetchAllData === 'function') {
+            fetchAllData().catch(() => {});
+        }
+    } catch (err) {
+        _buyNowInFlight = false;
+        if (cancelBtn) cancelBtn.disabled = false;
+        if (refreshBtn) refreshBtn.disabled = false;
+        updateBuyNowSubmitLabel();
+        if (errEl) {
+            errEl.textContent = err && err.message ? err.message : `Buy Now ${orderType} order failed.`;
+            errEl.classList.remove('hidden');
+        }
+    }
 }
 
 

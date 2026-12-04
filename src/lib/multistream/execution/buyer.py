@@ -27,6 +27,7 @@ from lib.multistream.brokers import (
     get_pruned_option_chain_tastytrade,
 )
 from lib.multistream.config import _provider_priority_order
+from lib.multistream.execution.contract_selector import _assign_chain_otm_ranks
 from lib.multistream.execution.position_monitor import (
     PositionMonitor,
     _calculate_budget_scaled_qty,
@@ -41,6 +42,7 @@ from lib.multistream.occ_utils import (
     _is_option_contract_symbol,
     _is_valid_occ_symbol,
     _opt_safe_float,
+    _parse_occ_contract,
 )
 from lib.multistream.time_utils import (
     MINUTE,
@@ -255,6 +257,7 @@ class OptionBuyer:
         self.attempted_minutes = set()
         self._active_limit_monitors = {}
         self._orphan_scan_running = False
+        self._manual_buy_lock = asyncio.Lock()
 
     @staticmethod
     def _infer_occ_right(contract_symbol):
@@ -819,12 +822,17 @@ class OptionBuyer:
         )
 
     def _submit_option_order(
-        self, contract_symbol, qty, limit_price=None, force_limit=False
+        self,
+        contract_symbol,
+        qty,
+        limit_price=None,
+        force_limit=False,
+        force_market=False,
     ):
         """Place the option BUY order on configured TradingClient / TastytradeClient (blocking)."""
-        use_limit = (_cfg.OPTION_BUY_ORDER_TYPE == "limit" or force_limit) and (
-            limit_price is not None and limit_price > 0
-        )
+        use_limit = (not force_market) and (
+            _cfg.OPTION_BUY_ORDER_TYPE == "limit" or force_limit
+        ) and (limit_price is not None and limit_price > 0)
         if self.transaction_provider == "tastytrade" or isinstance(
             self.client, TastytradeClient
         ):
@@ -2746,6 +2754,1251 @@ class OptionBuyer:
             self.last_status = (
                 "watching_dry_run" if _cfg.OPTION_BUY_DRY_RUN else "watching_live"
             )
+
+    @staticmethod
+    def _compute_suggested_limit_price(
+        bid, ask, limit_aggression=None, fallback_price=None
+    ):
+        """Compute [option_buyer] limit price from (bid, ask) and limit_aggression."""
+        raw_aggr = (
+            _cfg.OPTION_BUY_LIMIT_AGGRESSION
+            if limit_aggression is None
+            else limit_aggression
+        )
+        try:
+            aggr = min(1.0, max(0.0, float(raw_aggr)))
+        except (TypeError, ValueError):
+            aggr = 0.25
+
+        bid_f = _opt_safe_float(bid, None)
+        ask_f = _opt_safe_float(ask, None)
+        if bid_f is not None and bid_f <= 0:
+            bid_f = None
+        if ask_f is not None and ask_f <= 0:
+            ask_f = None
+
+        if bid_f is not None and ask_f is not None and ask_f >= bid_f:
+            raw_lp = bid_f + (ask_f - bid_f) * aggr
+            return round(max(0.01, min(ask_f, max(bid_f, raw_lp))), 2)
+        if ask_f is not None:
+            return round(max(0.01, ask_f), 2)
+        if bid_f is not None:
+            return round(max(0.01, bid_f), 2)
+        fb_f = _opt_safe_float(fallback_price, None)
+        if fb_f is not None and fb_f > 0:
+            return round(max(0.01, fb_f), 2)
+        return None
+
+    def _find_contract_in_chain_payload(
+        self,
+        contract_symbol,
+        clean_payload,
+        default_contract,
+        *,
+        expected_underlying,
+        desired_right,
+        spot_hint=None,
+    ):
+        """Resolve an explicit OCC contract symbol within a fetched chain snapshot."""
+        target = str(contract_symbol or "").strip().upper()
+        if not target or not re.match(r"^[A-Z0-9._-]{1,32}$", target):
+            return None, None
+        occ_und = self._infer_occ_underlying(target)
+        if occ_und and occ_und != expected_underlying:
+            return None, None
+        occ_right = self._infer_occ_right(target)
+        if occ_right and occ_right != desired_right:
+            return None, None
+
+        payload_dict = clean_payload if isinstance(clean_payload, dict) else {}
+        chain = payload_dict.get("chain_snapshot")
+        spot = _opt_safe_float(payload_dict.get("spot_ask_price"), None)
+        if spot is None or spot <= 0:
+            spot = _opt_safe_float(spot_hint, None)
+
+        if isinstance(chain, list) and chain:
+            if spot is not None and spot > 0:
+                ranked = _assign_chain_otm_ranks(
+                    chain, spot, desired_right=desired_right
+                )
+                for c in ranked:
+                    if c.get("contract") == target:
+                        return dict(c["raw"]), {
+                            "mode": _cfg.OPTION_BUY_CONTRACT_SELECTION_MODE,
+                            "contract": target,
+                            "strike": c.get("strike"),
+                            "otm_rank": c.get("otm_rank"),
+                            "spread_pct": c.get("spread_pct"),
+                            "delta": c.get("delta"),
+                            "open_interest": c.get("open_interest"),
+                            "volume": c.get("volume"),
+                            "reused_preview": True,
+                        }
+            for raw in chain:
+                if not isinstance(raw, dict):
+                    continue
+                con = str(raw.get("contract") or raw.get("symbol") or "").strip().upper()
+                if con == target:
+                    return dict(raw), {
+                        "mode": _cfg.OPTION_BUY_CONTRACT_SELECTION_MODE,
+                        "contract": target,
+                        "strike": _opt_safe_float(raw.get("strike"), None),
+                        "otm_rank": raw.get("otm_rank"),
+                        "spread_pct": _opt_safe_float(raw.get("spread_pct"), None),
+                        "delta": _opt_safe_float(raw.get("delta"), None),
+                        "open_interest": raw.get("open_interest"),
+                        "volume": raw.get("volume"),
+                        "reused_preview": True,
+                    }
+
+        def_sym, _, def_right = self._extract_contract_details(
+            default_contract, clean_payload, desired_right=desired_right
+        )
+        if def_sym == target and (def_right is None or def_right == desired_right):
+            return default_contract, {
+                "mode": _cfg.OPTION_BUY_CONTRACT_SELECTION_MODE,
+                "contract": target,
+                "reused_preview": True,
+            }
+        return None, None
+
+    async def _resolve_manual_buy_candidate(
+        self,
+        sym,
+        qty_int,
+        right_norm,
+        *,
+        order_type_hint=None,
+        preferred_contract=None,
+        contract_selection_mode=None,
+        check_open_limit=True,
+    ):
+        """Fetch fresh chain, apply [option_buyer] selection rules, and live-quote the candidate."""
+        default_sel_mode = (
+            str(_cfg.OPTION_BUY_CONTRACT_SELECTION_MODE or "plus2_otm")
+            .strip()
+            .lower()
+        )
+        if default_sel_mode not in _cfg.VALID_OPTION_BUY_CONTRACT_SELECTION_MODES:
+            default_sel_mode = "plus2_otm"
+        if contract_selection_mode is not None and str(contract_selection_mode).strip():
+            eff_sel_mode = str(contract_selection_mode).strip().lower()
+            if eff_sel_mode not in _cfg.VALID_OPTION_BUY_CONTRACT_SELECTION_MODES:
+                return False, 400, {
+                    "status": "error",
+                    "message": (
+                        f"Invalid contract_selection_mode '{contract_selection_mode}'. "
+                        f"Valid values: {', '.join(_cfg.ORDERED_OPTION_BUY_CONTRACT_SELECTION_MODES)}."
+                    ),
+                }
+        else:
+            eff_sel_mode = default_sel_mode
+
+        is_dry_run = bool(_cfg.OPTION_BUY_DRY_RUN)
+        client = self.client
+        if client is None:
+            pm_router = (
+                (_get_provider_registry().get("POSITIONS_MONITOR") or {}).get("router")
+            )
+            if pm_router is not None and getattr(pm_router, "client", None) is not None:
+                client = pm_router.client
+                self.client = client
+
+        if client is None and not is_dry_run and check_open_limit:
+            return False, 503, {
+                "status": "error",
+                "message": "Broker trading client is not configured for live Buy Now orders.",
+            }
+
+        chain_prov = str(self.option_chain_provider or "alpaca").strip().lower()
+        tt_chain_client_shared = (
+            (
+                self.option_chain_client
+                if isinstance(self.option_chain_client, TastytradeClient)
+                else _build_tastytrade_quote_client(self.credentials)
+            )
+            if chain_prov == "tastytrade"
+            else None
+        )
+        if chain_prov == "tastytrade":
+            if tt_chain_client_shared is None:
+                return False, 503, {
+                    "status": "error",
+                    "message": "Missing Tastytrade credentials for option chain selection.",
+                }
+        else:
+            has_alp_keys = bool(
+                self.credentials.get("alpaca_key")
+                and self.credentials.get("alpaca_secret")
+            )
+            if not has_alp_keys and self.option_chain_client is None:
+                return False, 503, {
+                    "status": "error",
+                    "message": "Missing Alpaca credentials for option chain selection.",
+                }
+
+        # 1) Inspect open option count / [option_buyer] max_open_contracts
+        loaded_positions = []
+        open_contracts = set()
+        open_option_count = 0
+        if client is not None:
+            try:
+                loaded_positions = list(
+                    await asyncio.to_thread(client.get_all_positions) or []
+                )
+            except Exception as pos_exc:
+                if not is_dry_run and check_open_limit:
+                    return False, 502, {
+                        "status": "error",
+                        "message": f"Failed to fetch broker positions: {str(pos_exc)[:160]}",
+                    }
+                loaded_positions = []
+            for pos in loaded_positions:
+                if PositionMonitor._is_option(pos):
+                    open_option_count += 1
+                    raw_psym = (
+                        pos.get("symbol")
+                        if isinstance(pos, dict)
+                        else getattr(pos, "symbol", "")
+                    )
+                    psym = str(raw_psym or "").strip().upper()
+                    if psym:
+                        open_contracts.add(psym)
+        elif is_dry_run and hasattr(self.coordinator, "option_history"):
+            with self.coordinator.option_history._lock:
+                for psym, rec in (
+                    self.coordinator.option_history.open_contracts or {}
+                ).items():
+                    if isinstance(rec, dict) and not rec.get("dry_run"):
+                        open_option_count += 1
+                        open_contracts.add(str(psym).strip().upper())
+
+        max_open = int(_cfg.OPTION_BUY_MAX_OPEN_CONTRACTS or 0)
+        if check_open_limit and max_open > 0 and open_option_count >= max_open:
+            return False, 400, {
+                "status": "error",
+                "message": (
+                    f"Blocked by [option_buyer] max_open_contracts limit "
+                    f"({open_option_count}/{max_open} open contracts held)."
+                ),
+            }
+
+        # 2) Resolve spot hint & kinematics context (bypassing automated entry gates)
+        provider, entry = self._select_kinematics_entry(sym)
+        spot_hint = entry.get("close") if isinstance(entry, dict) else None
+        log_entry = (
+            dict(entry)
+            if isinstance(entry, dict)
+            else {"symbol": sym, "close": spot_hint}
+        )
+        now = datetime.now(UTC)
+        minute_key = format_display_iso(now.replace(second=0, microsecond=0))
+
+        # 3) Fetch fresh option chain for (sym, right_norm)
+        try:
+            if chain_prov == "tastytrade":
+                raw_chain_res = await asyncio.to_thread(
+                    get_pruned_option_chain_tastytrade,
+                    sym,
+                    tt_chain_client_shared,
+                    right=right_norm,
+                    spot_hint=spot_hint,
+                    include_greeks=_cfg.OPTION_CHAIN_INCLUDE_GREEKS,
+                    prefer_spot_hint=True,
+                    return_dict=True,
+                )
+            else:
+                _alp_kwargs = {}
+                if "option_type" in _ALPACA_CHAIN_SIG_PARAMS:
+                    _alp_kwargs["option_type"] = right_norm.lower()
+                if "spot_hint" in _ALPACA_CHAIN_SIG_PARAMS:
+                    _alp_kwargs["spot_hint"] = spot_hint
+                if "max_strikes" in _ALPACA_CHAIN_SIG_PARAMS:
+                    _alp_kwargs["max_strikes"] = _cfg.OPTION_CHAIN_MAX_STRIKES
+                if "return_dict" in _ALPACA_CHAIN_SIG_PARAMS:
+                    _alp_kwargs["return_dict"] = True
+                raw_chain_res = await asyncio.to_thread(
+                    get_pruned_option_chain,
+                    sym,
+                    self.credentials.get("alpaca_key"),
+                    self.credentials.get("alpaca_secret"),
+                    self.option_chain_client,
+                    **_alp_kwargs,
+                )
+            contract, clean_payload = _unpack_pruned_option_chain_result(raw_chain_res)
+        except Exception as chain_exc:
+            if check_open_limit:
+                self._log_buy_analysis(
+                    minute_key,
+                    sym,
+                    provider or "MANUAL",
+                    log_entry,
+                    "REJECTED",
+                    f"manual_buy_chain_failed({type(chain_exc).__name__}:{str(chain_exc)[:100]})",
+                )
+            return False, 502, {
+                "status": "error",
+                "message": f"Option chain lookup failed for {sym} ({right_norm}): {str(chain_exc)[:160]}",
+            }
+
+        if contract is None:
+            chain_err = _extract_option_chain_error_message(contract, clean_payload)
+            err_detail = f"No qualifying {right_norm} option contract found for {sym}."
+            if chain_err:
+                err_detail = f"{err_detail} ({chain_err})"
+            if check_open_limit:
+                self._log_buy_analysis(
+                    minute_key,
+                    sym,
+                    provider or "MANUAL",
+                    log_entry,
+                    "REJECTED",
+                    f"manual_buy_no_contract({chain_err or 'empty_chain'})",
+                )
+            return False, 400, {"status": "error", "message": err_detail}
+
+        # 4) Fetch account snapshot for budget stepdown & cap enforcement
+        acct_snap = None
+        if client is not None and (
+            _cfg.OPTION_BUY_MAX_SINGLE_TRADE_DOLLARS > 0
+            or _cfg.OPTION_BUY_INVEST_BUFFER_WITHHOLD_PCT > 0
+        ):
+            try:
+                acct_obj = await asyncio.to_thread(client.get_account)
+                if acct_obj is not None:
+                    acct_snap = extract_account_snapshot(
+                        acct_obj,
+                        positions=loaded_positions,
+                        provider=self.transaction_provider,
+                        coordinator=self.coordinator,
+                        now_utc=now,
+                    )
+            except Exception as acct_exc:
+                self.logger.warning(
+                    "MANUAL_BUY_ACCOUNT_CHECK_FAILED symbol=%s error_type=%s detail=%s",
+                    sym,
+                    type(acct_exc).__name__,
+                    acct_exc,
+                )
+                pm_router = (
+                    (_get_provider_registry().get("POSITIONS_MONITOR") or {}).get(
+                        "router"
+                    )
+                )
+                pm_snap = (
+                    getattr(pm_router, "account_snapshot", None) if pm_router else None
+                )
+                if isinstance(pm_snap, dict):
+                    acct_snap = pm_snap
+
+        # 5) Reuse previewed contract if valid in current chain, else apply [option_buyer] contract_selection_mode
+        eff_ot_hint = str(
+            order_type_hint or _cfg.OPTION_BUY_ORDER_TYPE or "limit"
+        ).strip().lower()
+        if eff_ot_hint not in {"limit", "market"}:
+            eff_ot_hint = "market"
+        sel_meta = None
+        sel_tag = f"sel={eff_sel_mode}"
+
+        pref_contract_obj = None
+        pref_meta = None
+        if preferred_contract:
+            pref_contract_obj, pref_meta = self._find_contract_in_chain_payload(
+                preferred_contract,
+                clean_payload,
+                contract,
+                expected_underlying=sym,
+                desired_right=right_norm,
+                spot_hint=spot_hint,
+            )
+
+        if pref_contract_obj is not None:
+            contract = pref_contract_obj
+            sel_meta = dict(pref_meta or {})
+            sel_meta["mode"] = eff_sel_mode
+            sel_tag = (
+                f"sel={eff_sel_mode}"
+                f"(preview={sel_meta.get('contract') or preferred_contract})"
+            )
+        elif eff_sel_mode != "plus2_otm":
+            total_budget_cap = _compute_max_single_contract_budget(
+                max_single_trade_dollars=_cfg.OPTION_BUY_MAX_SINGLE_TRADE_DOLLARS,
+                invest_buffer_withhold_pct=_cfg.OPTION_BUY_INVEST_BUFFER_WITHHOLD_PCT,
+                available_to_invest=(
+                    acct_snap.get("available_to_invest")
+                    if isinstance(acct_snap, dict)
+                    else None
+                ),
+                balance_invested=(
+                    acct_snap.get("balance_invested")
+                    if isinstance(acct_snap, dict)
+                    else None
+                ),
+                spent_this_cycle=0.0,
+            )
+            per_ct_cap = (
+                (total_budget_cap / float(qty_int))
+                if (total_budget_cap is not None and qty_int > 0)
+                else total_budget_cap
+            )
+            sel_contract, sel_meta, sel_reject = _select_ex_ante_option_contract(
+                clean_payload,
+                mode=eff_sel_mode,
+                desired_right=right_norm,
+                spot_hint=spot_hint,
+                max_spread_pct=_cfg.OPTION_BUY_MAX_SPREAD_PCT,
+                target_delta=_cfg.OPTION_BUY_CONTRACT_TARGET_DELTA,
+                delta_min=_cfg.OPTION_BUY_CONTRACT_DELTA_MIN,
+                delta_max=_cfg.OPTION_BUY_CONTRACT_DELTA_MAX,
+                min_open_interest=_cfg.OPTION_BUY_CONTRACT_MIN_OPEN_INTEREST,
+                min_volume=_cfg.OPTION_BUY_CONTRACT_MIN_VOLUME,
+                max_contract_dollars=per_ct_cap,
+                budget_stepdown=_cfg.OPTION_BUY_CONTRACT_BUDGET_STEPDOWN,
+                limit_aggression=_cfg.OPTION_BUY_LIMIT_AGGRESSION,
+                order_type=eff_ot_hint,
+                open_contracts=open_contracts,
+                require_right_match=True,
+            )
+            if sel_contract is None:
+                reject_reason = sel_reject or (
+                    f"no_candidate_matched(mode={eff_sel_mode})"
+                )
+                if check_open_limit:
+                    self._log_buy_analysis(
+                        minute_key,
+                        sym,
+                        provider or "MANUAL",
+                        log_entry,
+                        "REJECTED",
+                        f"manual_buy_{reject_reason}",
+                    )
+                return False, 400, {
+                    "status": "error",
+                    "message": f"No {right_norm} contract matched selection mode '{eff_sel_mode}': {reject_reason}",
+                }
+            contract = sel_contract
+            sel_parts = [f"rank={sel_meta.get('otm_rank'):+d}"]
+            if sel_meta.get("spread_pct") is not None:
+                sel_parts.append(f"spr={sel_meta['spread_pct']:.2f}%")
+            if sel_meta.get("delta") is not None:
+                sel_parts.append(f"d={abs(float(sel_meta['delta'])):.2f}")
+            if sel_meta.get("stepped_down"):
+                sel_parts.append("stepdown")
+            sel_tag = (
+                f"sel={eff_sel_mode}({','.join(sel_parts)})"
+            )
+        else:
+            sel_tag = "sel=plus2_otm"
+
+        contract_symbol, fallback_limit_price, inferred_right = (
+            self._extract_contract_details(
+                contract, clean_payload, desired_right=right_norm
+            )
+        )
+        if not contract_symbol:
+            return False, 400, {
+                "status": "error",
+                "message": f"Unable to parse selected {right_norm} option contract for {sym}.",
+            }
+        if _cfg.OPTIONS_ONLY and not _is_option_contract_symbol(contract_symbol):
+            return False, 400, {
+                "status": "error",
+                "message": f"Selected symbol {contract_symbol} is not a valid option contract (options_only=true).",
+            }
+        if inferred_right is not None and inferred_right != right_norm:
+            return False, 400, {
+                "status": "error",
+                "message": f"Selected contract {contract_symbol} is {inferred_right}, expected {right_norm}.",
+            }
+
+        if sel_meta is None:
+            _, enriched_meta = self._find_contract_in_chain_payload(
+                contract_symbol,
+                clean_payload,
+                contract,
+                expected_underlying=sym,
+                desired_right=right_norm,
+                spot_hint=spot_hint,
+            )
+            sel_meta = enriched_meta or {"mode": eff_sel_mode}
+
+        # 6) Extract chain quote and refresh live execution-broker bid/ask quote
+        contract_bid, contract_ask = self._extract_contract_quote(
+            contract,
+            clean_payload,
+            contract_symbol=contract_symbol,
+            desired_right=right_norm,
+        )
+        if contract_bid is not None and contract_bid <= 0:
+            contract_bid = None
+        if contract_ask is not None and contract_ask <= 0:
+            contract_ask = None
+        if client is not None or self.option_data_client is not None:
+            try:
+                live_bid, live_ask = await asyncio.to_thread(
+                    self._fetch_option_quote, contract_symbol
+                )
+            except Exception:
+                live_bid, live_ask = None, None
+            if live_bid is not None and live_bid <= 0:
+                live_bid = None
+            if live_ask is not None and live_ask <= 0:
+                live_ask = None
+            if live_bid is not None and live_ask is not None and live_ask >= live_bid:
+                contract_bid = live_bid
+                contract_ask = live_ask
+            else:
+                if live_bid is not None and (
+                    contract_ask is None or contract_ask >= live_bid
+                ):
+                    contract_bid = live_bid
+                if live_ask is not None and (
+                    contract_bid is None or live_ask >= contract_bid
+                ):
+                    contract_ask = live_ask
+
+        mid_price = None
+        spread_pct = None
+        if (
+            contract_bid is not None
+            and contract_ask is not None
+            and contract_bid > 0
+            and contract_ask >= contract_bid
+        ):
+            mid_price = round((contract_bid + contract_ask) / 2.0, 4)
+            if mid_price > 0:
+                spread_pct = round(((contract_ask - contract_bid) / mid_price) * 100.0, 2)
+
+        suggested_limit_price = self._compute_suggested_limit_price(
+            contract_bid,
+            contract_ask,
+            limit_aggression=_cfg.OPTION_BUY_LIMIT_AGGRESSION,
+            fallback_price=fallback_limit_price,
+        )
+        est_market_unit = (
+            contract_ask
+            if contract_ask is not None
+            else (
+                contract_bid
+                if contract_bid is not None
+                else (
+                    fallback_limit_price
+                    if (fallback_limit_price is not None and fallback_limit_price > 0)
+                    else self._first_pos_float(
+                        contract, ("close_price", "mark_price", "last_price")
+                    )
+                )
+            )
+        )
+
+        _, _, _, parsed_strike, _ = _parse_occ_contract(contract_symbol)
+        strike_val = _opt_safe_float(
+            (sel_meta or {}).get("strike"), parsed_strike
+        )
+        otm_rank = (sel_meta or {}).get("otm_rank")
+        delta_val = _opt_safe_float((sel_meta or {}).get("delta"), None)
+
+        return True, 200, {
+            "is_dry_run": is_dry_run,
+            "client": client,
+            "chain_prov": chain_prov,
+            "loaded_positions": loaded_positions,
+            "open_contracts": open_contracts,
+            "open_option_count": open_option_count,
+            "max_open": max_open,
+            "acct_snap": acct_snap,
+            "provider": provider,
+            "entry": entry,
+            "log_entry": log_entry,
+            "now": now,
+            "minute_key": minute_key,
+            "contract": contract,
+            "clean_payload": clean_payload,
+            "contract_symbol": contract_symbol,
+            "inferred_right": inferred_right or right_norm,
+            "fallback_limit_price": fallback_limit_price,
+            "bid": contract_bid,
+            "ask": contract_ask,
+            "mid": mid_price,
+            "spread_pct": spread_pct,
+            "suggested_limit_price": suggested_limit_price,
+            "est_market_unit": est_market_unit,
+            "strike": strike_val,
+            "otm_rank": otm_rank,
+            "delta": delta_val,
+            "selection_mode": eff_sel_mode,
+            "default_selection_mode": default_sel_mode,
+            "sel_tag": sel_tag,
+        }
+
+    async def preview_manual_buy_contract(
+        self,
+        symbol,
+        qty=1,
+        right="CALL",
+        order_type=None,
+        limit_price=None,
+        preferred_contract=None,
+        contract_selection_mode=None,
+    ):
+        """Return live contract selection, bid/ask quote, suggested limit price, and limit checks for Buy Now!."""
+        sym = str(symbol or "").strip().upper()
+        if not sym or not re.match(r"^[A-Z0-9._-]{1,16}$", sym):
+            return False, 400, {"status": "error", "message": "Invalid ticker symbol."}
+
+        right_norm = str(right or "CALL").strip().upper()
+        if right_norm not in {"CALL", "PUT"}:
+            return False, 400, {
+                "status": "error",
+                "message": "Option right must be CALL or PUT.",
+            }
+
+        if isinstance(qty, bool):
+            qty_int = 1
+        else:
+            try:
+                qty_val = float(qty if qty is not None else 1)
+                qty_int = (
+                    int(qty_val)
+                    if (math.isfinite(qty_val) and qty_val >= 1)
+                    else 1
+                )
+            except (TypeError, ValueError):
+                qty_int = 1
+        qty_int = min(10000, max(1, qty_int))
+
+        default_order_type = str(_cfg.OPTION_BUY_ORDER_TYPE or "limit").strip().lower()
+        if default_order_type not in {"limit", "market"}:
+            default_order_type = "market"
+        eff_order_type = (
+            str(order_type).strip().lower()
+            if order_type is not None
+            else default_order_type
+        )
+        if eff_order_type not in {"limit", "market"}:
+            eff_order_type = default_order_type
+
+        custom_lp = None
+        if limit_price is not None and not isinstance(limit_price, bool):
+            try:
+                lp_f = float(limit_price)
+                if math.isfinite(lp_f) and 0.0 < lp_f <= 100000.0:
+                    custom_lp = round(max(0.01, lp_f), 2)
+            except (TypeError, ValueError):
+                custom_lp = None
+
+        ok, code, ctx = await self._resolve_manual_buy_candidate(
+            sym,
+            qty_int,
+            right_norm,
+            order_type_hint=eff_order_type,
+            preferred_contract=preferred_contract,
+            contract_selection_mode=contract_selection_mode,
+            check_open_limit=False,
+        )
+        if not ok:
+            return False, code, ctx
+
+        is_dry_run = ctx["is_dry_run"]
+        acct_snap = ctx["acct_snap"]
+        eff_withhold = float(_cfg.OPTION_BUY_INVEST_BUFFER_WITHHOLD_PCT or 0.0)
+        if is_dry_run and acct_snap is None:
+            eff_withhold = 0.0
+
+        suggested_lp = ctx["suggested_limit_price"]
+        active_lp = custom_lp if custom_lp is not None else suggested_lp
+        est_market_unit = ctx["est_market_unit"]
+        active_unit = (
+            active_lp if eff_order_type == "limit" else est_market_unit
+        )
+
+        allowed_qty, budget_reject, budget_info = _calculate_budget_scaled_qty(
+            qty_int,
+            active_unit,
+            max_single_trade_dollars=_cfg.OPTION_BUY_MAX_SINGLE_TRADE_DOLLARS,
+            invest_buffer_withhold_pct=eff_withhold,
+            available_to_invest=(
+                acct_snap.get("available_to_invest")
+                if isinstance(acct_snap, dict)
+                else None
+            ),
+            balance_invested=(
+                acct_snap.get("balance_invested")
+                if isinstance(acct_snap, dict)
+                else None
+            ),
+            spent_this_cycle=0.0,
+            multiplier=100.0,
+        )
+        open_count = ctx["open_option_count"]
+        max_open = ctx["max_open"]
+        open_limit_reached = bool(max_open > 0 and open_count >= max_open)
+        spread_pct = ctx["spread_pct"]
+        max_spread_pct = float(_cfg.OPTION_BUY_MAX_SPREAD_PCT or 0.0)
+        wide_spread_warning = bool(
+            max_spread_pct > 0
+            and spread_pct is not None
+            and spread_pct > max_spread_pct
+        )
+
+        return True, 200, {
+            "status": "ok",
+            "symbol": sym,
+            "right": ctx["inferred_right"],
+            "qty": qty_int,
+            "contract": ctx["contract_symbol"],
+            "strike": ctx["strike"],
+            "otm_rank": ctx["otm_rank"],
+            "delta": ctx["delta"],
+            "bid": ctx["bid"],
+            "ask": ctx["ask"],
+            "mid": ctx["mid"],
+            "spread_pct": spread_pct,
+            "max_spread_pct": max_spread_pct,
+            "wide_spread_warning": wide_spread_warning,
+            "order_type": eff_order_type,
+            "default_order_type": default_order_type,
+            "limit_aggression": float(_cfg.OPTION_BUY_LIMIT_AGGRESSION),
+            "limit_order_cancel_seconds": int(
+                _cfg.OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS or 0
+            ),
+            "suggested_limit_price": suggested_lp,
+            "est_limit_total": _compute_order_total(active_lp, qty_int, is_option=True),
+            "est_market_total": _compute_order_total(
+                est_market_unit, qty_int, is_option=True
+            ),
+            "contract_selection_mode": ctx["selection_mode"],
+            "default_contract_selection_mode": ctx["default_selection_mode"],
+            "valid_contract_selection_modes": list(
+                _cfg.ORDERED_OPTION_BUY_CONTRACT_SELECTION_MODES
+            ),
+            "dry_run": is_dry_run,
+            "open_option_count": open_count,
+            "max_open_contracts": max_open,
+            "open_limit_reached": open_limit_reached,
+            "max_single_trade_dollars": float(
+                _cfg.OPTION_BUY_MAX_SINGLE_TRADE_DOLLARS or 0.0
+            ),
+            "invest_buffer_withhold_pct": eff_withhold,
+            "remaining_investable_budget": budget_info.get(
+                "remaining_investable_budget"
+            ),
+            "allowed_qty": allowed_qty,
+            "budget_reject": budget_reject,
+        }
+
+    async def manual_buy_contract(
+        self,
+        symbol,
+        qty,
+        right="CALL",
+        order_type=None,
+        limit_price=None,
+        contract=None,
+        contract_selection_mode=None,
+    ):
+        """Immediately buy (or dry-run) ``qty`` option contracts at LIMIT or MARKET for ``symbol``.
+
+        Selects the option contract via configured ``[option_buyer]`` chain selection
+        rules (or reuses the freshly previewed contract when it matches ``symbol`` and
+        ``right``), respects ``[option_buyer] order_type`` / ``limit_aggression`` /
+        ``limit_order_cancel_seconds`` / ``dry_run``, and strictly enforces
+        ``max_open_contracts``, ``max_single_trade_dollars``, and
+        ``invest_buffer_withhold_pct``.
+        """
+        sym = str(symbol or "").strip().upper()
+        if not sym or not re.match(r"^[A-Z0-9._-]{1,16}$", sym):
+            return False, 400, {"status": "error", "message": "Invalid ticker symbol."}
+
+        right_norm = str(right or "CALL").strip().upper()
+        if right_norm not in {"CALL", "PUT"}:
+            return False, 400, {
+                "status": "error",
+                "message": "Option right must be CALL or PUT.",
+            }
+
+        if isinstance(qty, bool):
+            return False, 400, {
+                "status": "error",
+                "message": "Quantity must be a whole integer >= 1.",
+            }
+        try:
+            qty_num = float(qty)
+        except (TypeError, ValueError):
+            return False, 400, {
+                "status": "error",
+                "message": "Quantity must be a whole integer >= 1.",
+            }
+        if not math.isfinite(qty_num) or qty_num < 1 or qty_num != int(qty_num):
+            return False, 400, {
+                "status": "error",
+                "message": "Quantity must be a whole integer >= 1.",
+            }
+        qty_int = int(qty_num)
+        if qty_int > 10000:
+            return False, 400, {
+                "status": "error",
+                "message": "Quantity exceeds safety limit (max 10,000 contracts per order).",
+            }
+
+        default_order_type = str(_cfg.OPTION_BUY_ORDER_TYPE or "market").strip().lower()
+        if default_order_type not in {"limit", "market"}:
+            default_order_type = "market"
+        req_order_type = (
+            str(order_type).strip().lower()
+            if order_type is not None
+            else default_order_type
+        )
+        if req_order_type not in {"limit", "market"}:
+            return False, 400, {
+                "status": "error",
+                "message": "Order type must be limit or market.",
+            }
+
+        parsed_limit_price = None
+        if limit_price is not None:
+            if isinstance(limit_price, bool):
+                return False, 400, {
+                    "status": "error",
+                    "message": "Limit price must be a positive number > $0.00.",
+                }
+            try:
+                lp_num = float(limit_price)
+            except (TypeError, ValueError):
+                return False, 400, {
+                    "status": "error",
+                    "message": "Limit price must be a positive number > $0.00.",
+                }
+            if not math.isfinite(lp_num) or lp_num <= 0 or lp_num > 100000.0:
+                return False, 400, {
+                    "status": "error",
+                    "message": "Limit price must be between $0.01 and $100,000.00.",
+                }
+            parsed_limit_price = round(max(0.01, lp_num), 2)
+
+        pref_contract = None
+        if contract is not None:
+            cand_c = str(contract).strip().upper()
+            if cand_c:
+                if not re.match(r"^[A-Z0-9._-]{1,32}$", cand_c):
+                    return False, 400, {
+                        "status": "error",
+                        "message": "Invalid option contract symbol.",
+                    }
+                pref_contract = cand_c
+
+        async with self._manual_buy_lock:
+            ok, code, ctx = await self._resolve_manual_buy_candidate(
+                sym,
+                qty_int,
+                right_norm,
+                order_type_hint=req_order_type,
+                preferred_contract=pref_contract,
+                contract_selection_mode=contract_selection_mode,
+                check_open_limit=True,
+            )
+            if not ok:
+                return False, code, ctx
+
+            is_dry_run = ctx["is_dry_run"]
+            client = ctx["client"]
+            chain_prov = ctx["chain_prov"]
+            acct_snap = ctx["acct_snap"]
+            provider = ctx["provider"]
+            log_entry = ctx["log_entry"]
+            now = ctx["now"]
+            minute_key = ctx["minute_key"]
+            sel_contract = ctx["contract"]
+            clean_payload = ctx["clean_payload"]
+            contract_symbol = ctx["contract_symbol"]
+            inferred_right = ctx["inferred_right"]
+            contract_bid = ctx["bid"]
+            contract_ask = ctx["ask"]
+
+            eff_limit_price = None
+            if req_order_type == "limit":
+                eff_limit_price = (
+                    parsed_limit_price
+                    if parsed_limit_price is not None
+                    else ctx["suggested_limit_price"]
+                )
+                if eff_limit_price is None or eff_limit_price <= 0:
+                    return False, 400, {
+                        "status": "error",
+                        "message": (
+                            f"Cannot place LIMIT buy for {contract_symbol}: "
+                            "valid limit price or live bid/ask quote unavailable."
+                        ),
+                    }
+                est_unit_price = eff_limit_price
+                price_tag = f"limit=${eff_limit_price:.2f}"
+            else:
+                est_unit_price = ctx["est_market_unit"]
+                price_tag = "market"
+
+            reason = (
+                f"manual_buy_now_{req_order_type}"
+                f"(right={right_norm},qty={qty_int},{price_tag},{ctx['sel_tag']})"
+            )
+
+            # Enforce [option_buyer] max_single_trade_dollars & invest_buffer_withhold_pct
+            eff_withhold = float(_cfg.OPTION_BUY_INVEST_BUFFER_WITHHOLD_PCT or 0.0)
+            if is_dry_run and acct_snap is None:
+                eff_withhold = 0.0
+            allowed_qty, budget_reject, budget_info = _calculate_budget_scaled_qty(
+                qty_int,
+                est_unit_price,
+                max_single_trade_dollars=_cfg.OPTION_BUY_MAX_SINGLE_TRADE_DOLLARS,
+                invest_buffer_withhold_pct=eff_withhold,
+                available_to_invest=(
+                    acct_snap.get("available_to_invest")
+                    if isinstance(acct_snap, dict)
+                    else None
+                ),
+                balance_invested=(
+                    acct_snap.get("balance_invested")
+                    if isinstance(acct_snap, dict)
+                    else None
+                ),
+                spent_this_cycle=0.0,
+                multiplier=100.0,
+            )
+            if budget_reject or allowed_qty < qty_int:
+                c_cost = budget_info.get("contract_cost")
+                rem_b = budget_info.get("remaining_investable_budget")
+                req_total = (
+                    round(c_cost * qty_int, 2)
+                    if c_cost is not None
+                    else _compute_order_total(est_unit_price, qty_int, is_option=True)
+                )
+                cap_parts = []
+                if _cfg.OPTION_BUY_MAX_SINGLE_TRADE_DOLLARS > 0:
+                    cap_parts.append(
+                        f"max_single_trade_dollars=${_cfg.OPTION_BUY_MAX_SINGLE_TRADE_DOLLARS:,.2f}"
+                    )
+                if rem_b is not None:
+                    cap_parts.append(
+                        f"remaining_budget=${rem_b:,.2f} (withhold={_cfg.OPTION_BUY_INVEST_BUFFER_WITHHOLD_PCT:.1f}%)"
+                    )
+                if budget_reject and "missing_price" in str(budget_reject):
+                    cap_parts.append("live quote unavailable to verify dollar cap")
+                elif budget_reject and "account_balance_unavailable" in str(budget_reject):
+                    cap_parts.append("broker account snapshot unavailable for buffer check")
+                cap_desc = (
+                    ", ".join(cap_parts)
+                    if cap_parts
+                    else (budget_reject or "trade_limit")
+                )
+                max_hint = (
+                    f"Max allowed qty: {allowed_qty}."
+                    if allowed_qty >= 1
+                    else "Even 1 contract exceeds configured limit."
+                )
+                req_str = f" (~${req_total:,.2f})" if req_total is not None else ""
+                err_msg = (
+                    f"Order {qty_int}x {contract_symbol}{req_str} blocked by [option_buyer] limits: "
+                    f"{cap_desc}. {max_hint}"
+                )
+                self._log_buy_analysis(
+                    minute_key,
+                    sym,
+                    provider or "MANUAL",
+                    log_entry,
+                    "REJECTED",
+                    f"manual_buy_{budget_reject or 'qty_exceeds_limit'}(req={qty_int},allowed={allowed_qty})",
+                    contract_symbol=contract_symbol,
+                )
+                return False, 400, {"status": "error", "message": err_msg}
+
+            total_purchase = _compute_order_total(est_unit_price, qty_int, is_option=True)
+            contract_source = f"{chain_prov.upper()}_MANUAL_BUY_NOW"
+            self.coordinator.record_option_contract(
+                symbol=sym,
+                contract=sel_contract,
+                signal="buy",
+                event_time=log_entry.get("timestamp") or now.isoformat(),
+                clean_payload=clean_payload,
+                source=contract_source,
+            )
+
+            cancel_ttl = (
+                int(_cfg.OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS or 0)
+                if req_order_type == "limit"
+                else 0
+            )
+            ttl_txt = f" (auto-cancel TTL {cancel_ttl}s)" if cancel_ttl > 0 else ""
+
+            # Execute dry-run or live/paper LIMIT or MARKET buy
+            if is_dry_run:
+                tt_dry_info = "local"
+                if isinstance(client, TastytradeClient):
+                    try:
+                        tt_dry_res = await asyncio.to_thread(
+                            client.dry_run_order,
+                            contract_symbol,
+                            qty_int,
+                            "buy",
+                            req_order_type,
+                            eff_limit_price if req_order_type == "limit" else None,
+                            "Day",
+                            True,
+                            sym,
+                        )
+                        tt_dry_info = f"server_{getattr(tt_dry_res, 'status', 'ok')}"
+                    except Exception as dry_exc:
+                        tt_dry_info = f"server_err:{type(dry_exc).__name__}"
+                self.dry_run_orders += 1
+                self.last_buy_by_symbol[sym] = now
+                self.last_order_utc = now.isoformat()
+                self.last_order_contract = contract_symbol
+                self.last_order_symbol = sym
+                self.last_order_reason = reason
+                self._log_buy_analysis(
+                    minute_key,
+                    sym,
+                    provider or "MANUAL",
+                    log_entry,
+                    "QUALIFIED_DRY_RUN",
+                    reason,
+                    contract_symbol=contract_symbol,
+                )
+                self.logger.info(
+                    "OPTION_BUY_DRY_RUN tx_provider=%s dry_mode=%s provider=%s symbol=%s contract=%s qty=%d "
+                    "order_type=%s bid=%s ask=%s limit_price=%s total_purchase=%s "
+                    "right=%s contract_source=%s trigger=%s p_hat=%s rsi=%s",
+                    self.transaction_provider,
+                    tt_dry_info,
+                    provider or "MANUAL",
+                    sym,
+                    contract_symbol,
+                    qty_int,
+                    req_order_type,
+                    _fmt_log_price(contract_bid),
+                    _fmt_log_price(contract_ask),
+                    _fmt_log_price(eff_limit_price) if req_order_type == "limit" else "n/a",
+                    _fmt_log_total(total_purchase),
+                    inferred_right,
+                    contract_source,
+                    reason,
+                    log_entry.get("projected_price_next"),
+                    log_entry.get("rsi"),
+                )
+                total_txt = (
+                    f" (~${total_purchase:,.2f})"
+                    if total_purchase is not None
+                    else ""
+                )
+                px_desc = (
+                    f" @ ${eff_limit_price:.2f}" if req_order_type == "limit" else ""
+                )
+                return True, 200, {
+                    "status": "ok",
+                    "dry_run": True,
+                    "symbol": sym,
+                    "contract": contract_symbol,
+                    "right": inferred_right,
+                    "qty": qty_int,
+                    "order_type": req_order_type,
+                    "contract_selection_mode": ctx["selection_mode"],
+                    "limit_price": eff_limit_price if req_order_type == "limit" else None,
+                    "bid": contract_bid,
+                    "ask": contract_ask,
+                    "limit_order_cancel_seconds": cancel_ttl,
+                    "est_unit_price": est_unit_price,
+                    "est_total": total_purchase,
+                    "message": (
+                        f"DRY RUN: Simulated {req_order_type.upper()} buy for "
+                        f"{qty_int}x {contract_symbol}{px_desc}{total_txt}{ttl_txt} "
+                        f"([option_buyer] dry_run = true)."
+                    ),
+                }
+
+            try:
+                order = await asyncio.to_thread(
+                    self._submit_option_order,
+                    contract_symbol,
+                    qty_int,
+                    eff_limit_price if req_order_type == "limit" else None,
+                    req_order_type == "limit",
+                    req_order_type == "market",
+                )
+                order_id = getattr(order, "id", None)
+                order_status = getattr(order, "status", "submitted")
+                filled_avg = self._first_pos_float(order, ("filled_avg_price",))
+                actual_unit_price = (
+                    filled_avg if filled_avg is not None else est_unit_price
+                )
+                actual_total_purchase = _compute_order_total(
+                    actual_unit_price, qty_int, is_option=True
+                )
+                exec_at = datetime.now(UTC)
+                raw_submitted = getattr(order, "submitted_at", None) or getattr(
+                    order, "created_at", None
+                )
+                if isinstance(raw_submitted, datetime) and raw_submitted.tzinfo is not None:
+                    exec_at = as_utc(raw_submitted)
+                elif isinstance(raw_submitted, str) and raw_submitted.strip():
+                    try:
+                        parsed_sub = datetime.fromisoformat(
+                            raw_submitted.strip().replace("Z", "+00:00")
+                        )
+                        if parsed_sub.tzinfo is not None:
+                            exec_at = as_utc(parsed_sub)
+                    except ValueError:
+                        pass
+
+                self.orders_submitted += 1
+                if hasattr(self.coordinator, "invalidate_shared_positions"):
+                    self.coordinator.invalidate_shared_positions()
+                pm_router = (
+                    (_get_provider_registry().get("POSITIONS_MONITOR") or {}).get(
+                        "router"
+                    )
+                )
+                if pm_router is not None and hasattr(pm_router, "notify_trade_activity"):
+                    pm_router.notify_trade_activity()
+
+                self.last_error_detail = None
+                self.last_buy_by_symbol[sym] = exec_at
+                self.last_order_utc = exec_at.isoformat()
+                self.last_order_contract = contract_symbol
+                self.last_order_symbol = sym
+                self.last_order_reason = reason
+                self.coordinator.record_option_buy_event(
+                    symbol=sym,
+                    executed_at=exec_at,
+                    contract=contract_symbol,
+                    qty=qty_int,
+                    order_id=order_id,
+                    trigger_minute=minute_key,
+                    reason=reason,
+                    rsi=log_entry.get("rsi"),
+                    dry_run=False,
+                )
+                if hasattr(self.coordinator, "option_history"):
+                    self.coordinator.option_history.attach_clients(
+                        credentials=self.credentials,
+                        trading_client=client,
+                        option_data_client=self.option_data_client,
+                    )
+                    self.coordinator.option_history.record_buy(
+                        contract=contract_symbol,
+                        underlying=sym,
+                        qty=qty_int,
+                        entry_price=actual_unit_price,
+                        executed_at=exec_at,
+                        order_id=order_id,
+                        reason=reason,
+                        dry_run=False,
+                        is_option=True,
+                    )
+                    if filled_avg is None and order_id is not None:
+                        self.coordinator.option_history.schedule_order_fill_refresh(
+                            client, order_id, contract_symbol, side="buy"
+                        )
+                if (
+                    req_order_type == "limit"
+                    and cancel_ttl > 0
+                    and order_id is not None
+                ):
+                    self._schedule_limit_cancel_monitor(
+                        order_id=order_id,
+                        contract_symbol=contract_symbol,
+                        underlying=sym,
+                        order_qty=qty_int,
+                    )
+                self._log_buy_analysis(
+                    minute_key,
+                    sym,
+                    provider or "MANUAL",
+                    log_entry,
+                    "QUALIFIED_SUBMITTED",
+                    reason,
+                    contract_symbol=contract_symbol,
+                )
+                self.logger.info(
+                    "OPTION_BUY_SUBMITTED order_id=%s status=%s provider=%s symbol=%s "
+                    "contract=%s qty=%d order_type=%s bid=%s ask=%s limit_price=%s "
+                    "total_purchase=%s right=%s contract_source=%s trigger=%s p_hat=%s rsi=%s",
+                    order_id,
+                    order_status,
+                    provider or "MANUAL",
+                    sym,
+                    contract_symbol,
+                    qty_int,
+                    req_order_type,
+                    _fmt_log_price(contract_bid),
+                    _fmt_log_price(contract_ask),
+                    _fmt_log_price(eff_limit_price) if req_order_type == "limit" else "n/a",
+                    _fmt_log_total(actual_total_purchase),
+                    inferred_right,
+                    contract_source,
+                    reason,
+                    log_entry.get("projected_price_next"),
+                    log_entry.get("rsi"),
+                )
+                total_txt = (
+                    f" (~${actual_total_purchase:,.2f})"
+                    if actual_total_purchase is not None
+                    else ""
+                )
+                px_desc = (
+                    f" @ ${eff_limit_price:.2f}" if req_order_type == "limit" else ""
+                )
+                oid_txt = f" (order #{order_id})" if order_id is not None else ""
+                return True, 200, {
+                    "status": "ok",
+                    "dry_run": False,
+                    "symbol": sym,
+                    "contract": contract_symbol,
+                    "right": inferred_right,
+                    "qty": qty_int,
+                    "order_type": req_order_type,
+                    "contract_selection_mode": ctx["selection_mode"],
+                    "limit_price": eff_limit_price if req_order_type == "limit" else None,
+                    "bid": contract_bid,
+                    "ask": contract_ask,
+                    "limit_order_cancel_seconds": cancel_ttl,
+                    "order_id": str(order_id) if order_id is not None else None,
+                    "order_status": str(getattr(order_status, "value", order_status)),
+                    "unit_price": actual_unit_price,
+                    "est_total": actual_total_purchase,
+                    "message": (
+                        f"{req_order_type.upper()} buy submitted for "
+                        f"{qty_int}x {contract_symbol}{px_desc}{total_txt}{ttl_txt}{oid_txt}."
+                    ),
+                }
+            except Exception as exc:
+                self.last_status = f"order_error: {type(exc).__name__}"
+                self.last_error_detail = f"{sym} ({contract_symbol}): {str(exc)[:140]}"
+                self._log_buy_analysis(
+                    minute_key,
+                    sym,
+                    provider or "MANUAL",
+                    log_entry,
+                    "QUALIFIED_ORDER_FAILED",
+                    f"manual_buy_{type(exc).__name__}:{str(exc)[:120]}",
+                    contract_symbol=contract_symbol,
+                )
+                self.logger.error(
+                    "MANUAL_OPTION_BUY_FAILED symbol=%s contract=%s qty=%d order_type=%s error_type=%s detail=%s",
+                    sym,
+                    contract_symbol,
+                    qty_int,
+                    req_order_type,
+                    type(exc).__name__,
+                    exc,
+                )
+                return False, 400, {
+                    "status": "error",
+                    "dry_run": False,
+                    "symbol": sym,
+                    "contract": contract_symbol,
+                    "message": (
+                        f"Broker rejected {req_order_type.upper()} buy order for "
+                        f"{contract_symbol}: {str(exc)[:160]}"
+                    ),
+                }
 
     async def run(self):
         self.coordinator.attach_event_loop(asyncio.get_running_loop())

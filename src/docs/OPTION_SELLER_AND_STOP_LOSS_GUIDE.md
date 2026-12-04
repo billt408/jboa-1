@@ -371,7 +371,7 @@ in_hold_grace = (
 
 * While `in_hold_grace == True`:
   * **Hard Stop-Loss is suppressed** (`REJECTED: hard_sl_hold_grace(hold_min<min_hold_minutes)`, log event `OPTION_SELL_HOLD_GRACE_ACTIVE`).
-  * **Soft Stop-Loss execution is suppressed** (`REJECTED: sl_hold_grace(hold_min<min_hold_minutes,streak=k)`), **HOWEVER** `_update_stop_loss_streak()` **continues counting the streak in the background**! That means if `min_hold_minutes = 5` and `stop_loss_consecutive_minutes = 5`, and the position bleeds below `-stop_loss_pct` on minutes `1, 2, 3, 4, 5`, by minute `5` (`hold_minutes >= 5.0`), the streak is ALREADY `5/5` and fires immediately on minute `5` (provided kinematics confirm).
+  * **Soft Stop-Loss execution is suppressed** (`REJECTED: sl_hold_grace(hold_min<min_hold_minutes,streak=k)`), **HOWEVER** `_update_stop_loss_streak()` **continues counting full post-entry 1m bars in the background** (excluding only any partial entry-minute candle whose bar window began before entry fill or `< 1.0m` hold, and keying streak state to the position's entry timestamp)! That means if `min_hold_minutes = 5` and `stop_loss_consecutive_minutes = 5`, and the position bleeds below `-stop_loss_pct` across 5 full post-entry minutes, by minute `5` (`hold_minutes >= 5.0`), the streak is ALREADY `5/5` and fires right as grace expires (provided kinematics confirm).
   * **Tiers 1, 2, and 3 are NOT blocked** by `in_hold_grace` — profitable spikes can still exit right away!
 
 ---

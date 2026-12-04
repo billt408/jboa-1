@@ -344,18 +344,19 @@ OPTION_BUY_ALLOWED_FORECASTS = {
     ).split(",")
     if s.strip()
 }
+ORDERED_OPTION_BUY_CONTRACT_SELECTION_MODES: tuple[str, ...] = (
+    "plus2_otm",
+    "atm",
+    "itm1",
+    "itm2",
+    "otm1",
+    "atm_itm_low_spread",
+    "delta_mid",
+    "delta_itm_low_spread",
+    "composite_score",
+)
 VALID_OPTION_BUY_CONTRACT_SELECTION_MODES = frozenset(
-    {
-        "plus2_otm",
-        "atm",
-        "itm1",
-        "itm2",
-        "otm1",
-        "atm_itm_low_spread",
-        "delta_mid",
-        "delta_itm_low_spread",
-        "composite_score",
-    }
+    ORDERED_OPTION_BUY_CONTRACT_SELECTION_MODES
 )
 VALID_OPTION_BUY_ENTRY_MODES = frozenset(
     {

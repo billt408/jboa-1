@@ -2980,6 +2980,7 @@ function openDynamicExitRulesFromDrilldown() {
 }
 
 function closeDynamicExitRulesModal() {
+    if (typeof closeOhShitConfirmModal === 'function') closeOhShitConfirmModal();
     if (typeof closeClosingRulePopup === 'function') closeClosingRulePopup();
     const modal = document.getElementById('dynamicExitRulesModal');
     if (modal) modal.classList.add('hidden');
@@ -2989,6 +2990,8 @@ function closeDynamicExitRulesModal() {
     _dynExitMapActiveHoverIdx = null;
     _dynExitMapLinkHover = null;
     _dynExitMapLinkPinned = null;
+    _dynExitPanicBanner = null;
+    _ohShitTargetContract = null;
 }
 
 function selectDynamicExitMapTarget(val) {
@@ -4019,6 +4022,43 @@ function renderDynamicExitRulesModal() {
         }
     }
 
+    const btnOhShit = document.getElementById('btnDynExitOhShit');
+    const btnOhShitDryTag = document.getElementById('btnDynExitOhShitDryTag');
+    const osSellerMode = String(os.mode || '').trim().toLowerCase();
+    const isSellerDryRun = Boolean(os.dry_run || osSellerMode === 'dry_run');
+    if (selectedContract && !isClosed && selectedContract.contract) {
+        _ohShitTargetContract = {
+            contract: String(selectedContract.contract),
+            underlying: String(selectedContract.underlying || ''),
+            qty: selectedContract.qty ?? 1,
+            current_price: safeNum(selectedContract.current_price),
+            pnl_pct: safeNum(selectedContract.pnl_pct),
+            pnl_dollars: safeNum(selectedContract.pnl_dollars),
+        };
+        if (btnOhShit) {
+            btnOhShit.classList.remove('hidden');
+            btnOhShit.disabled = false;
+            btnOhShit.title = isSellerDryRun
+                ? `Simulate MARKET sell for ${selectedContract.contract} ([option_seller] dry_run = true)`
+                : `PANIC SELL: Immediately sell ${selectedContract.contract} at MARKET`;
+        }
+        if (btnOhShitDryTag) {
+            btnOhShitDryTag.classList.toggle('hidden', !isSellerDryRun);
+        }
+    } else {
+        _ohShitTargetContract = null;
+        if (btnOhShit) {
+            btnOhShit.classList.add('hidden');
+            btnOhShit.disabled = true;
+            btnOhShit.title = selectedContract && isClosed
+                ? 'Contract is already closed'
+                : 'Select an open contract to panic-sell at market';
+        }
+        if (btnOhShitDryTag) {
+            btnOhShitDryTag.classList.add('hidden');
+        }
+    }
+
     const mb = _fmtDynamicModeBadge(cfg.dynamic_rules_mode);
     if (modeBadge) {
         modeBadge.textContent = mb.label;
@@ -4344,7 +4384,17 @@ function renderDynamicExitRulesModal() {
         ? selectedContract.fast_history.length
         : 0;
     const is5sActive = _dynExitMapResolution === '5s' && fastTicksCount > 0;
+    const panicBannerHtml = _dynExitPanicBanner ? `
+        <div class="px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-3 text-xs mono ${_dynExitPanicBanner.isDryRun ? 'bg-amber-950/55 border-amber-500/60 text-amber-100' : 'bg-rose-950/60 border-rose-500/70 text-rose-100'}">
+            <div class="flex items-center gap-2 min-w-0">
+                <span class="px-1.5 py-0.5 rounded text-[9.5px] font-extrabold uppercase shrink-0 ${_dynExitPanicBanner.isDryRun ? 'bg-amber-500/25 text-amber-200 border border-amber-400/50' : 'bg-red-600 text-white'}">${_dynExitPanicBanner.isDryRun ? 'DRY RUN' : 'MARKET SELL'}</span>
+                <span class="break-words">${escSvg(_dynExitPanicBanner.message || '')}</span>
+            </div>
+            <button type="button" onclick="dismissDynExitPanicBanner()" class="shrink-0 w-6 h-6 rounded bg-slate-900/70 hover:bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center text-sm transition" title="Dismiss">&times;</button>
+        </div>
+    ` : '';
     const nextBodyHtml = `
+        ${panicBannerHtml}
         ${contractBannerHtml}
         <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
             <!-- Left: Live Interactive P/L Ladder & 1m / 5s Contract Chart -->
@@ -4462,6 +4512,150 @@ function renderDynamicExitRulesModal() {
 }
 
 let _closingRulePopupSeq = 0;
+let _ohShitTargetContract = null;
+let _ohShitInFlight = false;
+let _dynExitPanicBanner = null;
+
+function dismissDynExitPanicBanner() {
+    _dynExitPanicBanner = null;
+    const body = document.getElementById('dynExitMapBody');
+    if (body) delete body.dataset.lastHtml;
+    renderDynamicExitRulesModal();
+}
+
+function openOhShitConfirmModal() {
+    if (!_ohShitTargetContract || !_ohShitTargetContract.contract) return;
+    const modal = document.getElementById('ohShitConfirmModal');
+    if (!modal) return;
+
+    const os = latestOptionSellerStatus || {};
+    const osMode = String(os.mode || '').trim().toLowerCase();
+    const isDryRun = Boolean(os.dry_run || osMode === 'dry_run');
+    const c = _ohShitTargetContract;
+
+    const modeBadge = document.getElementById('ohShitModeBadge');
+    const contractEl = document.getElementById('ohShitConfirmContract');
+    const orderDescEl = document.getElementById('ohShitConfirmOrderDesc');
+    const pnlEl = document.getElementById('ohShitConfirmPnl');
+    const warnEl = document.getElementById('ohShitConfirmWarning');
+    const errEl = document.getElementById('ohShitConfirmError');
+    const submitBtn = document.getElementById('btnOhShitConfirmSubmit');
+    const cancelBtn = document.getElementById('btnOhShitCancel');
+
+    if (modeBadge) {
+        if (isDryRun) {
+            modeBadge.textContent = 'DRY RUN (parms.ini)';
+            modeBadge.className = 'text-[9.5px] px-2 py-0.5 rounded border font-bold uppercase mono bg-amber-500/20 text-amber-200 border-amber-400/60';
+        } else if (osMode === 'paper' || osMode === 'sandbox') {
+            modeBadge.textContent = `${osMode.toUpperCase()} MARKET`;
+            modeBadge.className = 'text-[9.5px] px-2 py-0.5 rounded border font-bold uppercase mono bg-rose-500/20 text-rose-200 border-rose-400/60';
+        } else {
+            modeBadge.textContent = 'LIVE MARKET';
+            modeBadge.className = 'text-[9.5px] px-2 py-0.5 rounded border font-bold uppercase mono bg-red-600/35 text-white border-rose-400';
+        }
+    }
+    if (contractEl) contractEl.textContent = c.contract;
+    if (orderDescEl) {
+        const qTxt = (safeNum(c.qty) !== null) ? `${c.qty}x ` : '';
+        orderDescEl.textContent = isDryRun
+            ? `DRY-RUN SELL ${qTxt}@ MARKET`
+            : `SELL ${qTxt}ALL @ MARKET`;
+        orderDescEl.className = isDryRun ? 'font-bold text-amber-300' : 'font-bold text-rose-300';
+    }
+    if (pnlEl) {
+        const pxStr = c.current_price !== null ? `$${c.current_price.toFixed(2)}` : '--';
+        const pctStr = c.pnl_pct !== null ? `${c.pnl_pct >= 0 ? '+' : ''}${c.pnl_pct.toFixed(2)}%` : '--';
+        const dlStr = c.pnl_dollars !== null ? ` (${fmtSignedDollars(c.pnl_dollars)})` : '';
+        pnlEl.textContent = `${pxStr} · ${pctStr}${dlStr}`;
+        pnlEl.className = (c.pnl_pct ?? 0) >= 0 ? 'font-semibold text-emerald-300' : 'font-semibold text-rose-300';
+    }
+    if (warnEl) {
+        warnEl.innerHTML = isDryRun
+            ? `<code>[option_seller] dry_run = true</code> is active. Confirming will log a simulated <strong class="text-amber-200">DRY-RUN MARKET</strong> sell without submitting a live broker order.`
+            : `This will cancel any resting open sell orders for <strong class="text-white">${escSvg(c.contract)}</strong> and immediately place a <strong class="text-white">MARKET</strong> sell order for the entire open position.`;
+    }
+    if (errEl) {
+        errEl.textContent = '';
+        errEl.classList.add('hidden');
+    }
+    if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = isDryRun ? 'SIMULATE MARKET SELL (DRY)' : 'SELL AT MARKET NOW';
+    }
+    if (cancelBtn) cancelBtn.disabled = false;
+    _ohShitInFlight = false;
+    modal.classList.remove('hidden');
+    if (cancelBtn) cancelBtn.focus();
+}
+
+function closeOhShitConfirmModal() {
+    if (_ohShitInFlight) return;
+    const modal = document.getElementById('ohShitConfirmModal');
+    if (modal) modal.classList.add('hidden');
+}
+
+async function executeOhShitPanicSell() {
+    if (_ohShitInFlight || !_ohShitTargetContract || !_ohShitTargetContract.contract) return;
+    const contract = _ohShitTargetContract.contract;
+    const submitBtn = document.getElementById('btnOhShitConfirmSubmit');
+    const cancelBtn = document.getElementById('btnOhShitCancel');
+    const errEl = document.getElementById('ohShitConfirmError');
+
+    _ohShitInFlight = true;
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Submitting MARKET Sell...';
+    }
+    if (cancelBtn) cancelBtn.disabled = true;
+    if (errEl) {
+        errEl.textContent = '';
+        errEl.classList.add('hidden');
+    }
+
+    try {
+        const res = await fetch('/api/option-orders/panic-sell', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            body: JSON.stringify({ contract }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.status !== 'ok') {
+            throw new Error(data.message || `Request failed (HTTP ${res.status})`);
+        }
+        _dynExitPanicBanner = {
+            isDryRun: Boolean(data.dry_run),
+            message: data.message || `MARKET sell executed for ${contract}.`,
+            ts: Date.now(),
+        };
+        _ohShitInFlight = false;
+        if (cancelBtn) cancelBtn.disabled = false;
+        closeOhShitConfirmModal();
+        if (typeof fetchAllData === 'function') {
+            fetchAllData().catch(() => {});
+        }
+        if (typeof refreshDynamicExitRulesModal === 'function') {
+            refreshDynamicExitRulesModal();
+        } else {
+            renderDynamicExitRulesModal();
+        }
+    } catch (err) {
+        _ohShitInFlight = false;
+        if (cancelBtn) cancelBtn.disabled = false;
+        if (submitBtn) {
+            const os = latestOptionSellerStatus || {};
+            const isDryRun = Boolean(os.dry_run || String(os.mode || '').trim().toLowerCase() === 'dry_run');
+            submitBtn.disabled = false;
+            submitBtn.textContent = isDryRun ? 'SIMULATE MARKET SELL (DRY)' : 'SELL AT MARKET NOW';
+        }
+        if (errEl) {
+            errEl.textContent = err && err.message ? err.message : 'Panic sell failed.';
+            errEl.classList.remove('hidden');
+        }
+    }
+}
 
 function closeClosingRulePopup() {
     const modal = document.getElementById('closingRulePopupModal');
@@ -4753,6 +4947,14 @@ function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract
         const streakMatch = cleanReason.match(/streak=([0-9]+)\/([0-9]+)/i);
         const adaptMatch = cleanReason.match(/\[dynamic:x([0-9.]+)\]/i);
         const effSl = slMatch ? Number(slMatch[1]) : cfg.stop_loss_pct;
+        const streakCount = streakMatch ? Number(streakMatch[1]) : cfg.stop_loss_consecutive_minutes;
+        const streakReq = streakMatch ? Number(streakMatch[2]) : cfg.stop_loss_consecutive_minutes;
+        const graceVal = Number(cfg.min_hold_minutes || 0);
+        const graceNote = graceVal > 0
+            ? (streakCount > streakReq
+                ? ` (counted through the ${graceVal}m hold grace / kinematic checks)`
+                : ` with the ${graceVal}m hold grace satisfied`)
+            : '';
         return {
             tierCode: 'TIER 4b',
             title: adaptMatch ? 'Dynamic Adaptive Soft Stop-Loss' : 'Soft Stop-Loss',
@@ -4761,12 +4963,12 @@ function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract
             borderCls: 'border-rose-500/50 bg-rose-950/20',
             isInferred: false,
             effectiveReason,
-            headline: `Closed after P/L stayed below -${effSl.toFixed(2)}% for ${streakMatch ? `${streakMatch[1]}/${streakMatch[2]}` : cfg.stop_loss_consecutive_minutes} consecutive 1m bars following the ${cfg.min_hold_minutes}m grace period.`,
-            explanation: `Tier 4b filters transient bid/ask dips: a position must remain below -${effSl.toFixed(2)}% for ${cfg.stop_loss_consecutive_minutes} consecutive finalized 1m bars (stop_loss_consecutive_minutes) past min_hold_minutes=${cfg.min_hold_minutes}m${cfg.stop_loss_require_kinematics ? ' alongside negative velocity/kinematic pressure' : ''}.`,
+            headline: `Closed after P/L stayed below -${effSl.toFixed(2)}% for ${streakCount} consecutive 1m bar${streakCount === 1 ? '' : 's'} (min required: ${streakReq})${graceNote}.`,
+            explanation: `Tier 4b counts consecutive finalized post-entry 1m bars below -${effSl.toFixed(2)}%${graceVal > 0 ? ` (including bars during the ${graceVal}m hold grace so soft stop-loss can exit as soon as min_hold_minutes=${graceVal}m clears)` : ''} and triggers once at least ${streakReq} bar${streakReq === 1 ? '' : 's'} (stop_loss_consecutive_minutes) are reached${cfg.stop_loss_require_kinematics ? ' alongside negative velocity/kinematic pressure' : ''}.`,
             checks: [
-                { label: 'Initial Hold Grace Cleared', threshold: `>= ${cfg.min_hold_minutes}m`, actual: holdM !== null ? fmtDurationMin(holdM) : '--', met: true },
+                { label: 'Initial Hold Grace Cleared', threshold: `>= ${graceVal}m`, actual: holdM !== null ? fmtDurationMin(holdM) : '--', met: true },
                 { label: 'Soft Stop-Loss Threshold', threshold: `< -${effSl.toFixed(2)}%${adaptMatch ? ` (Dynamic x${adaptMatch[1]})` : ''}`, actual: fmtPct(pnlP), met: true },
-                { label: 'Consecutive 1m Streak', threshold: `>= ${cfg.stop_loss_consecutive_minutes}m`, actual: streakMatch ? `${streakMatch[1]}/${streakMatch[2]} mins` : `${cfg.stop_loss_consecutive_minutes} mins`, met: true },
+                { label: 'Consecutive 1m Streak', threshold: `>= ${streakReq} bar${streakReq === 1 ? '' : 's'}`, actual: `${streakCount} consecutive bar${streakCount === 1 ? '' : 's'}`, met: true },
                 { label: 'Downward Kinematics', threshold: cfg.stop_loss_require_kinematics ? 'v < 0 / bearish required' : 'Bypassed', actual: cleanReason.includes('&') ? cleanReason.split('&').slice(1).join('&') : 'Confirmed', met: true },
             ],
             higherTiersSkipped,

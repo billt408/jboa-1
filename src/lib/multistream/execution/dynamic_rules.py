@@ -370,7 +370,10 @@ def _replay_dynamic_exit_rules_timeline(
             )
 
             eff_sl = _opt_safe_float(bar_eval.get("eff_sl_pct"), 0.0) or 0.0
-            if eff_sl > 0 and p_pnl < -eff_sl:
+            if p_hold < 1.0:
+                sl_streak = 0
+                last_sl_min = None
+            elif eff_sl > 0 and p_pnl < -eff_sl:
                 if min_bucket is None or min_bucket != last_sl_min:
                     sl_streak += 1
                     last_sl_min = min_bucket

@@ -2382,6 +2382,16 @@ document.addEventListener('keydown', (e) => {
             closeOptionLogDetailsModal();
             return;
         }
+        const buyNowModal = document.getElementById('buyNowConfirmModal');
+        if (buyNowModal && !buyNowModal.classList.contains('hidden')) {
+            if (typeof closeBuyNowConfirmModal === 'function') closeBuyNowConfirmModal();
+            return;
+        }
+        const ohShitModal = document.getElementById('ohShitConfirmModal');
+        if (ohShitModal && !ohShitModal.classList.contains('hidden')) {
+            if (typeof closeOhShitConfirmModal === 'function') closeOhShitConfirmModal();
+            return;
+        }
         const closingRuleModal = document.getElementById('closingRulePopupModal');
         if (closingRuleModal && !closingRuleModal.classList.contains('hidden')) {
             if (typeof closeClosingRulePopup === 'function') closeClosingRulePopup();

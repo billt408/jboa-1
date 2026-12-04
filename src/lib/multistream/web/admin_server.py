@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
 import socket
 import ssl
@@ -1063,6 +1064,280 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 200,
             )
 
+        @app.post("/api/option-orders/panic-sell")
+        def panic_sell_option_contract():
+            # CSRF guard for cookie-authenticated POST: verify same-origin or explicit XHR header
+            expected_host = (
+                (request.headers.get("X-Forwarded-Host") or request.headers.get("Host") or "")
+                .split(",")[0]
+                .strip()
+                .lower()
+            )
+            origin_hdr = (request.headers.get("Origin") or "").strip()
+            xhr_hdr = (request.headers.get("X-Requested-With") or "").strip()
+            if origin_hdr:
+                try:
+                    parsed_origin = urllib.parse.urlparse(origin_hdr)
+                    origin_host = (parsed_origin.netloc or "").strip().lower()
+                except Exception:
+                    origin_host = ""
+                if not expected_host or origin_host != expected_host:
+                    return jsonify(status="error", message="Cross-origin panic-sell request blocked."), 403
+            elif not xhr_hdr:
+                return jsonify(status="error", message="Missing same-origin verification header."), 403
+
+            payload = request.get_json(force=True, silent=True)
+            if not isinstance(payload, dict):
+                return jsonify(status="error", message="Invalid JSON request body."), 400
+            contract = str(payload.get("contract") or "").strip().upper()
+            if not contract or not re.match(r"^[A-Z0-9._-]{1,32}$", contract):
+                return jsonify(status="error", message="Valid contract symbol is required."), 400
+
+            os_entry = _get_provider_registry().get("OPTION_SELLER", {})
+            osel = os_entry.get("router")
+            if osel is None or not hasattr(osel, "panic_sell_contract"):
+                return (
+                    jsonify(status="error", message="OptionSeller service is not available."),
+                    503,
+                )
+
+            future = asyncio.run_coroutine_threadsafe(
+                osel.panic_sell_contract(contract),
+                self.loop,
+            )
+            try:
+                _ok, code, body = future.result(timeout=25.0)
+                return jsonify(**body), int(code)
+            except Exception as exc:
+                logging.warning(
+                    "PANIC_SELL_ENDPOINT_ERROR contract=%s error_type=%s detail=%s",
+                    contract,
+                    type(exc).__name__,
+                    exc,
+                )
+                return (
+                    jsonify(
+                        status="error",
+                        message=f"Panic market sell failed: {str(exc)[:160]}",
+                    ),
+                    500,
+                )
+
+        @app.get("/api/option-orders/buy-now/preview")
+        def preview_buy_option_contract():
+            symbol = str(request.args.get("symbol") or "").strip().upper()
+            if not symbol or not re.match(r"^[A-Z0-9._-]{1,16}$", symbol):
+                return jsonify(status="error", message="Valid underlying symbol is required."), 400
+            right = str(request.args.get("right") or "CALL").strip().upper()
+            if right not in {"CALL", "PUT"}:
+                return jsonify(status="error", message="Option right must be CALL or PUT."), 400
+            raw_qty = request.args.get("qty", "1")
+            try:
+                qty_val = float(raw_qty)
+            except (TypeError, ValueError):
+                qty_val = 1.0
+            qty_int = (
+                int(qty_val)
+                if (math.isfinite(qty_val) and qty_val >= 1)
+                else 1
+            )
+            qty_int = min(10000, max(1, qty_int))
+
+            raw_order_type = request.args.get("order_type")
+            order_type = None
+            if raw_order_type is not None and str(raw_order_type).strip():
+                order_type = str(raw_order_type).strip().lower()
+                if order_type not in {"limit", "market"}:
+                    return jsonify(status="error", message="Order type must be limit or market."), 400
+
+            raw_contract = str(request.args.get("contract") or "").strip().upper()
+            preferred_contract = None
+            if raw_contract:
+                if not re.match(r"^[A-Z0-9._-]{1,32}$", raw_contract):
+                    return jsonify(status="error", message="Invalid option contract symbol."), 400
+                preferred_contract = raw_contract
+
+            raw_sel_mode = request.args.get("contract_selection_mode")
+            sel_mode = None
+            if raw_sel_mode is not None and str(raw_sel_mode).strip():
+                sel_mode = str(raw_sel_mode).strip().lower()
+                if sel_mode not in _cfg.VALID_OPTION_BUY_CONTRACT_SELECTION_MODES:
+                    return (
+                        jsonify(
+                            status="error",
+                            message=(
+                                f"Invalid contract_selection_mode '{raw_sel_mode}'. Valid values: "
+                                + ", ".join(_cfg.ORDERED_OPTION_BUY_CONTRACT_SELECTION_MODES)
+                            ),
+                        ),
+                        400,
+                    )
+
+            ob_entry = _get_provider_registry().get("OPTION_BUYER", {})
+            ob = ob_entry.get("router")
+            if ob is None or not hasattr(ob, "preview_manual_buy_contract"):
+                return (
+                    jsonify(status="error", message="OptionBuyer service is not available."),
+                    503,
+                )
+
+            future = asyncio.run_coroutine_threadsafe(
+                ob.preview_manual_buy_contract(
+                    symbol,
+                    qty=qty_int,
+                    right=right,
+                    order_type=order_type,
+                    preferred_contract=preferred_contract,
+                    contract_selection_mode=sel_mode,
+                ),
+                self.loop,
+            )
+            try:
+                _ok, code, body = future.result(timeout=25.0)
+                return jsonify(**body), int(code)
+            except Exception as exc:
+                logging.warning(
+                    "MANUAL_BUY_PREVIEW_ERROR symbol=%s right=%s qty=%d error_type=%s detail=%s",
+                    symbol,
+                    right,
+                    qty_int,
+                    type(exc).__name__,
+                    exc,
+                )
+                return (
+                    jsonify(
+                        status="error",
+                        message=f"Buy Now preview failed: {str(exc)[:160]}",
+                    ),
+                    500,
+                )
+
+        @app.post("/api/option-orders/buy-now")
+        def manual_buy_option_contract():
+            expected_host = (
+                (request.headers.get("X-Forwarded-Host") or request.headers.get("Host") or "")
+                .split(",")[0]
+                .strip()
+                .lower()
+            )
+            origin_hdr = (request.headers.get("Origin") or "").strip()
+            xhr_hdr = (request.headers.get("X-Requested-With") or "").strip()
+            if origin_hdr:
+                try:
+                    parsed_origin = urllib.parse.urlparse(origin_hdr)
+                    origin_host = (parsed_origin.netloc or "").strip().lower()
+                except Exception:
+                    origin_host = ""
+                if not expected_host or origin_host != expected_host:
+                    return jsonify(status="error", message="Cross-origin buy-now request blocked."), 403
+            elif not xhr_hdr:
+                return jsonify(status="error", message="Missing same-origin verification header."), 403
+
+            payload = request.get_json(force=True, silent=True)
+            if not isinstance(payload, dict):
+                return jsonify(status="error", message="Invalid JSON request body."), 400
+            symbol = str(payload.get("symbol") or "").strip().upper()
+            if not symbol or not re.match(r"^[A-Z0-9._-]{1,16}$", symbol):
+                return jsonify(status="error", message="Valid underlying symbol is required."), 400
+            right = str(payload.get("right") or "CALL").strip().upper()
+            if right not in {"CALL", "PUT"}:
+                return jsonify(status="error", message="Option right must be CALL or PUT."), 400
+            raw_qty = payload.get("qty")
+            if isinstance(raw_qty, bool):
+                return jsonify(status="error", message="Quantity must be a whole integer >= 1."), 400
+            try:
+                qty_val = float(raw_qty)
+            except (TypeError, ValueError):
+                return jsonify(status="error", message="Quantity must be a whole integer >= 1."), 400
+            if not math.isfinite(qty_val) or qty_val < 1 or qty_val != int(qty_val):
+                return jsonify(status="error", message="Quantity must be a whole integer >= 1."), 400
+            qty_int = int(qty_val)
+            if qty_int > 10000:
+                return jsonify(status="error", message="Quantity exceeds safety limit (max 10,000 contracts)."), 400
+
+            raw_order_type = payload.get("order_type")
+            order_type = None
+            if raw_order_type is not None:
+                order_type = str(raw_order_type).strip().lower()
+                if order_type not in {"limit", "market"}:
+                    return jsonify(status="error", message="Order type must be limit or market."), 400
+
+            raw_limit_price = payload.get("limit_price")
+            limit_price = None
+            if raw_limit_price is not None and str(raw_limit_price).strip() != "":
+                if isinstance(raw_limit_price, bool):
+                    return jsonify(status="error", message="Limit price must be a positive dollar amount."), 400
+                try:
+                    lp_val = float(raw_limit_price)
+                except (TypeError, ValueError):
+                    return jsonify(status="error", message="Limit price must be a positive dollar amount."), 400
+                if not math.isfinite(lp_val) or lp_val <= 0 or lp_val > 100000.0:
+                    return jsonify(status="error", message="Limit price must be between $0.01 and $100,000.00."), 400
+                limit_price = round(max(0.01, lp_val), 2)
+
+            raw_contract = payload.get("contract")
+            contract = None
+            if raw_contract is not None and str(raw_contract).strip():
+                contract = str(raw_contract).strip().upper()
+                if not re.match(r"^[A-Z0-9._-]{1,32}$", contract):
+                    return jsonify(status="error", message="Invalid option contract symbol."), 400
+
+            raw_sel_mode = payload.get("contract_selection_mode")
+            sel_mode = None
+            if raw_sel_mode is not None and str(raw_sel_mode).strip():
+                sel_mode = str(raw_sel_mode).strip().lower()
+                if sel_mode not in _cfg.VALID_OPTION_BUY_CONTRACT_SELECTION_MODES:
+                    return (
+                        jsonify(
+                            status="error",
+                            message=(
+                                f"Invalid contract_selection_mode '{raw_sel_mode}'. Valid values: "
+                                + ", ".join(_cfg.ORDERED_OPTION_BUY_CONTRACT_SELECTION_MODES)
+                            ),
+                        ),
+                        400,
+                    )
+
+            ob_entry = _get_provider_registry().get("OPTION_BUYER", {})
+            ob = ob_entry.get("router")
+            if ob is None or not hasattr(ob, "manual_buy_contract"):
+                return (
+                    jsonify(status="error", message="OptionBuyer service is not available."),
+                    503,
+                )
+
+            future = asyncio.run_coroutine_threadsafe(
+                ob.manual_buy_contract(
+                    symbol,
+                    qty_int,
+                    right=right,
+                    order_type=order_type,
+                    limit_price=limit_price,
+                    contract=contract,
+                    contract_selection_mode=sel_mode,
+                ),
+                self.loop,
+            )
+            try:
+                _ok, code, body = future.result(timeout=30.0)
+                return jsonify(**body), int(code)
+            except Exception as exc:
+                logging.warning(
+                    "MANUAL_BUY_ENDPOINT_ERROR symbol=%s right=%s qty=%d error_type=%s detail=%s",
+                    symbol,
+                    right,
+                    qty_int,
+                    type(exc).__name__,
+                    exc,
+                )
+                return (
+                    jsonify(
+                        status="error",
+                        message=f"Buy Now order failed: {str(exc)[:160]}",
+                    ),
+                    500,
+                )
+
         @app.route("/cli/status", methods=["GET", "POST"])
         def get_status():
             pm_entry = _get_provider_registry().get("POSITIONS_MONITOR", {})
@@ -1170,6 +1445,15 @@ class AdminCliProvider(AdminTlsAuthMixin):
             option_buyer_report = {
                 "status": ob.last_status if ob else "not_loaded",
                 "mode": ob.mode if ob else "disabled",
+                "dry_run": bool(_cfg.OPTION_BUY_DRY_RUN),
+                "qty": int(_cfg.OPTION_BUY_QTY or 1),
+                "order_type": str(_cfg.OPTION_BUY_ORDER_TYPE or "limit").strip().lower(),
+                "limit_aggression": float(_cfg.OPTION_BUY_LIMIT_AGGRESSION),
+                "limit_order_cancel_seconds": int(
+                    _cfg.OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS or 0
+                ),
+                "max_spread_pct": float(_cfg.OPTION_BUY_MAX_SPREAD_PCT or 0.0),
+                "max_open_contracts": int(_cfg.OPTION_BUY_MAX_OPEN_CONTRACTS or 0),
                 "orders_submitted": ob.orders_submitted if ob else 0,
                 "dry_run_orders": ob.dry_run_orders if ob else 0,
                 "last_order_utc": eff_buy_utc,
@@ -1185,6 +1469,9 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 "invest_buffer_withhold_pct": _cfg.OPTION_BUY_INVEST_BUFFER_WITHHOLD_PCT,
                 "entry_mode": _cfg.OPTION_BUY_ENTRY_MODE,
                 "contract_selection_mode": _cfg.OPTION_BUY_CONTRACT_SELECTION_MODE,
+                "valid_contract_selection_modes": list(
+                    _cfg.ORDERED_OPTION_BUY_CONTRACT_SELECTION_MODES
+                ),
                 "contract_target_delta": _cfg.OPTION_BUY_CONTRACT_TARGET_DELTA,
                 "contract_delta_min": _cfg.OPTION_BUY_CONTRACT_DELTA_MIN,
                 "contract_delta_max": _cfg.OPTION_BUY_CONTRACT_DELTA_MAX,
