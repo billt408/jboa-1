@@ -20,6 +20,7 @@ let _fetchDataTimer = null;
 let _fetchSummariesTimer = null;
 let _fetchAllInFlight = false;
 let _fetchSummariesInFlight = false;
+let _engineStatusPollFailures = 0;
 
 if (DASHBOARD_AUTH_ENABLED) {
     const logoutBtn = document.getElementById('btnLogout');
@@ -39,19 +40,20 @@ if (ANALYZE_DAY_ENABLED) {
     const wsAnalyzeDayBtn = document.getElementById('wsContractBtnAnalyzeDay');
     if (wsAnalyzeDayBtn) wsAnalyzeDayBtn.classList.remove('hidden');
 }
-// 30-Day RSI is always collected & displayed; RSI_30D_ENABLED only activates the OptionBuyer buy gate
+// 30-Day RSI is always collected & displayed; RSI_30D_ENABLED only activates the OptionBuyer buy gate (startup config)
 (function initRsi30HeaderUi() {
     const r30Badge = document.getElementById('rsi30HeaderBadge');
+    const staticTagCls = 'inline-flex items-center px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 text-[10px] mono font-semibold uppercase tracking-wide cursor-default select-none whitespace-nowrap shrink-0';
     if (r30Badge) {
         r30Badge.classList.remove('hidden');
         if (RSI_30D_ENABLED) {
             r30Badge.textContent = `30D RSI GATE > ${RSI_30D_MIN.toFixed(1)}`;
-            r30Badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/35';
-            r30Badge.title = `30-day daily RSI buy gate ENABLED (requires 30D RSI > ${RSI_30D_MIN.toFixed(1)})`;
+            r30Badge.className = staticTagCls;
+            r30Badge.title = `Startup config: 30-day daily RSI buy gate ENABLED (requires 30D RSI > ${RSI_30D_MIN.toFixed(1)})`;
         } else {
             r30Badge.textContent = '30D RSI MONITOR';
-            r30Badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-purple-300/90 border border-slate-700/80';
-            r30Badge.title = `30-day daily RSI always collected & displayed (buy gate OFF; threshold when enabled > ${RSI_30D_MIN.toFixed(1)})`;
+            r30Badge.className = staticTagCls;
+            r30Badge.title = `Startup config: 30-day daily RSI always collected & displayed (buy gate OFF; threshold when enabled > ${RSI_30D_MIN.toFixed(1)})`;
         }
     }
     const r30DetailRow = document.getElementById('detailRsi30Row');
@@ -120,17 +122,18 @@ function renderNasdaqAndRsi30Telemetry(nq, rsi30Info) {
         const dirArrow = diff !== null ? (isPos ? '▲' : (isNeg ? '▼' : '•')) : '';
 
         symEls.forEach(el => { el.textContent = sym; });
+        const staticBadgeCls = 'inline-flex items-center px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 text-[10px] mono font-semibold uppercase tracking-wide cursor-default select-none whitespace-nowrap';
         gateEls.forEach(gateEl => {
             if (gateOn) {
                 gateEl.textContent = isPos ? 'GATE PASS' : (isDown ? 'GATE BLOCK' : 'GATE WAIT');
-                gateEl.className = `text-[9px] px-1.5 py-0.5 rounded font-semibold uppercase tracking-wide border ${
+                gateEl.className = `inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold uppercase tracking-wide border whitespace-nowrap ${
                     isPos
                         ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
-                        : (isDown ? 'bg-rose-500/15 text-rose-300 border-rose-500/40' : 'bg-amber-500/15 text-amber-300 border-amber-500/40')
+                        : (isDown ? 'bg-rose-500/15 text-rose-300 border-rose-500/45' : 'bg-slate-800/85 text-slate-200 border-slate-600/75')
                 }`;
             } else {
                 gateEl.textContent = 'MONITOR';
-                gateEl.className = 'text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 font-semibold uppercase tracking-wide';
+                gateEl.className = staticBadgeCls;
             }
         });
         const diffTxt = diff !== null
@@ -152,8 +155,11 @@ function renderNasdaqAndRsi30Telemetry(nq, rsi30Info) {
         });
         const tooltipText = `NASDAQ Tracker (${sym}) | ${refLabel}${refDateTag}: ${refPx !== null ? '$' + refPx.toFixed(2) : '--'} | Current: ${cPx !== null ? '$' + cPx.toFixed(2) : '--'} | Change: ${diffTxt} | Buy Gate: ${gateOn ? 'ENABLED (must be > 0)' : 'MONITOR ONLY'}`;
         const badgeColorCls = isPos
-            ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-            : ((isNeg || (isDown && gateOn)) ? 'bg-rose-500/15 text-rose-300 border-rose-500/35' : 'bg-slate-800/80 text-slate-300 border-slate-700/80');
+            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+            : ((isNeg || (isDown && gateOn)) ? 'bg-rose-500/15 text-rose-300 border-rose-500/45' : 'bg-slate-800/85 text-slate-200 border-slate-600/75');
+        const dotColorCls = isPos
+            ? 'bg-emerald-400'
+            : ((isNeg || (isDown && gateOn)) ? 'bg-rose-400' : 'bg-slate-400');
 
         if (hdrBadge) {
             const pricePart = cPx !== null ? `$${cPx.toFixed(2)} ` : '';
@@ -161,8 +167,9 @@ function renderNasdaqAndRsi30Telemetry(nq, rsi30Info) {
                 ? `${dirArrow} ${diff >= 0 ? '+' : ''}${diff.toFixed(2)}${diffPct !== null ? ` (${diffPct >= 0 ? '+' : ''}${diffPct.toFixed(2)}%)` : ''}`
                 : '--';
             const gateTag = gateOn ? (isPos ? ' · GATE ✓' : ' · GATE ✕') : '';
-            hdrBadge.textContent = `${sym} ${pricePart}${pctPart}${gateTag}`;
-            hdrBadge.className = `inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold border ${badgeColorCls}`;
+            const hdrHtml = `<span class="w-1.5 h-1.5 rounded-full ${dotColorCls} shrink-0"></span><span>${escSvg(`${sym} ${pricePart}${pctPart}${gateTag}`)}</span>`;
+            if (hdrBadge.innerHTML !== hdrHtml) hdrBadge.innerHTML = hdrHtml;
+            hdrBadge.className = `inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap shrink-0 ${badgeColorCls}`;
             hdrBadge.title = tooltipText;
         }
 
@@ -173,9 +180,10 @@ function renderNasdaqAndRsi30Telemetry(nq, rsi30Info) {
         const chipText = cPx !== null
             ? `${sym} $${cPx.toFixed(2)}${chipPctPart ? ' ' + chipPctPart : ''}`
             : `${sym} --`;
-        const chipCls = `nasdaq-panel-chip inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap ${badgeColorCls}`;
+        const chipCls = `nasdaq-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap ${badgeColorCls}`;
+        const chipHtml = `<span class="w-1.5 h-1.5 rounded-full ${dotColorCls} shrink-0"></span><span>${escSvg(chipText)}</span>`;
         document.querySelectorAll('.nasdaq-panel-chip').forEach(el => {
-            if (el.textContent !== chipText) el.textContent = chipText;
+            if (el.innerHTML !== chipHtml) el.innerHTML = chipHtml;
             if (el.className !== chipCls) el.className = chipCls;
             if (el.title !== tooltipText) el.title = tooltipText;
         });
@@ -186,25 +194,28 @@ function renderNasdaqAndRsi30Telemetry(nq, rsi30Info) {
     const enabled = Boolean((rsi30Info && rsi30Info.enabled) ?? RSI_30D_ENABLED);
     const minVal = safeNum(rsi30Info && rsi30Info.min_threshold) ?? RSI_30D_MIN;
     const seededCount = (rsi30Info && rsi30Info.seeded_count != null) ? Number(rsi30Info.seeded_count) : null;
-    const seededTag = seededCount !== null ? ` · ${seededCount} seeded` : '';
+    const seededTag = seededCount !== null ? ` (${seededCount} seeded)` : '';
+    const staticTagCls = 'inline-flex items-center px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 text-[10px] mono font-semibold uppercase tracking-wide cursor-default select-none whitespace-nowrap';
     r30Els.forEach(r30El => {
         if (enabled) {
-            r30El.textContent = `GATE ON (> ${minVal.toFixed(1)}${seededTag})`;
-            r30El.className = 'mono text-[11px] font-semibold text-purple-300 text-right';
+            r30El.textContent = `GATE ON (> ${minVal.toFixed(1)})`;
+            r30El.className = staticTagCls;
+            r30El.title = `Startup config: 30-day daily RSI buy gate ENABLED (> ${minVal.toFixed(1)})${seededTag}`;
         } else {
-            r30El.textContent = `MONITOR${seededTag} (gate off)`;
-            r30El.className = 'mono text-[11px] font-semibold text-slate-300 text-right';
+            r30El.textContent = 'MONITOR (GATE OFF)';
+            r30El.className = staticTagCls;
+            r30El.title = `Startup config: 30-day daily RSI monitor only (buy gate OFF)${seededTag}`;
         }
     });
     if (r30Badge) {
         if (enabled) {
             r30Badge.textContent = `30D RSI GATE > ${minVal.toFixed(1)}`;
-            r30Badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/35';
-            r30Badge.title = `30-day daily RSI buy gate ENABLED (requires 30D RSI > ${minVal.toFixed(1)})${seededTag}`;
+            r30Badge.className = `${staticTagCls} shrink-0`;
+            r30Badge.title = `Startup config: 30-day daily RSI buy gate ENABLED (requires 30D RSI > ${minVal.toFixed(1)})${seededTag}`;
         } else {
             r30Badge.textContent = '30D RSI MONITOR';
-            r30Badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/80 text-purple-300/90 border border-slate-700/80';
-            r30Badge.title = `30-day daily RSI always collected & displayed (buy gate OFF; threshold when enabled > ${minVal.toFixed(1)})${seededTag}`;
+            r30Badge.className = `${staticTagCls} shrink-0`;
+            r30Badge.title = `Startup config: 30-day daily RSI always collected & displayed (buy gate OFF; threshold when enabled > ${minVal.toFixed(1)})${seededTag}`;
         }
     }
 }
@@ -595,9 +606,9 @@ const REGIME_CONFIG = {
     },
     decelerating_bullish: {
         label: 'Decelerating Bullish',
-        badgeClass: 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30',
+        badgeClass: 'bg-blue-500/10 text-blue-300 border-blue-500/30',
         icon: '↗',
-        pillColor: 'text-cyan-400',
+        pillColor: 'text-blue-300',
         desc: 'Upward momentum waning / consolidation'
     },
     accelerating_bearish: {
@@ -630,7 +641,7 @@ const FORECAST_CONFIG = {
     bearish_continuation: { label: 'Bearish Continuation', cls: 'bg-orange-500/15 text-orange-300 border-orange-500/40' },
     bullish_momentum: { label: 'Bullish Momentum', cls: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20' },
     bearish_momentum: { label: 'Bearish Momentum', cls: 'bg-rose-500/10 text-rose-300 border-rose-500/20' },
-    bullish_decelerating: { label: 'Bullish Decel', cls: 'bg-cyan-500/10 text-cyan-300 border-cyan-500/20' },
+    bullish_decelerating: { label: 'Bullish Decel', cls: 'bg-blue-500/10 text-blue-300 border-blue-500/20' },
     bearish_decelerating: { label: 'Bearish Decel', cls: 'bg-amber-500/10 text-amber-300 border-amber-500/20' },
     neutral: { label: 'Neutral / Hold', cls: 'bg-slate-800 text-slate-400 border-slate-700' }
 };
@@ -952,7 +963,7 @@ function updateCountdown() {
         fastChip.className = pmDisabled
             ? 'flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/60 border border-slate-700/50 rounded-lg text-xs whitespace-nowrap'
             : (fastPollActiveState
-                ? 'flex items-center gap-1.5 px-2.5 py-1 bg-cyan-950/35 border border-cyan-500/40 rounded-lg text-xs whitespace-nowrap'
+                ? 'flex items-center gap-1.5 px-2.5 py-1 bg-indigo-950/35 border border-indigo-500/40 rounded-lg text-xs whitespace-nowrap'
                 : 'flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs whitespace-nowrap');
         fastChip.title = pmDisabled
             ? `Position Monitor ${positionMonitorStatus}${positionMonitorError ? ': ' + positionMonitorError : ''}`
@@ -965,7 +976,7 @@ function updateCountdown() {
         const el = document.getElementById(id);
         if (el) {
             el.textContent = pollLblPrefix;
-            el.className = (!pmDisabled && fastPollActiveState) ? 'text-cyan-300 font-medium' : 'text-slate-400';
+            el.className = (!pmDisabled && fastPollActiveState) ? 'text-indigo-300 font-medium' : 'text-slate-400';
         }
     });
     if (pmDisabled) {
@@ -979,7 +990,7 @@ function updateCountdown() {
     } else if (pollRemainSec !== null) {
         const pollTxt = `${pollRemainSec}s`;
         const pollCls = fastPollActiveState
-            ? (pollRemainSec <= 1 ? 'mono font-bold text-emerald-300' : 'mono font-semibold text-cyan-300')
+            ? (pollRemainSec <= 1 ? 'mono font-bold text-emerald-300' : 'mono font-semibold text-slate-200')
             : 'mono font-semibold text-slate-300';
         ['fastPollCountdown', 'optDrilldownPollCountdown', 'dynExitMapPollCountdown'].forEach((id) => {
             const el = document.getElementById(id);
@@ -988,6 +999,24 @@ function updateCountdown() {
                 el.className = pollCls;
             }
         });
+    }
+}
+
+function _renderEngineActiveBadge(isOnline) {
+    const badge = document.getElementById('engineActiveBadge');
+    const dot = document.getElementById('engineActiveDot');
+    const txt = document.getElementById('engineActiveText');
+    if (!badge) return;
+    if (isOnline) {
+        badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 whitespace-nowrap shrink-0';
+        badge.title = 'Live engine heartbeat (updated dynamically every 2.5s poll)';
+        if (dot) dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping';
+        if (txt) txt.textContent = 'ACTIVE';
+    } else {
+        badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/45 whitespace-nowrap shrink-0';
+        badge.title = 'Engine status poll unreachable — retrying automatically';
+        if (dot) dot.className = 'w-1.5 h-1.5 rounded-full bg-rose-400';
+        if (txt) txt.textContent = 'OFFLINE';
     }
 }
 
@@ -1036,11 +1065,16 @@ async function fetchAllData(manual = false) {
         if (_idleRedirecting) return;
 
         if (statusRes && statusRes.metrics) {
+            _engineStatusPollFailures = 0;
+            _renderEngineActiveBadge(true);
             try {
                 renderStatusMetrics(statusRes.metrics);
             } catch (statusErr) {
                 console.error("Status render error:", statusErr);
             }
+        } else {
+            _engineStatusPollFailures += 1;
+            if (_engineStatusPollFailures >= 2) _renderEngineActiveBadge(false);
         }
 
         if (kinRes && kinRes.status === 'ok') {
@@ -1117,7 +1151,7 @@ function renderStatusMetrics(m) {
         nextPollUtc = (parsedNextPoll && !isNaN(parsedNextPoll.getTime())) ? parsedNextPoll : null;
 
         const syncTagText = fastPollActiveState ? `${activePollIntervalSec}s Live` : '1m Sync';
-        const syncTagCls = fastPollActiveState ? 'text-cyan-300 font-semibold' : '';
+        const syncTagCls = fastPollActiveState ? 'text-emerald-400 font-semibold' : '';
         _getPairedEls('optionBuyerSyncTag').forEach(el => {
             el.textContent = syncTagText;
             el.className = syncTagCls;
@@ -1233,8 +1267,7 @@ function renderStatusMetrics(m) {
             }
             todayPlEls.forEach(el => {
                 el.textContent = tFmt.text;
-                const isHub = el.id === 'hubAcctTodayPlVal';
-                el.className = (isClosedSrc ? 'font-semibold text-slate-300' : tFmt.cls) + (isHub ? ' mono text-sm cursor-help' : ' cursor-help');
+                el.className = (isClosedSrc ? 'font-semibold text-slate-300' : tFmt.cls) + ' mono cursor-help';
                 _applyTip(el, tTip);
             });
 
@@ -1244,8 +1277,7 @@ function renderStatusMetrics(m) {
                 : `Open Unrealized: ${fmtCurrency(acct.open_unrealized_pl)} | Closed Realized: ${fmtCurrency(acct.closed_realized_pl)}`;
             overallPlEls.forEach(el => {
                 el.textContent = oFmt.text;
-                const isHub = el.id === 'hubAcctOverallPlVal';
-                el.className = oFmt.cls + (isHub ? ' mono text-sm cursor-help' : ' cursor-help');
+                el.className = oFmt.cls + ' mono cursor-help';
                 _applyTip(el, oTip);
             });
 
@@ -1267,11 +1299,11 @@ function renderStatusMetrics(m) {
             invEls.forEach(el => { el.textContent = '--'; });
             todayPlEls.forEach(el => {
                 el.textContent = '--';
-                el.className = el.id === 'hubAcctTodayPlVal' ? 'mono font-semibold text-slate-400 text-sm' : 'font-semibold text-slate-400';
+                el.className = 'mono font-semibold text-slate-100';
             });
             overallPlEls.forEach(el => {
                 el.textContent = '--';
-                el.className = el.id === 'hubAcctOverallPlVal' ? 'mono font-semibold text-slate-400 text-sm' : 'font-semibold text-slate-400';
+                el.className = 'mono font-semibold text-slate-100';
             });
         }
     }
@@ -1483,13 +1515,8 @@ function renderStatusMetrics(m) {
         const ccTxt = `${cc.status || 'not_loaded'} (${cc.captures_total ?? 0} PNGs)`;
         _getPairedEls('chartCaptureStatus').forEach(el => { el.textContent = ccTxt; });
         _getPairedEls('btnChartCaptureToggle').forEach(btnCc => {
-            if (chartCaptureEnabledState) {
-                btnCc.textContent = 'Stop';
-                btnCc.className = 'px-2 py-0.5 rounded text-[10px] font-semibold border border-rose-700/60 bg-rose-950/50 text-rose-300 hover:bg-rose-900/60 transition';
-            } else {
-                btnCc.textContent = 'Start';
-                btnCc.className = 'px-2 py-0.5 rounded text-[10px] font-semibold border border-emerald-700/60 bg-emerald-950/50 text-emerald-300 hover:bg-emerald-900/60 transition';
-            }
+            btnCc.textContent = chartCaptureEnabledState ? 'Stop' : 'Start';
+            btnCc.className = 'px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer';
         });
     }
 
@@ -1500,7 +1527,16 @@ function renderStatusMetrics(m) {
         const covMap = (latestData && latestData.provider_coverage) ? latestData.provider_coverage : {};
         const onlineCount = providers.filter(([_, c]) => c).length;
         const apcEl = document.getElementById('activeProvidersCount');
-        if (apcEl) apcEl.textContent = `${onlineCount} Providers Online`;
+        if (apcEl) {
+            const dotCls = onlineCount > 0 ? 'bg-emerald-400' : 'bg-rose-400';
+            const pillColor = onlineCount > 0
+                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                : 'bg-rose-500/15 text-rose-300 border-rose-500/45';
+            const nextCls = `inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap ${pillColor}`;
+            const nextHtml = `<span class="w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}"></span><span>${onlineCount} Providers Online</span>`;
+            if (apcEl.className !== nextCls) apcEl.className = nextCls;
+            if (apcEl.innerHTML !== nextHtml) apcEl.innerHTML = nextHtml;
+        }
         const legacyProvEl = document.getElementById('hubLegacyProvidersSummary');
         if (legacyProvEl) legacyProvEl.textContent = `Providers: ${onlineCount}/${providers.length} Online`;
 
@@ -1513,13 +1549,18 @@ function renderStatusMetrics(m) {
                     ? `Reporting: ${cov.reporting_symbols.join(', ')}`
                     : (prov === 'TRADINGVIEW' ? 'No TradingView webhooks received yet' : 'No symbols reporting yet');
                 const badge = document.createElement('span');
-                badge.className = `px-1.5 py-0.5 rounded text-[10px] font-mono font-medium border ${
+                badge.className = `inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap ${
                     connected
-                        ? 'bg-emerald-950/40 text-emerald-300 border-emerald-800'
-                        : 'bg-rose-950/40 text-rose-300 border-rose-800'
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                        : 'bg-rose-500/15 text-rose-300 border-rose-500/45'
                 }`;
                 badge.title = covSyms;
-                badge.textContent = `${prov}: ${connected ? 'ONLINE' : 'OFFLINE'}${covLabel}`;
+                const dot = document.createElement('span');
+                dot.className = `w-1.5 h-1.5 rounded-full shrink-0 ${connected ? 'bg-emerald-400' : 'bg-rose-400'}`;
+                const lbl = document.createElement('span');
+                lbl.textContent = `${prov}: ${connected ? 'ONLINE' : 'OFFLINE'}${covLabel}`;
+                badge.appendChild(dot);
+                badge.appendChild(lbl);
                 feedsContainer.appendChild(badge);
             });
         });
@@ -1533,7 +1574,7 @@ function formatFeedStatusBadge(status, compact = false) {
         return `<span class="text-emerald-400 font-semibold">LIVE</span>`;
     }
     if (st === 'PENDING') {
-        return `<span class="text-cyan-300 font-semibold" title="Received in current minute; awaiting minute-close finalization">PENDING</span>`;
+        return `<span class="text-indigo-300 font-semibold" title="Received in current minute; awaiting minute-close finalization">PENDING</span>`;
     }
     if (st === 'LATE') {
         return `<span class="text-amber-300 font-semibold" title="Webhook arrived past the minute finalization deadline">LATE</span>`;
@@ -1594,13 +1635,18 @@ function renderKinematics(data) {
                         ? `Reporting (${cov.reporting_count}/${cov.configured_count}): ${cov.reporting_symbols.join(', ')}`
                         : (prov === 'TRADINGVIEW' ? 'Listener online — no matching TradingView webhooks received yet' : 'No symbols reporting yet');
                     const badge = document.createElement('span');
-                    badge.className = `px-1.5 py-0.5 rounded text-[10px] font-mono font-medium border ${
+                    badge.className = `inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap ${
                         connected
-                            ? 'bg-emerald-950/40 text-emerald-300 border-emerald-800'
-                            : 'bg-rose-950/40 text-rose-300 border-rose-800'
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                            : 'bg-rose-500/15 text-rose-300 border-rose-500/45'
                     }`;
                     badge.title = covSyms;
-                    badge.textContent = `${prov}: ${connected ? 'ONLINE' : 'OFFLINE'} (${cov.reporting_count}/${cov.configured_count})`;
+                    const dot = document.createElement('span');
+                    dot.className = `w-1.5 h-1.5 rounded-full shrink-0 ${connected ? 'bg-emerald-400' : 'bg-rose-400'}`;
+                    const lbl = document.createElement('span');
+                    lbl.textContent = `${prov}: ${connected ? 'ONLINE' : 'OFFLINE'} (${cov.reporting_count}/${cov.configured_count})`;
+                    badge.appendChild(dot);
+                    badge.appendChild(lbl);
                     feedsContainer.appendChild(badge);
                 });
             });
@@ -1671,7 +1717,7 @@ function renderKinematics(data) {
         const wsPriceEl = document.getElementById('wsTrackerPeakPrice');
         if (wsPriceEl) {
             wsPriceEl.textContent = `${fmtNum(maxPriceVel, 2, '+')}% (${maxPriceVelSym || '--'})`;
-            wsPriceEl.className = `mono font-bold tabular-nums text-xs ${maxPriceVel >= 0 ? 'text-cyan-300' : 'text-rose-400'}`;
+            wsPriceEl.className = `mono font-bold tabular-nums text-xs ${maxPriceVel >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
         }
     }
     if (maxRsiAccel !== null) {
@@ -1981,7 +2027,7 @@ function renderConsolidatedTableRows(tbody, symbolsList) {
                 <td class="px-4 py-2.5">
                     <div class="flex items-center gap-2">
                         <span class="font-bold text-white mono text-xs">${item.symbol}</span>
-                        <button onclick="event.stopPropagation(); toggleExpandSymbol('${item.symbol}')" class="px-1.5 py-0.5 rounded text-[10px] mono bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition" title="Toggle provider feed breakdown">
+                        <button onclick="event.stopPropagation(); toggleExpandSymbol('${item.symbol}')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer" title="Toggle provider feed breakdown">
                             ${item.providers_count}/${totalProvs} feeds ${isExpanded ? '▲' : '▼'}
                         </button>
                         ${tvPill}
@@ -2018,14 +2064,14 @@ function renderConsolidatedTableRows(tbody, symbolsList) {
                 <td class="px-4 py-2.5 text-center">
                     <div class="flex flex-col items-center justify-center gap-1">
                         <div class="flex items-center justify-center gap-1">
-                            <button onclick="event.stopPropagation(); selectAndInspectSymbol('${item.symbol}')" class="px-2 py-0.5 bg-indigo-950/80 hover:bg-indigo-900 text-indigo-300 rounded border border-indigo-800 text-[10px] mono transition">
+                            <button onclick="event.stopPropagation(); selectAndInspectSymbol('${item.symbol}')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">
                                 Inspect
                             </button>
-                            <button onclick="event.stopPropagation(); toggleInjectModal('${item.symbol}')" class="px-1.5 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded border border-slate-700 text-[10px] mono transition" title="Inject Test Bar">
+                            <button onclick="event.stopPropagation(); toggleInjectModal('${item.symbol}')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer" title="Inject Test Bar">
                                 +
                             </button>
                         </div>
-                        <button type="button" onclick="event.stopPropagation(); openOptionLogsPanel('${item.symbol}')" class="px-2 py-0.5 bg-emerald-950/70 hover:bg-emerald-800/70 text-emerald-300 hover:text-white rounded border border-emerald-700/60 text-[10px] mono transition whitespace-nowrap" title="View Buy/Sell Decision Log for ${item.symbol}">
+                        <button type="button" onclick="event.stopPropagation(); openOptionLogsPanel('${item.symbol}')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer" title="View Buy/Sell Decision Log for ${item.symbol}">
                             Buy/Sell Log
                         </button>
                     </div>
@@ -2043,7 +2089,7 @@ function renderConsolidatedTableRows(tbody, symbolsList) {
                 const isPlaceholder = sub.close === null && sub.rsi === null;
                 rowHtml += `
                     <tr class="bg-slate-950/60 text-slate-400 text-[11px] ${isPlaceholder ? 'opacity-65' : ''}">
-                        <td class="px-4 py-1.5 pl-8 mono text-cyan-300">&bull; ${sub.provider}</td>
+                        <td class="px-4 py-1.5 pl-8 mono text-slate-300">&bull; ${sub.provider}</td>
                         <td class="px-4 py-1.5 text-right mono">${fmtPrice(sub.close)}</td>
                         <td class="px-4 py-1.5 text-right mono">${fmtPrice(sub.projected_price_next)}</td>
                         <td class="px-4 py-1.5 text-right mono ${sPv > 0 ? 'text-emerald-400' : (sPv < 0 ? 'text-rose-400' : '')}">${fmtNum(sPv, 2, '+')}</td>
@@ -2079,7 +2125,7 @@ function renderStreamTableRows(tbody, streamList) {
                     <div class="text-[10px] text-slate-500 uppercase">${inst.provider}</div>
                 </td>
                 <td class="px-4 py-2.5 text-right mono font-semibold text-slate-200">${fmtPrice(inst.close)}</td>
-                <td class="px-4 py-2.5 text-right mono text-cyan-300">${fmtPrice(inst.projected_price_next)}</td>
+                <td class="px-4 py-2.5 text-right mono text-slate-200">${fmtPrice(inst.projected_price_next)}</td>
                 <td class="px-4 py-2.5 text-right mono font-semibold ${pv > 0 ? 'text-emerald-400' : (pv < 0 ? 'text-rose-400' : 'text-slate-400')}">${fmtNum(pv, 2, '+')}</td>
                 <td class="px-4 py-2.5 text-right mono text-slate-300">${fmtNum(inst.price_acceleration, 2, '+')}</td>
                 <td class="px-4 py-2.5 mono font-semibold text-slate-200">${fmtNum(rsi, 1)}</td>
@@ -2090,10 +2136,10 @@ function renderStreamTableRows(tbody, streamList) {
                 </td>
                 <td class="px-4 py-2.5 text-center">
                     <div class="flex flex-col items-center justify-center gap-1">
-                        <button onclick="event.stopPropagation(); toggleInjectModal('${inst.symbol}')" class="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded border border-slate-700 text-[10px] mono transition">
+                        <button onclick="event.stopPropagation(); toggleInjectModal('${inst.symbol}')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">
                             Inject
                         </button>
-                        <button type="button" onclick="event.stopPropagation(); openOptionLogsPanel('${inst.symbol}')" class="px-2 py-0.5 bg-emerald-950/70 hover:bg-emerald-800/70 text-emerald-300 hover:text-white rounded border border-emerald-700/60 text-[10px] mono transition whitespace-nowrap" title="View Buy/Sell Decision Log for ${inst.symbol}">
+                        <button type="button" onclick="event.stopPropagation(); openOptionLogsPanel('${inst.symbol}')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer" title="View Buy/Sell Decision Log for ${inst.symbol}">
                             Buy/Sell Log
                         </button>
                     </div>
@@ -2246,7 +2292,7 @@ function renderSymbolDeepDive() {
             <tr class="hover:bg-slate-900/60 transition ${isPlaceholder ? 'opacity-65' : ''}">
                 <td class="px-3.5 py-2 font-bold text-white">${e.provider}</td>
                 <td class="px-3.5 py-2 text-right text-slate-200">${fmtPrice(e.close)}</td>
-                <td class="px-3.5 py-2 text-right text-cyan-300">${fmtPrice(e.projected_price_next)}</td>
+                <td class="px-3.5 py-2 text-right text-slate-200">${fmtPrice(e.projected_price_next)}</td>
                 <td class="px-3.5 py-2 text-right ${safeNum(e.price_velocity) > 0 ? 'text-emerald-400' : (safeNum(e.price_velocity) < 0 ? 'text-rose-400' : 'text-slate-400')}">${fmtNum(e.price_velocity, 2, '+')}</td>
                 <td class="px-3.5 py-2 text-right text-slate-300">${fmtNum(e.price_acceleration, 2, '+')}</td>
                 <td class="px-3.5 py-2 text-right text-slate-200">${fmtNum(pRsi, 1)}</td>
@@ -2294,7 +2340,7 @@ function renderSymbolDeepDive() {
             const quickBox = document.getElementById('detailTvQuickSwitch');
             if (quickBox) {
                 quickBox.innerHTML = repSyms.slice(0, 6).map(rs =>
-                    `<button onclick="selectAndInspectSymbol('${rs}')" class="px-1.5 py-0.5 rounded bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-200 border border-indigo-500/40 font-mono text-[10px] transition">Inspect ${rs}</button>`
+                    `<button onclick="selectAndInspectSymbol('${rs}')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">Inspect ${rs}</button>`
                 ).join('');
             }
             tvBanner.classList.remove('hidden');
@@ -2379,7 +2425,7 @@ function renderDetailBuySellMiniLog(sym, entries, counts = null, statusMessage =
     const nextHtml = rows.map((e) => {
         const isBuy = e.stream === 'BUY';
         const streamCls = isBuy
-            ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+            ? 'bg-blue-500/15 text-blue-300 border-blue-500/30'
             : 'bg-amber-500/15 text-amber-300 border-amber-500/30';
         const dec = String(e.decision || e.event || 'INFO');
         const decUpper = dec.toUpperCase();
@@ -2582,13 +2628,13 @@ async function fetchMinuteSummaries() {
                         </div>
                         <div class="flex items-center gap-2 text-[11px] mono">
                             <span class="text-slate-400">Late: <span class="font-bold text-slate-200">${rec.late_records_since_previous_summary ?? 0}</span></span>
-                            <button onclick="copySummaryJson(${idx})" id="copyBtn_${idx}" class="text-indigo-400 hover:text-indigo-300 underline font-sans ml-2">Copy JSON</button>
+                            <button onclick="copySummaryJson(${idx})" id="copyBtn_${idx}" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer ml-2">Copy JSON</button>
                         </div>
                     </div>
 
                     <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
                         <span class="px-1.5 py-0.5 rounded bg-emerald-950/40 text-emerald-300 border border-emerald-900/40">&uarr; Acc Bull: ${regimes.accelerating_bullish || 0}</span>
-                        <span class="px-1.5 py-0.5 rounded bg-cyan-950/40 text-cyan-300 border border-cyan-900/40">&nearr; Dec Bull: ${regimes.decelerating_bullish || 0}</span>
+                        <span class="px-1.5 py-0.5 rounded bg-blue-950/40 text-blue-300 border border-blue-900/40">&nearr; Dec Bull: ${regimes.decelerating_bullish || 0}</span>
                         <span class="px-1.5 py-0.5 rounded bg-rose-950/40 text-rose-300 border border-rose-900/40">&darr; Acc Bear: ${regimes.accelerating_bearish || 0}</span>
                         <span class="px-1.5 py-0.5 rounded bg-amber-950/40 text-amber-300 border border-amber-900/40">&searr; Dec Bear: ${regimes.decelerating_bearish || 0}</span>
                         ${(forecasts.bearish_reversal || forecasts.bullish_reversal) ? `<span class="px-1.5 py-0.5 rounded bg-purple-950/40 text-purple-300 border border-purple-900/40">Reversals: &darr;${forecasts.bearish_reversal || 0} / &uarr;${forecasts.bullish_reversal || 0}</span>` : ''}
@@ -2826,12 +2872,12 @@ function _renderBuyNowModeAndCopy() {
         } else if (obMode === 'paper' || obMode === 'sandbox') {
             modeBadge.textContent = `${obMode.toUpperCase()} ${otUpper}`;
             modeBadge.className = isLimit
-                ? 'text-[9.5px] px-2 py-0.5 rounded border font-bold uppercase mono bg-cyan-500/20 text-cyan-200 border-cyan-400/60'
+                ? 'text-[9.5px] px-2 py-0.5 rounded border font-bold uppercase mono bg-indigo-500/20 text-indigo-200 border-indigo-400/60'
                 : 'text-[9.5px] px-2 py-0.5 rounded border font-bold uppercase mono bg-emerald-500/20 text-emerald-200 border-emerald-400/60';
         } else {
             modeBadge.textContent = `LIVE ${otUpper}`;
             modeBadge.className = isLimit
-                ? 'text-[9.5px] px-2 py-0.5 rounded border font-bold uppercase mono bg-cyan-600/35 text-white border-cyan-400'
+                ? 'text-[9.5px] px-2 py-0.5 rounded border font-bold uppercase mono bg-indigo-600/35 text-white border-indigo-400'
                 : 'text-[9.5px] px-2 py-0.5 rounded border font-bold uppercase mono bg-emerald-600/35 text-white border-emerald-400';
         }
     }
@@ -2852,7 +2898,7 @@ function _renderBuyNowModeAndCopy() {
                 : `<code>[option_buyer] dry_run = true</code> is active. Confirming will run chain selection for <strong class="text-white">${escSvg(sym)}</strong> and log a simulated <strong class="text-amber-200">DRY-RUN MARKET</strong> buy while enforcing trade limits.`;
         } else {
             warnEl.innerHTML = isLimit
-                ? `Submits a Day <strong class="text-cyan-200">LIMIT</strong> buy order for <strong class="text-white">${escSvg(sym)}</strong> using the selected quote${cancelSec > 0 ? ` (arms <code>limit_order_cancel_seconds=${cancelSec}s</code>)` : ''}, while enforcing <code>max_open_contracts</code> &amp; <code>max_single_trade_dollars</code>.`
+                ? `Submits a Day <strong class="text-white">LIMIT</strong> buy order for <strong class="text-white">${escSvg(sym)}</strong> using the selected quote${cancelSec > 0 ? ` (arms <code>limit_order_cancel_seconds=${cancelSec}s</code>)` : ''}, while enforcing <code>max_open_contracts</code> &amp; <code>max_single_trade_dollars</code>.`
                 : `Selects an option contract for <strong class="text-white">${escSvg(sym)}</strong> via <code>[option_buyer]</code> chain rules and immediately submits a <strong class="text-white">MARKET</strong> buy order while enforcing <code>max_open_contracts</code> &amp; <code>max_single_trade_dollars</code>.`;
         }
     }

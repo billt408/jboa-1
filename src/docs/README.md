@@ -31,7 +31,11 @@
    - [4.3 Standalone Strike Winner Analysis (`findthewinners.py`)](#43-standalone-strike-winner-analysis-findthewinnerspy)
    - [4.4 React and Vite Companion Studio (`src/`)](#44-react-and-vite-companion-studio-src)
    - [4.5 Systemd and Podman Deployment](#45-systemd-and-podman-deployment)
-5. [Documentation Suite Index](#5-documentation-suite-index)
+5. [Live Dashboard UI Style Conventions](#5-live-dashboard-ui-style-conventions)
+   - [5.1 Display-Type Data Fields (Single Label / Value Pair)](#51-display-type-data-fields-single-label--value-pair)
+   - [5.2 Push Button Fields](#52-push-button-fields)
+   - [5.3 Action Drop-Down Lists](#53-action-drop-down-lists)
+6. [Documentation Suite Index](#6-documentation-suite-index)
 
 ---
 
@@ -269,7 +273,53 @@ journalctl -u jboa-rsi.service -f
 
 ---
 
-## 5. Documentation Suite Index
+## 5. Live Dashboard UI Style Conventions
+
+All templates and dynamic JS views under `lib/multistream/templates/` follow four UI component standards anchored directly to controls on the **RSI & Price Kinematics Engine** Main Hub panel, with one global color rule: **cyan (`cyan-*`) is reserved strictly for actionable fields/buttons, interactive `Actions ▾` controls, focus/range inputs, and mutual-exclusion toggle button groups**. Non-actionable static/display text, badges, borders, and dots use non-cyan neutral or semantic colors (`slate`, `indigo`, `blue`, `emerald`, `amber`, `rose`).
+
+### 5.1 Display-Type Data Fields (Single Label / Value Pair)
+
+Read-only informational fields that render **one `Label: Value` pair on its own line** (not interactive buttons) follow the **`TZ: PST`** chip standard on the Main Header (`#displayTzBadge` wrapper):
+
+* **Canonical Classes:**
+  * **Container:** `px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs` paired with flex alignment (`flex items-center justify-between gap-3` for full-width stacked rows or `inline-flex items-center gap-1.5` for inline single chips)
+  * **Label:** `text-slate-400`
+  * **Value:** `mono font-semibold text-slate-100` (or non-cyan semantic colors such as `text-indigo-300` for neutral counters, `emerald`/`rose` for P/L deltas, `amber`/`rose` for warning/error counts, or `purple` when `30D RSI` gating is enabled)
+* **Explicit Exceptions (Preserved As-Is):**
+  1. **Side-by-Side Fields on a Shared Line or Multi-Column Strip:** Paired/adjacent label-value strips that share uniform `text-slate-400` labels and deliberately distinguish individual values by color (such as Header Row 2 `Run:` / `TZ:` / `Next Minute:` / `Poll:`, `#trackerHeaderInfoBar`, `#contractHeaderInfoBar`, `#hubEngineDetailsPanel` 2x2 Position Monitor grid, Option Buyer vs. Seller summary cards, Contract Details Zone 1/Zone 3 strips, KPI grids, and footer stats like `Trade Cap` / `Buf`) keep their shared strip typography and per-value non-cyan colors untouched.
+  2. **Stand-Alone Data Display Fields:** Single-value badges or tags without a `Label: Value` pair follow either the clickable `#appVersionBadge` pill or Section **5.4** (`Runtime-Dynamic Status Pills` vs. `Startup Config Tags`).
+  3. **Frequently-Updated Live Fields:** High-frequency ticking indicators and live market tickers follow Section **5.4** Runtime-Dynamic Status Pills (`ACTIVE` / `OFFLINE`, `QQQ` `#nasdaqHeaderBadge` / `.nasdaq-panel-chip`, `Connected Feeds` chips, active `GATE PASS`/`GATE BLOCK`/`GATE WAIT`) and existing countdown timers retain their specialized live styling.
+
+### 5.2 Push Button Fields & Toggle Groups
+
+Standard interactive push buttons across panels, toolbars, table rows, and modals follow the **`Visualize Trades`** button standard in the **`jboa Engine Details`** panel:
+
+* **Canonical Classes:**
+  * `px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer`
+  * (Disabled chart pan controls retain `disabled:opacity-35 disabled:cursor-not-allowed`; the anchored live-edge indicator on `btnCxLive`/`btnOptLive` uses a non-clickable emerald indicator until panned into history.)
+* **Mutual-Exclusion Toggle Button Groups (Preserved As-Is):** Segmented push-button groups where only one option can be active at a time (`Consolidated Symbols` / `All Provider Feeds`, Regime filters, `Open Contracts` / `Closed Trades`, `Option Buyer` / `Option Seller`, `1m | 5s` resolution, `Full | 15m | 5m` zoom, `Parms` source toggles, `LIMIT` / `MARKET`, `CALL` / `PUT`, Analyze Day presets, Find Best source/filter tabs, and chart window zoom buttons) retain their existing cyan active-selection styling alongside urgency execution actions (`Oh Shit!`, `SELL AT MARKET NOW`, `Buy Now!`, `BUY ...`), icon-only `×` modal close buttons, and sortable column header arrows.
+
+### 5.3 Action Drop-Down Lists
+
+Every contextual **`Actions ▾`** dropdown menu uses the same structure and styling as the main header **`Actions ▾`** menu (`#headerActionsWrap`):
+
+* **Canonical Structure & Classes:**
+  * **Wrapper:** `class="relative shrink-0" data-action-menu-wrap="<menuId>"`
+  * **Trigger Button:** `class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 hover:border-cyan-500/50 text-xs font-semibold transition inline-flex items-center gap-2 whitespace-nowrap shadow-sm"` containing the 3-line cyan menu icon (`<svg class="w-3.5 h-3.5 text-cyan-400">`), `<span>Actions</span>`, and `<span class="text-[10px] text-cyan-300">&#9662;</span>`.
+  * **Dropdown Panel:** `data-action-menu role="menu" class="hidden absolute right-0 mt-1.5 w-60 rounded-xl bg-slate-950 border border-slate-700/90 shadow-2xl shadow-black/80 py-1.5 z-[90] text-xs"` (`w-64` when wider labels are present such as `#contractPanelActionsMenu`), with `px-3.5 py-2` menu items and `text-[10px] mono text-slate-500 shrink-0` right-hand hints.
+
+### 5.4 Runtime-Dynamic Status Pills vs. Startup Config Tags
+
+Engine health, telemetry, and chart-sync indicators are visually separated from static startup `lib/parms.ini` settings so operators can tell live-updating values apart at a glance across all panels and modals:
+
+* **Runtime-Dynamic Status Pills** (`ACTIVE`/`OFFLINE` heartbeat tied to `/cli/status`, `QQQ` live price/delta chips `#nasdaqHeaderBadge` & `.nasdaq-panel-chip`, `Connected Feeds` provider chips, Legacy KPI `#activeProvidersCount`, active `GATE PASS`/`GATE BLOCK`/`GATE WAIT` badges when `nasdaq_must_be_positive = true`, Drilldown `#optBackfillBadge`, Dynamic Exit live rule-state pills like `RATCHET ARMED`/`BE FLOOR ARMED`/`Dynamic SL GRACE`, live `#dynExitMapSyncBadge` states, and chart `#cxModeBadge`/`#optModeBadge` `LIVE`/`HISTORY -Nm` pills):
+  * **Canonical Classes:** `inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap` paired with a leading `w-1.5 h-1.5 rounded-full` status dot and non-cyan semantic emerald (`bg-emerald-500/15 text-emerald-300 border-emerald-500/40`), blue (`bg-blue-500/15 text-blue-300 border-blue-500/40`), amber (`bg-amber-500/15 text-amber-300 border-amber-500/40`), indigo (`bg-indigo-500/15 text-indigo-300 border-indigo-500/40`), rose (`bg-rose-500/15 text-rose-300 border-rose-500/45`), or neutral slate (`bg-slate-800/85 text-slate-200 border-slate-600/75`).
+* **Startup Config Tags** (settings loaded from `lib/parms.ini` at process startup: instance owner/broker panel tag `jboa-new - alpaca`, account & modal broker/env tags `#hubAcctProviderBadge`/`#wsContractAcctProviderBadge`/`#acctProviderBadge`/`#optProviderBadge`, `30D RSI GATE > 30.0`, `GATE ON (> 30.0)`/`MONITOR (GATE OFF)`, `VIEW & ACT`/`VIEW-ONLY`/`OFF` across Hub/Legacy/Drilldown/`#dynExitMapModeBadge`, static `at-trade parms`/`live parms.ini` `#dynExitMapSyncBadge`, and static `MONITOR` when `nasdaq_must_be_positive = false`):
+  * **Canonical Classes:** `inline-flex items-center px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 text-[10px] mono font-semibold tracking-wide cursor-default select-none whitespace-nowrap` (`uppercase` on mode/gate/broker tags).
+
+---
+
+## 6. Documentation Suite Index
 
 | Document | Scope & Highlights |
 | :--- | :--- |

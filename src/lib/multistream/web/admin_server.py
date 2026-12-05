@@ -126,10 +126,10 @@ def _run_provider_isolated(router, coordinator):
 
 _INSTANCE_OWNER_THEMES = (
     {
-        "stripe": "from-cyan-500 via-sky-400 to-indigo-500",
-        "header_badge": "bg-cyan-500/15 text-cyan-200 border-cyan-400/40 shadow-sm shadow-cyan-500/10",
-        "panel_chip": "bg-cyan-500/10 text-cyan-300 border-cyan-500/30",
-        "dot": "bg-cyan-400",
+        "stripe": "from-blue-500 via-sky-400 to-indigo-500",
+        "header_badge": "bg-blue-500/15 text-blue-200 border-blue-400/40 shadow-sm shadow-blue-500/10",
+        "panel_chip": "bg-blue-500/10 text-blue-300 border-blue-500/30",
+        "dot": "bg-blue-400",
     },
     {
         "stripe": "from-amber-500 via-yellow-400 to-orange-500",
@@ -138,7 +138,7 @@ _INSTANCE_OWNER_THEMES = (
         "dot": "bg-amber-400",
     },
     {
-        "stripe": "from-emerald-500 via-teal-400 to-cyan-500",
+        "stripe": "from-emerald-500 via-teal-400 to-emerald-600",
         "header_badge": "bg-emerald-500/15 text-emerald-200 border-emerald-400/40 shadow-sm shadow-emerald-500/10",
         "panel_chip": "bg-emerald-500/10 text-emerald-300 border-emerald-500/30",
         "dot": "bg-emerald-400",
@@ -156,7 +156,7 @@ _INSTANCE_OWNER_THEMES = (
         "dot": "bg-violet-400",
     },
     {
-        "stripe": "from-sky-500 via-blue-400 to-cyan-500",
+        "stripe": "from-sky-500 via-blue-400 to-indigo-500",
         "header_badge": "bg-sky-500/15 text-sky-200 border-sky-400/40 shadow-sm shadow-sky-500/10",
         "panel_chip": "bg-sky-500/10 text-sky-300 border-sky-500/30",
         "dot": "bg-sky-400",
@@ -200,10 +200,9 @@ def _build_instance_owner_template_vars(owner, transaction_provider=""):
         f"</span>"
     )
     panel_tag_html = (
-        f'<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium normal-case tracking-normal border {theme["panel_chip"]} shrink-0" '
-        f'title="Instance owner &amp; transaction provider">'
-        f'<span class="w-1.5 h-1.5 rounded-full {theme["dot"]} shrink-0"></span>'
-        f'<span class="mono font-semibold">{escaped}</span>'
+        f'<span class="inline-flex items-center px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 text-[10px] mono font-semibold tracking-wide cursor-default select-none whitespace-nowrap shrink-0" '
+        f'title="Startup config ([general] owner &amp; [option_trading] transactionprovider — fixed until restart)">'
+        f'{escaped}'
         f"</span>"
     )
     return {

@@ -163,10 +163,10 @@ function applyCxHover(idx) {
     if (hud) {
         const hoverDatePrefix = (!col.isProj && col.dateLabel && col.dateLabel !== '--') ? `${col.dateLabel}, ` : '';
         const timeBadge = col.isProj
-            ? `<span class="text-cyan-300 font-bold">+1m Projection</span>`
+            ? `<span class="text-indigo-300 font-bold">+1m Projection</span>`
             : `<span class="text-white font-bold">${escSvg(hoverDatePrefix + col.tick)} ${escSvg(displayTzAbbr)}</span>`;
         const closePart = col.isProj
-            ? `<span>P̂: <strong class="text-cyan-300">${fmtPrice(col.close)}</strong></span>`
+            ? `<span>P̂: <strong class="text-indigo-300">${fmtPrice(col.close)}</strong></span>`
             : `<span>Close: <strong class="text-slate-100">${fmtPrice(col.close)}</strong></span>`;
         const smoothPart = (!col.isProj && col.smooth !== null)
             ? `<span>Smooth: <strong class="text-indigo-300">${fmtPrice(col.smooth)}</strong></span>`
@@ -351,11 +351,11 @@ function _updateCxToolbarControls(totalBars, visibleCount, maxOffset, offsetFrom
     const modeBadge = document.getElementById('cxModeBadge');
     if (modeBadge) {
         if (offsetFromRight > 0) {
-            modeBadge.textContent = `HISTORY -${offsetFromRight}m`;
-            modeBadge.className = 'text-[9.5px] mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/35 font-semibold';
+            modeBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span><span>HISTORY -${offsetFromRight}m</span>`;
+            modeBadge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap bg-amber-500/15 text-amber-300 border-amber-500/40';
         } else {
-            modeBadge.textContent = 'LIVE';
-            modeBadge.className = 'text-[9.5px] mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold';
+            modeBadge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"></span><span>LIVE</span>';
+            modeBadge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
         }
     }
 
@@ -394,10 +394,10 @@ function _updateCxToolbarControls(totalBars, visibleCount, maxOffset, offsetFrom
     if (btnFwd) btnFwd.disabled = offsetFromRight <= 0;
     if (btnLive) {
         if (offsetFromRight > 0) {
-            btnLive.className = 'px-2 py-0.5 rounded border font-semibold transition bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-200 border-cyan-500/50 cursor-pointer';
+            btnLive.className = 'px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer';
             btnLive.disabled = false;
         } else {
-            btnLive.className = 'px-2 py-0.5 rounded border font-semibold transition bg-slate-900 text-emerald-400 border-emerald-500/30';
+            btnLive.className = 'px-2 py-0.5 rounded text-[10px] font-semibold mono transition whitespace-nowrap border bg-slate-900 text-emerald-400 border-emerald-500/30 opacity-75 cursor-default';
             btnLive.disabled = true;
         }
     }
@@ -1059,11 +1059,11 @@ function _updateOptToolbarControls(totalBars, visibleCount, maxOffset, offsetFro
     const modeBadge = document.getElementById('optModeBadge');
     if (modeBadge) {
         if (offsetFromRight > 0) {
-            modeBadge.textContent = `HISTORY -${offsetFromRight}m`;
-            modeBadge.className = 'text-[9.5px] mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/35 font-semibold';
+            modeBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span><span>HISTORY -${offsetFromRight}m</span>`;
+            modeBadge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap bg-amber-500/15 text-amber-300 border-amber-500/40';
         } else {
-            modeBadge.textContent = 'LIVE';
-            modeBadge.className = 'text-[9.5px] mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold';
+            modeBadge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"></span><span>LIVE</span>';
+            modeBadge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
         }
     }
 
@@ -1101,10 +1101,10 @@ function _updateOptToolbarControls(totalBars, visibleCount, maxOffset, offsetFro
     if (btnFwd) btnFwd.disabled = offsetFromRight <= 0;
     if (btnLive) {
         if (offsetFromRight > 0) {
-            btnLive.className = 'px-2 py-0.5 rounded border font-semibold transition bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-200 border-cyan-500/50 cursor-pointer';
+            btnLive.className = 'px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer';
             btnLive.disabled = false;
         } else {
-            btnLive.className = 'px-2 py-0.5 rounded border font-semibold transition bg-slate-900 text-emerald-400 border-emerald-500/30';
+            btnLive.className = 'px-2 py-0.5 rounded text-[10px] font-semibold mono transition whitespace-nowrap border bg-slate-900 text-emerald-400 border-emerald-500/30 opacity-75 cursor-default';
             btnLive.disabled = true;
         }
     }
@@ -1723,7 +1723,7 @@ function applyOptChartHover(idx) {
 
     if (readout) {
         const stkPart = stkVal !== null ? ` · Stock <strong class="text-purple-300">$${stkVal.toFixed(2)}</strong>` : '';
-        const optPart = optVal !== null ? ` · Opt <strong class="text-cyan-300">$${optVal.toFixed(2)}</strong>` : ' · Opt <span class="text-slate-500">--</span>';
+        const optPart = optVal !== null ? ` · Opt <strong class="text-slate-100">$${optVal.toFixed(2)}</strong>` : ' · Opt <span class="text-slate-500">--</span>';
         const hoverTsFull = fmtShortLocalTsWithYear(pt.timestamp || pt.minute_utc);
         if (pt.pre_entry) {
             readout.innerHTML = `<span class="px-1.5 py-0.5 rounded bg-emerald-950/70 text-emerald-300 border border-emerald-700/60 text-[9px] font-bold mr-1">PRE-ENTRY</span><span class="text-slate-200 font-semibold">${escSvg(hoverTsFull)}</span>${stkPart}${optPart} <span class="text-slate-500">[${escSvg(pt.source || 'pre_entry_bar')}]</span>`;

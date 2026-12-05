@@ -20,26 +20,27 @@ function _normalizeDynMode(mode) {
 
 function _fmtDynamicModeBadge(mode) {
     const m = _normalizeDynMode(mode);
+    const staticCfgCls = 'bg-slate-900/90 text-slate-300 border-dashed border-slate-500/75';
     if (m === 'view_and_act') {
         return {
             label: 'VIEW & ACT',
-            cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/60',
-            desc: 'Live dynamic overrides active on Trailing Stop, Breakeven, and Soft Stop-Loss',
+            cls: staticCfgCls,
+            desc: 'Startup config: Live dynamic overrides active on Trailing Stop, Breakeven, and Soft Stop-Loss',
         };
     }
     if (m === 'view_only') {
         return {
             label: 'VIEW-ONLY (SHADOW)',
             shortLabel: 'VIEW-ONLY',
-            cls: 'bg-amber-500/15 text-amber-300 border-amber-400/60',
-            desc: 'Shadow telemetry only — live sell execution uses static parms.ini rules',
+            cls: staticCfgCls,
+            desc: 'Startup config: Shadow telemetry only — live sell execution uses static parms.ini rules',
         };
     }
     return {
         label: 'OFF',
         shortLabel: 'OFF',
-        cls: 'bg-slate-800 text-slate-400 border-slate-700',
-        desc: 'Disabled — set [option_seller] dynamic_rules_mode = view_only or view_and_act',
+        cls: staticCfgCls,
+        desc: 'Startup config: Disabled — set [option_seller] dynamic_rules_mode = view_only or view_and_act',
     };
 }
 
@@ -47,33 +48,33 @@ function _fmtDynamicStatusBadge(status, mode) {
     const st = String(status || 'UNARMED').toUpperCase();
     const isShadow = _normalizeDynMode(mode) !== 'view_and_act';
     if (st === 'TRIGGERED') {
-        return { label: 'TRIGGERED', cls: 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50' };
+        return { label: 'TRIGGERED', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40', dotCls: 'bg-emerald-400' };
     }
     if (st === 'WOULD_EXIT') {
-        return { label: isShadow ? 'WOULD EXIT [SHADOW]' : 'WOULD EXIT', cls: 'bg-amber-500/25 text-amber-200 border-amber-400/50' };
+        return { label: isShadow ? 'WOULD EXIT [SHADOW]' : 'WOULD EXIT', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/40', dotCls: 'bg-amber-400' };
     }
     if (st === 'RATCHET_ARMED') {
-        return { label: 'RATCHET ARMED', cls: 'bg-cyan-500/20 text-cyan-200 border-cyan-400/40' };
+        return { label: 'RATCHET ARMED', cls: 'bg-blue-500/15 text-blue-300 border-blue-500/40', dotCls: 'bg-blue-400' };
     }
     if (st === 'RATCHET_HOLD_VEL') {
-        return { label: 'RATCHET · WAIT v<0', cls: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/40' };
+        return { label: 'RATCHET · WAIT v<0', cls: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/40', dotCls: 'bg-indigo-400' };
     }
     if (st === 'BE_ARMED') {
-        return { label: 'BE FLOOR ARMED', cls: 'bg-teal-500/20 text-teal-200 border-teal-400/40' };
+        return { label: 'BE FLOOR ARMED', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40', dotCls: 'bg-emerald-400' };
     }
     if (st === 'BE_HOLD_VEL') {
-        return { label: 'BE · WAIT v<0', cls: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/40' };
+        return { label: 'BE · WAIT v<0', cls: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/40', dotCls: 'bg-indigo-400' };
     }
     if (st === 'SL_READY') {
-        return { label: 'Dynamic SL READY', cls: 'bg-rose-500/25 text-rose-200 border-rose-400/50' };
+        return { label: 'Dynamic SL READY', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/45', dotCls: 'bg-rose-400' };
     }
     if (st === 'SL_WATCH') {
-        return { label: 'Dynamic SL WATCH', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/35' };
+        return { label: 'Dynamic SL WATCH', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/45', dotCls: 'bg-rose-400' };
     }
     if (st === 'SL_GRACE') {
-        return { label: 'Dynamic SL GRACE', cls: 'bg-slate-800 text-amber-300 border-amber-500/30' };
+        return { label: 'Dynamic SL GRACE', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/40', dotCls: 'bg-amber-400' };
     }
-    return { label: 'UNARMED', cls: 'bg-slate-800 text-slate-400 border-slate-700' };
+    return { label: 'UNARMED', cls: 'bg-slate-800/85 text-slate-300 border-slate-600/75', dotCls: 'bg-slate-400' };
 }
 
 function renderOptionSellerDynamicRulesCard(os) {
@@ -104,11 +105,11 @@ function renderOptionSellerDynamicRulesCard(os) {
                     <div role="button" tabindex="0" onclick="openOptionDrilldown('buyer','${escSvg(sym)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer','${escSvg(sym)}');}" title="${escSvg(tooltip)}" class="cursor-pointer px-2 py-1 rounded-lg bg-slate-950/75 hover:bg-slate-900 border border-slate-800/80 hover:border-cyan-500/40 transition space-y-0.5">
                         <div class="flex items-center justify-between gap-1.5">
                             <span class="text-slate-200 font-semibold truncate">${escSvg(sym)}</span>
-                            <span class="text-[8.5px] px-1.5 py-0.5 rounded border font-bold whitespace-nowrap shrink-0 ${sb.cls}">${escSvg(sb.label)}</span>
+                            <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap shrink-0 ${sb.cls}"><span class="w-1.5 h-1.5 rounded-full shrink-0 ${sb.dotCls}"></span><span>${escSvg(sb.label)}</span></span>
                         </div>
                         <div class="flex items-center justify-between gap-1 text-[9.5px] text-slate-400">
                             <span>${escSvg(tierTxt)} · Trailing Stop -${effDd !== null ? effDd.toFixed(1) : '--'}% · SL -${effSl !== null ? effSl.toFixed(1) : '--'}%</span>
-                            <span class="text-cyan-300 shrink-0">x${mult !== null ? mult.toFixed(2) : '1.00'}</span>
+                            <span class="text-slate-200 shrink-0">x${mult !== null ? mult.toFixed(2) : '1.00'}</span>
                         </div>
                     </div>
                 `;
@@ -125,11 +126,13 @@ function renderOptionSellerDynamicRulesCard(os) {
 
         badgeEl.textContent = mb.shortLabel || mb.label;
         const hubDisplayCls = prefix === 'hubOptionSellerDynamicRules' ? ' cursor-default select-none' : '';
-        badgeEl.className = `text-[9px] px-1.5 py-0.5 rounded border font-semibold uppercase tracking-wide shrink-0${hubDisplayCls} ${mb.cls}`;
+        badgeEl.className = `inline-flex items-center px-2 py-0.5 rounded border text-[10px] mono font-semibold uppercase tracking-wide shrink-0${hubDisplayCls} ${mb.cls}`;
         badgeEl.title = mb.desc;
 
         if (mode === 'off') {
-            rowEl.className = 'p-2 rounded-xl bg-slate-950/50 border border-slate-800/80 space-y-1';
+            rowEl.className = prefix === 'hubOptionSellerDynamicRules'
+                ? 'p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-1.5'
+                : 'p-2 rounded-xl bg-slate-950/50 border border-slate-800/80 space-y-1';
             metaEl.textContent = 'static rules';
             metaEl.className = 'mono text-[10px] text-slate-500 truncate text-right';
             bodyEl.innerHTML = '';
@@ -137,9 +140,9 @@ function renderOptionSellerDynamicRulesCard(os) {
             return;
         }
 
-        rowEl.className = mode === 'view_and_act'
-            ? 'p-2 rounded-xl bg-emerald-950/15 border border-emerald-700/40 space-y-1.5'
-            : 'p-2 rounded-xl bg-amber-950/15 border border-amber-700/40 space-y-1.5';
+        rowEl.className = prefix === 'hubOptionSellerDynamicRules'
+            ? 'p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-1.5'
+            : 'p-2 rounded-xl bg-slate-950/50 border border-slate-800/80 space-y-1.5';
         bodyEl.classList.remove('hidden');
 
         if (mode === 'view_and_act') {
@@ -634,7 +637,7 @@ function _renderOptionLogDetailRow(e) {
     const isTrigger = !!e.is_trigger;
     const offset = Number(e.offset || 0);
     const streamBadge = isBuy
-        ? `<span class="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[10px] font-bold">BUY</span>`
+        ? `<span class="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30 text-[10px] font-bold">BUY</span>`
         : `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">SELL</span>`;
 
     const dec = String(e.decision || e.event || 'INFO');
@@ -731,7 +734,7 @@ function renderOptionLogDetailsPanel() {
         <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] mono shrink-0">
             <div class="flex flex-wrap items-center gap-3">
                 <span class="font-bold text-white">${escSvg(t.symbol || payload.symbol || '--')}</span>
-                ${t.contract ? `<span class="text-cyan-300">${escSvg(t.contract)}</span>` : ''}
+                ${t.contract ? `<span class="text-slate-200">${escSvg(t.contract)}</span>` : ''}
                 <span class="text-slate-400">Entry: <strong class="text-slate-200">${t.entryPrice !== null && t.entryPrice !== undefined ? '$' + t.entryPrice.toFixed(2) : '--'}</strong></span>
                 <span class="text-slate-400">${t.mode === 'buyer' ? 'Current' : 'Exit'}: <strong class="text-slate-200">${t.exitPrice !== null && t.exitPrice !== undefined ? '$' + t.exitPrice.toFixed(2) : '--'}</strong></span>
                 ${t.pnlPct !== null && t.pnlPct !== undefined ? `<span class="font-semibold ${pnlColor}">P/L: ${t.pnlPct >= 0 ? '+' : ''}${t.pnlPct.toFixed(2)}%${t.pnlDollars !== null && t.pnlDollars !== undefined ? ` (${fmtSignedDollars(t.pnlDollars)})` : ''}</span>` : ''}
@@ -1239,7 +1242,7 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
         const isBuy = e.stream === 'BUY';
         const isFocusRow = rowIdx === focusRowIdx;
         const streamBadge = isBuy
-            ? `<span class="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[10px] font-bold">BUY</span>`
+            ? `<span class="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30 text-[10px] font-bold">BUY</span>`
             : `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">SELL</span>`;
 
         const dec = String(e.decision || e.event || 'INFO');
@@ -1378,17 +1381,17 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
         </div>
     `;
     const clearBtnHtml = optionLogSearchFilter
-        ? `<button type="button" onclick="setOptionLogSearchFilter('')" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-semibold">Show All</button>`
+        ? `<button type="button" onclick="setOptionLogSearchFilter('')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">Show All</button>`
         : '';
     const timeClearBtnHtml = (optionLogStartFilter || optionLogStopFilter)
-        ? `<button type="button" onclick="clearOptionLogTimeFilters()" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px] font-semibold whitespace-nowrap" title="Clear Start &amp; Stop date/time filters">Clear</button>`
+        ? `<button type="button" onclick="clearOptionLogTimeFilters()" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer" title="Clear Start &amp; Stop date/time filters">Clear</button>`
         : '';
     const emptyMsg = (startMs !== null && stopMs !== null && startMs > stopMs)
         ? 'Start date/time is after Stop date/time — adjust the range to view rows.'
         : 'No log entries match the current filter.';
     const loadMoreRowHtml = hasMoreRows
         ? (canLoadMore
-            ? `<tr class="bg-slate-950/80 border-t border-slate-800"><td colspan="12" class="px-4 py-3 text-center"><span class="text-slate-400 mr-3">Showing newest ${filtered.length.toLocaleString()} of ${totalMatched.toLocaleString()} matching rows</span><button type="button" onclick="loadMoreOptionLogs()" class="px-3 py-1 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/45 text-indigo-200 border border-indigo-500/40 text-[11px] font-semibold transition">Load +${Math.min(OPTION_LOGS_PAGE_SIZE, OPTION_LOGS_MAX_LIMIT - optionLogDisplayLimit)} Older Rows</button></td></tr>`
+            ? `<tr class="bg-slate-950/80 border-t border-slate-800"><td colspan="12" class="px-4 py-3 text-center"><span class="text-slate-400 mr-3">Showing newest ${filtered.length.toLocaleString()} of ${totalMatched.toLocaleString()} matching rows</span><button type="button" onclick="loadMoreOptionLogs()" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">Load +${Math.min(OPTION_LOGS_PAGE_SIZE, OPTION_LOGS_MAX_LIMIT - optionLogDisplayLimit)} Older Rows</button></td></tr>`
             : `<tr class="bg-slate-950/80 border-t border-slate-800"><td colspan="12" class="px-4 py-3 text-center text-slate-400">Showing newest ${filtered.length.toLocaleString()} of ${totalMatched.toLocaleString()} matching rows (display cap reached — use Start/Stop or search filters to narrow older entries).</td></tr>`)
         : '';
     const finalRowsHtml = rowsHtml
@@ -1468,7 +1471,7 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
             <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
                 <div class="flex flex-wrap items-center gap-2">
                     <div id="optLogsFilterPills" class="flex flex-wrap items-center gap-2">${filterPillsHtml}</div>
-                    <div class="flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-[11px]">
+                    <div class="flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs">
                         <span class="text-slate-400">Next Minute:</span>
                         <span id="optLogsMinuteCountdown" class="mono font-semibold text-amber-300">--s</span>
                     </div>
@@ -1482,7 +1485,7 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
                         <span class="uppercase text-[9.5px] font-semibold tracking-wider text-slate-400">Stop</span>
                         <input id="optLogStopInput" type="datetime-local" value="${escSvg(optionLogStopFilter)}" onchange="setOptionLogStopFilter(this.value)" oninput="setOptionLogStopFilter(this.value)" class="bg-transparent text-[11px] text-white mono focus:outline-none [color-scheme:dark]">
                     </label>
-                    <span id="optLogsTzBadge" class="px-1.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700/70 text-[10px] mono text-cyan-300 whitespace-nowrap" title="Browser local timezone: ${escSvg(browserTzName)}">${escSvg(browserTzAbbr)}</span>
+                    <span id="optLogsTzBadge" class="px-1.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700/70 text-[10px] mono text-slate-200 whitespace-nowrap" title="Browser local timezone: ${escSvg(browserTzName)}">${escSvg(browserTzAbbr)}</span>
                     <span id="optLogsTimeClearWrap">${timeClearBtnHtml}</span>
                     <input id="optLogSearchInput" type="text" value="${escSvg(optionLogSearchFilter)}" oninput="setOptionLogSearchFilter(this.value)" placeholder="Filter symbol / contract / reason..." class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-[11px] text-white mono w-44 focus:outline-none focus:border-indigo-500">
                     <span id="optLogsClearBtnWrap">${clearBtnHtml}</span>
@@ -1635,7 +1638,7 @@ function renderContractWorkspaceLedger() {
                 </td>
                 <td class="px-3 py-2.5 mono text-slate-300 whitespace-nowrap">
                     <div>${buyTime ? escSvg(fmtShortLocalTs(buyTime)) : '--'}</div>
-                    ${sellTime ? `<div class="text-[10.5px] text-slate-400">&rarr; ${escSvg(fmtShortLocalTs(sellTime))}</div>` : '<div class="text-[10.5px] text-cyan-300">Open Position</div>'}
+                    ${sellTime ? `<div class="text-[10.5px] text-slate-400">&rarr; ${escSvg(fmtShortLocalTs(sellTime))}</div>` : '<div class="text-[10.5px] text-emerald-300">Open Position</div>'}
                 </td>
                 <td class="px-3 py-2.5 text-right mono text-slate-200 whitespace-nowrap tabular-nums">
                     $${entryP.toFixed(2)} &rarr; $${exitOrCur.toFixed(2)}
@@ -1646,8 +1649,8 @@ function renderContractWorkspaceLedger() {
                 <td class="px-3 py-2.5 text-[11px] mono text-slate-300 max-w-xs truncate" title="${escSvg(reason)}">${escSvg(reason)}</td>
                 <td class="px-4 py-2.5 text-right whitespace-nowrap" onclick="event.stopPropagation()">
                     <div class="inline-flex items-center gap-1.5">
-                        <button type="button" onclick="openOptionDrilldown('${mode}', '${escSvg(key)}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10.5px] font-semibold mono transition">Chart</button>
-                        <button type="button" onclick="openDynamicExitRulesModal('${escSvg(isOpenTab ? c.contract : (c.trade_id || c.contract))}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700 text-[10.5px] font-semibold mono transition">Parms</button>
+                        <button type="button" onclick="openOptionDrilldown('${mode}', '${escSvg(key)}')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">Chart</button>
+                        <button type="button" onclick="openDynamicExitRulesModal('${escSvg(isOpenTab ? c.contract : (c.trade_id || c.contract))}')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">Parms</button>
                     </div>
                 </td>
             </tr>
@@ -1740,7 +1743,7 @@ function renderOptionDrilldown() {
     if (isBuyer) {
         tabBuyer.className = 'px-2.5 py-1 rounded-md transition bg-cyan-600 text-white';
         tabSeller.className = 'px-2.5 py-1 rounded-md transition text-slate-400 hover:text-white';
-        modalDot.className = 'w-2.5 h-2.5 rounded-full bg-cyan-400';
+        modalDot.className = 'w-2.5 h-2.5 rounded-full bg-indigo-400';
         modalTitle.textContent = 'Option Buyer (1m Sync) — Open Contracts';
         listHeaderLabel.textContent = 'Select Open Contract';
     } else {
@@ -1766,17 +1769,21 @@ function renderOptionDrilldown() {
     const bfBadge = document.getElementById('optBackfillBadge');
     if (bfBadge) {
         const st = data.backfill_status || 'idle';
-        bfBadge.textContent = `backfill: ${st}`;
         bfBadge.title = data.backfill_error || '';
-        bfBadge.className = `text-[10px] mono px-2 py-0.5 rounded border ${
-            st === 'completed'
-                ? 'bg-emerald-950/50 text-emerald-300 border-emerald-800/60'
-                : (st === 'running'
-                    ? 'bg-cyan-950/50 text-cyan-300 border-cyan-800/60'
-                    : ((st === 'error' || st === 'disabled')
-                        ? 'bg-rose-950/50 text-rose-300 border-rose-800/60'
-                        : 'bg-slate-800 text-slate-300 border-slate-700'))
-        }`;
+        const pillColor = st === 'completed'
+            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+            : (st === 'running'
+                ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/40'
+                : ((st === 'error' || st === 'disabled')
+                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/45'
+                    : 'bg-slate-800/85 text-slate-200 border-slate-600/75'));
+        const dotCls = st === 'completed'
+            ? 'bg-emerald-400'
+            : (st === 'running'
+                ? 'bg-indigo-400 animate-pulse'
+                : ((st === 'error' || st === 'disabled') ? 'bg-rose-400' : 'bg-slate-400'));
+        bfBadge.className = `inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap ${pillColor}`;
+        bfBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}"></span><span>${escSvg(`backfill: ${st}`)}</span>`;
     }
 
     const bfErrBanner = document.getElementById('optBackfillErrorBanner');
@@ -1984,7 +1991,7 @@ function renderOptionDrilldown() {
             <div>
                 <div class="flex items-center gap-2">
                     <span class="mono text-base font-extrabold text-white">${escSvg(selectedItem.contract)}</span>
-                    <span class="text-[10px] px-2 py-0.5 rounded-full font-semibold border ${isBuyer ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/30' : 'bg-amber-500/10 text-amber-300 border-amber-500/30'}">${isBuyer ? 'OPEN POSITION' : 'CLOSED TRADE'}</span>
+                    <span class="text-[10px] px-2 py-0.5 rounded-full font-semibold border ${isBuyer ? 'bg-indigo-500/10 text-indigo-300 border-indigo-500/30' : 'bg-amber-500/10 text-amber-300 border-amber-500/30'}">${isBuyer ? 'OPEN POSITION' : 'CLOSED TRADE'}</span>
                 </div>
                 <div class="text-[11px] text-slate-400 mono mt-0.5">
                     ${escSvg(detailHeaderMeta)} · Bought ${escSvg(fmtShortLocalTs(selectedItem.purchased_at_utc))}
@@ -1992,7 +1999,7 @@ function renderOptionDrilldown() {
                 </div>
             </div>
             <div class="text-right mono text-[10px] text-slate-400">
-                <div>Source: <span class="text-slate-200">${escSvg(selectedItem.history_source || 'live')}</span> · <span class="text-cyan-300">${escSvg(timelineHint)}</span></div>
+                <div>Source: <span class="text-slate-200">${escSvg(selectedItem.history_source || 'live')}</span> · <span class="text-slate-200">${escSvg(timelineHint)}</span></div>
                 ${(isBuyer ? selectedItem.buy_reason : selectedItem.reason) ? `<div class="max-w-[240px] truncate" title="${escSvg(isBuyer ? selectedItem.buy_reason : selectedItem.reason)}">Trigger: <span class="text-slate-300">${escSvg(isBuyer ? selectedItem.buy_reason : selectedItem.reason)}</span></div>` : ''}
             </div>
         </div>
@@ -2006,7 +2013,7 @@ function renderOptionDrilldown() {
             </div>
             <div class="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80">
                 <div class="text-[10px] uppercase tracking-wider text-slate-400">${isBuyer ? 'Current / Market Val' : 'Exit / Proceeds'}</div>
-                <div class="mono text-sm font-bold text-cyan-300 mt-1">$${endP.toFixed(2)} <span class="text-[11px] font-normal text-slate-400">/ct</span></div>
+                <div class="mono text-sm font-bold text-slate-100 mt-1">$${endP.toFixed(2)} <span class="text-[11px] font-normal text-slate-400">/ct</span></div>
                 <div class="mono text-[10px] text-slate-400 mt-0.5">${isBuyer ? 'Value' : 'Proceeds'}: $${endVal.toFixed(2)}</div>
             </div>
             <div class="p-3 rounded-xl border ${isWin ? 'bg-emerald-950/20 border-emerald-800/60' : 'bg-rose-950/20 border-rose-800/60'}">
@@ -2068,22 +2075,23 @@ function renderOptionDrilldown() {
                     <div class="flex flex-wrap items-center justify-between gap-2">
                         <div class="flex flex-wrap items-center gap-2">
                             <span class="text-[10px] font-bold uppercase tracking-wider text-slate-100">Dynamic Exit Rules (Peak-Ratchet + Vol/Spread)</span>
-                            <span class="text-[9px] px-1.5 py-0.5 rounded border font-bold ${mb.cls}" title="${escSvg(mb.desc)}">${escSvg(mb.label)}</span>
-                            <span class="text-[9px] px-1.5 py-0.5 rounded border font-bold ${sb.cls}">${escSvg(sb.label)}</span>
+                            <span class="inline-flex items-center px-2 py-0.5 rounded border text-[10px] mono font-semibold uppercase tracking-wide cursor-default select-none whitespace-nowrap ${mb.cls}" title="${escSvg(mb.desc)}">${escSvg(mb.label)}</span>
+                            <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap ${sb.cls}"><span class="w-1.5 h-1.5 rounded-full shrink-0 ${sb.dotCls}"></span><span>${escSvg(sb.label)}</span></span>
                         </div>
                         <div class="relative shrink-0" data-action-menu-wrap="optDynCardActionsMenu">
-                            <button id="btnOptDynCardActions" type="button" onclick="toggleActionMenu('optDynCardActionsMenu', event)" aria-haspopup="menu" aria-expanded="${_openActionMenuId === 'optDynCardActionsMenu' ? 'true' : 'false'}" class="px-2.5 py-0.5 rounded-md bg-slate-900 hover:bg-slate-800 text-cyan-200 border border-cyan-500/40 text-[10px] font-semibold mono transition inline-flex items-center gap-1.5 whitespace-nowrap">
+                            <button id="btnOptDynCardActions" type="button" onclick="toggleActionMenu('optDynCardActionsMenu', event)" aria-haspopup="menu" aria-expanded="${_openActionMenuId === 'optDynCardActionsMenu' ? 'true' : 'false'}" class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 hover:border-cyan-500/50 text-xs font-semibold transition inline-flex items-center gap-2 whitespace-nowrap shadow-sm">
+                                <svg class="w-3.5 h-3.5 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h7" /></svg>
                                 <span>Actions</span>
-                                <span class="text-[8.5px] text-cyan-400">&#9662;</span>
+                                <span class="text-[10px] text-cyan-300">&#9662;</span>
                             </button>
-                            <div id="optDynCardActionsMenu" data-action-menu role="menu" class="${_openActionMenuId === 'optDynCardActionsMenu' ? '' : 'hidden '}absolute right-0 mt-1 w-48 rounded-xl bg-slate-950 border border-slate-700/90 shadow-2xl shadow-black/75 py-1 z-[75] text-[10.5px] mono">
-                                <button type="button" role="menuitem" onclick="closeAllActionMenus(); openDynamicExitRulesFromDrilldown()" class="w-full text-left px-3 py-1.5 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition">
-                                    <span>Visualize Parms</span>
-                                    <span class="text-[9px] text-slate-500">&rarr;</span>
+                            <div id="optDynCardActionsMenu" data-action-menu role="menu" class="${_openActionMenuId === 'optDynCardActionsMenu' ? '' : 'hidden '}absolute right-0 mt-1.5 w-60 rounded-xl bg-slate-950 border border-slate-700/90 shadow-2xl shadow-black/80 py-1.5 z-[90] text-xs">
+                                <button type="button" role="menuitem" onclick="closeAllActionMenus(); openDynamicExitRulesFromDrilldown()" class="w-full text-left px-3.5 py-2 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition">
+                                    <span>Visualize Trades</span>
+                                    <span class="text-[10px] mono text-slate-500 shrink-0">&rarr;</span>
                                 </button>
-                                ${FINDBEST_ENABLED ? `<button type="button" role="menuitem" onclick="closeAllActionMenus(); openFindBestFromDrilldown()" class="w-full text-left px-3 py-1.5 text-amber-300 hover:bg-amber-600/20 hover:text-white flex items-center justify-between gap-2 transition">
+                                ${FINDBEST_ENABLED ? `<button type="button" role="menuitem" onclick="closeAllActionMenus(); openFindBestFromDrilldown()" class="w-full text-left px-3.5 py-2 text-amber-300 hover:bg-amber-600/20 hover:text-white flex items-center justify-between gap-2 transition">
                                     <span>Inspect in Find Best</span>
-                                    <span class="text-[9px] text-slate-500">&rarr;</span>
+                                    <span class="text-[10px] mono text-slate-500 shrink-0">&rarr;</span>
                                 </button>` : ''}
                             </div>
                         </div>
@@ -2106,7 +2114,7 @@ function renderOptionDrilldown() {
                         </div>
                         <div class="px-2.5 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800/80">
                             <div class="text-[9px] uppercase text-slate-400">Vol / Spread Adaptation</div>
-                            <div class="font-bold text-cyan-300">x${mult !== null ? mult.toFixed(2) : '1.00'} <span class="text-[9.5px] font-normal text-slate-400">(${Number(dyn.samples || 0)}m)</span></div>
+                            <div class="font-bold text-slate-100">x${mult !== null ? mult.toFixed(2) : '1.00'} <span class="text-[9.5px] font-normal text-slate-400">(${Number(dyn.samples || 0)}m)</span></div>
                             <div class="text-[9.5px] text-slate-400">&sigma;=${sig !== null ? sig.toFixed(2) + '%' : '--'} · Spr=${spr !== null ? spr.toFixed(1) + '%' : '--'} · v=${safeNum(dyn.underlying_v) !== null ? (safeNum(dyn.underlying_v) >= 0 ? '+' : '') + safeNum(dyn.underlying_v).toFixed(3) : '--'}</div>
                         </div>
                     </div>
@@ -2119,7 +2127,7 @@ function renderOptionDrilldown() {
         <div class="bg-slate-950/70 border border-slate-800/80 rounded-xl p-3.5 space-y-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex flex-wrap items-center gap-2">
-                    <span id="optModeBadge" class="text-[9.5px] mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold">LIVE</span>
+                    <span id="optModeBadge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap bg-emerald-500/15 text-emerald-300 border-emerald-500/40"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"></span><span>LIVE</span></span>
                     <div id="optWindowButtons" class="inline-flex items-center rounded-lg bg-slate-900/90 border border-slate-800 p-0.5 text-[10px] mono">
                         <button type="button" data-opt-win="20" onclick="setOptWindowBars(20)" class="opt-win-btn px-1.5 py-0.5 rounded text-slate-400 hover:text-white transition">20m</button>
                         <button type="button" data-opt-win="60" onclick="setOptWindowBars(60)" class="opt-win-btn px-1.5 py-0.5 rounded bg-cyan-600 text-white font-semibold transition">1h</button>
@@ -2131,7 +2139,7 @@ function renderOptionDrilldown() {
                 </div>
                 <div class="flex flex-wrap items-center gap-2.5 text-[10px] mono text-slate-400">
                     <span class="hidden sm:inline">Drag chart to slide history</span>
-                    <span class="inline-flex items-center gap-1 text-cyan-300"><span class="w-2.5 h-0.5 bg-cyan-400 inline-block"></span>Option ($)</span>
+                    <span class="inline-flex items-center gap-1 text-slate-200"><span class="w-2.5 h-0.5 bg-cyan-400 inline-block"></span>Option ($)</span>
                     <span class="inline-flex items-center gap-1 text-purple-300"><span class="w-2.5 h-0.5 bg-purple-400 inline-block"></span>${escSvg(selectedItem.underlying || 'Stock')} ($)</span>
                     <span class="inline-flex items-center gap-1 text-yellow-300"><span class="w-2.5 h-0.5 bg-yellow-400 inline-block border-t border-dashed"></span>Entry</span>
                 </div>
@@ -2144,14 +2152,14 @@ function renderOptionDrilldown() {
             </div>
             <div id="optTimelineBar" class="pt-1.5 border-t border-slate-800/70 flex flex-wrap items-center gap-2 text-[10px] mono text-slate-400">
                 <div class="flex items-center gap-1 shrink-0">
-                    <button type="button" id="btnOptOldest" onclick="stepOptPan('oldest')" class="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition disabled:opacity-35" title="Jump to earliest bar">|&lt;</button>
-                    <button type="button" id="btnOptBack" onclick="stepOptPan('back')" class="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition disabled:opacity-35" title="Slide older">&lt;</button>
+                    <button type="button" id="btnOptOldest" onclick="stepOptPan('oldest')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed" title="Jump to earliest bar">|&lt;</button>
+                    <button type="button" id="btnOptBack" onclick="stepOptPan('back')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed" title="Slide older">&lt;</button>
                 </div>
-                <span id="optActiveDateBadge" class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700/80 text-cyan-300 font-bold whitespace-nowrap shrink-0" title="Visible chart date range">--</span>
+                <span id="optActiveDateBadge" class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700/80 text-slate-200 font-bold whitespace-nowrap shrink-0" title="Visible chart date range">--</span>
                 <input id="optPanRange" type="range" min="0" max="0" value="0" step="1" onpointerdown="window._optPanState.rangeDragging=true" oninput="onOptRangeInput(this)" onpointerup="window._optPanState.rangeDragging=false" onchange="window._optPanState.rangeDragging=false" class="flex-1 min-w-[120px] h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-cyan-400" title="Slide through pre-entry and contract history" />
                 <div class="flex items-center gap-1 shrink-0">
-                    <button type="button" id="btnOptForward" onclick="stepOptPan('forward')" class="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition disabled:opacity-35" title="Slide newer">&gt;</button>
-                    <button type="button" id="btnOptLive" onclick="snapOptToLive()" class="px-2 py-0.5 rounded border font-semibold transition bg-slate-900 text-slate-400 border-slate-800" title="Snap back to live edge">Live</button>
+                    <button type="button" id="btnOptForward" onclick="stepOptPan('forward')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed" title="Slide newer">&gt;</button>
+                    <button type="button" id="btnOptLive" onclick="snapOptToLive()" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer" title="Snap back to live edge">Live</button>
                 </div>
                 <span id="optRangeSummary" class="text-[10px] text-slate-400 ml-auto truncate max-w-full"></span>
             </div>
@@ -2501,7 +2509,7 @@ function _renderLedgerLogCellsHtml(entry, logsLoading) {
 
     const isBuy = String(entry.stream || '').toUpperCase() === 'BUY';
     const sideBadge = isBuy
-        ? `<span class="inline-block px-1 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[9px] font-bold leading-none">BUY</span>`
+        ? `<span class="inline-block px-1 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30 text-[9px] font-bold leading-none">BUY</span>`
         : `<span class="inline-block px-1 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[9px] font-bold leading-none">SELL</span>`;
 
     const rawProv = String(entry.provider || '').trim();
@@ -2581,7 +2589,7 @@ function _buildOptionLedgerRowsHtml(allChartPts, selectedItem, logEntries, logsL
                 <td class="px-1.5 py-1.5 text-slate-300 whitespace-nowrap align-top" title="${escSvg(fullTsLabel)}">
                     ${escSvg(compactTs)}${isPre ? `<span class="ml-1 px-1 py-0 rounded bg-emerald-950/70 text-emerald-300 border border-emerald-700/50 text-[8.5px] font-bold">PRE</span>` : ''}
                 </td>
-                <td class="px-1.5 py-1.5 text-right text-cyan-300 font-semibold whitespace-nowrap align-top">${optP !== null ? `$${optP.toFixed(2)}` : '--'}</td>
+                <td class="px-1.5 py-1.5 text-right text-slate-200 font-semibold whitespace-nowrap align-top">${optP !== null ? `$${optP.toFixed(2)}` : '--'}</td>
                 <td class="px-1.5 py-1.5 text-right text-purple-300 font-semibold whitespace-nowrap align-top">${stkP !== null ? `$${stkP.toFixed(2)}` : '--'}</td>
                 <td class="px-1.5 py-1.5 text-right whitespace-nowrap align-top ${pDiff === null ? 'text-slate-500' : (pDiff >= 0 ? 'text-emerald-300' : 'text-rose-300')}">${pDiff === null ? '--' : `${pDiff >= 0 ? '+' : '-'}$${Math.abs(pDiff).toFixed(2)}`}</td>
                 <td class="px-1.5 py-1.5 text-right text-slate-200 whitespace-nowrap align-top">${(!isPre && pt.market_value != null) ? `$${Number(pt.market_value).toFixed(2)}` : '--'}</td>
@@ -3667,9 +3675,9 @@ function _applyDynExitMapHoverByIndex(idx) {
         readout.innerHTML = `
             <span class="text-slate-300 font-semibold">${escSvg(tsFormatted)}</span>
             <span class="text-slate-500 mx-1.5">&middot;</span>
-            <span class="text-cyan-300">Hold ${escSvg(holdLabel)}</span>
+            <span class="text-slate-200">Hold ${escSvg(holdLabel)}</span>
             <span class="text-slate-500 mx-1.5">&middot;</span>
-            <span>Opt <strong class="text-cyan-200">${best.price !== null ? '$' + best.price.toFixed(2) : '--'}</strong></span>
+            <span>Opt <strong class="text-slate-100">${best.price !== null ? '$' + best.price.toFixed(2) : '--'}</strong></span>
             <span class="text-slate-500 mx-1.5">&middot;</span>
             <span>Stk <strong class="text-purple-300">${best.stockPrice !== null ? '$' + best.stockPrice.toFixed(2) : '--'}</strong></span>
             <span class="text-slate-500 mx-1.5">&middot;</span>
@@ -3909,7 +3917,7 @@ function _applyDynExitMapLinkedHighlight() {
                     <span class="text-[8.5px] font-bold uppercase tracking-wider mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 shrink-0" style="color:${escSvg(col)};border-color:${escSvg(col)}66;">${escSvg(dirBadge)}</span>
                     <span class="text-[10.5px] font-bold text-white mono truncate">${escSvg(active.label || 'Linked Rule')}</span>
                 </div>
-                ${_dynExitMapLinkPinned ? `<button type="button" onclick="clearDynExitLinkPin(event)" class="pointer-events-auto text-[9px] mono px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 shrink-0 transition" title="Clear pinned highlight">Unpin &times;</button>` : ''}
+                ${_dynExitMapLinkPinned ? `<button type="button" onclick="clearDynExitLinkPin(event)" class="pointer-events-auto px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer shrink-0" title="Clear pinned highlight">Unpin &times;</button>` : ''}
             </div>
             <div class="text-[9.5px] mono leading-snug mt-1 text-slate-300 break-words">${detailLine}</div>
         `;
@@ -4062,7 +4070,7 @@ function renderDynamicExitRulesModal() {
     const mb = _fmtDynamicModeBadge(cfg.dynamic_rules_mode);
     if (modeBadge) {
         modeBadge.textContent = mb.label;
-        modeBadge.className = `text-[9.5px] px-2 py-0.5 rounded border font-bold uppercase mono ${mb.cls}`;
+        modeBadge.className = `inline-flex items-center px-2 py-0.5 rounded border text-[10px] mono font-semibold uppercase tracking-wide cursor-default select-none whitespace-nowrap ${mb.cls}`;
         modeBadge.title = mb.desc;
     }
 
@@ -4085,23 +4093,28 @@ function renderDynamicExitRulesModal() {
         ? selectedContract.fast_history.length
         : 0;
     if (syncBadge) {
+        const dynPillBase = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap';
+        const staticTagCls = 'inline-flex items-center px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 text-[10px] mono font-semibold tracking-wide cursor-default select-none whitespace-nowrap';
         if (usingTradeSnapshot) {
             syncBadge.textContent = `at-trade parms${snapMeta.snapId ? ` #${snapMeta.snapId.slice(0, 8)}` : ''}`;
-            syncBadge.className = 'text-[10px] mono px-2 py-0.5 rounded bg-amber-950/60 text-amber-200 border border-amber-500/50';
+            syncBadge.className = staticTagCls;
         } else if (selectedContract && !isClosed && _dynExitMapResolution === '5s') {
-            syncBadge.textContent = selFastTicks > 0
+            const label = selFastTicks > 0
                 ? `5s live (${selFastTicks} tick${selFastTicks === 1 ? '' : 's'})`
                 : '5s live (awaiting tick)';
-            syncBadge.className = 'text-[10px] mono px-2 py-0.5 rounded bg-cyan-950/60 text-cyan-200 border border-cyan-500/50';
+            syncBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"></span><span>${escSvg(label)}</span>`;
+            syncBadge.className = `${dynPillBase} bg-emerald-500/15 text-emerald-300 border-emerald-500/40`;
         } else if (selectedContract && !isClosed) {
-            syncBadge.textContent = `1m + ${cfg.fast_pnl_exit_enabled ? '5s fast P/L' : '1m'} live`;
-            syncBadge.className = 'text-[10px] mono px-2 py-0.5 rounded bg-emerald-950/50 text-emerald-300 border border-emerald-700/50';
+            const label = `1m + ${cfg.fast_pnl_exit_enabled ? '5s fast P/L' : '1m'} live`;
+            syncBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"></span><span>${escSvg(label)}</span>`;
+            syncBadge.className = `${dynPillBase} bg-emerald-500/15 text-emerald-300 border-emerald-500/40`;
         } else if (selectedContract && isClosed) {
-            syncBadge.textContent = snapMeta.hasSnapshot ? 'live overlay' : 'closed replay';
-            syncBadge.className = 'text-[10px] mono px-2 py-0.5 rounded bg-cyan-950/60 text-cyan-200 border border-cyan-500/40';
+            const label = snapMeta.hasSnapshot ? 'live overlay' : 'closed replay';
+            syncBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-indigo-400 shrink-0"></span><span>${escSvg(label)}</span>`;
+            syncBadge.className = `${dynPillBase} bg-indigo-500/15 text-indigo-300 border-indigo-500/40`;
         } else {
             syncBadge.textContent = 'live parms.ini';
-            syncBadge.className = 'text-[10px] mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700';
+            syncBadge.className = staticTagCls;
         }
     }
 
@@ -4158,14 +4171,14 @@ function renderDynamicExitRulesModal() {
                 <span class="text-[9.5px] px-1.5 py-0.5 rounded border font-bold bg-amber-500/15 text-amber-200 border-amber-500/40" title="${escSvg(diffTooltip)}">
                     PARMS: ${escSvg((snapMeta.timingLabel || 'AT-TRADE').toUpperCase())}${snapMeta.snapId ? ` #${escSvg(snapMeta.snapId.slice(0, 8))}` : ''}
                 </span>
-                ${parmDiffs.length ? `<button type="button" onclick="setDynamicExitMapParmsSource('live')" class="text-[9.5px] px-1.5 py-0.5 rounded border bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-200 border-cyan-500/40 font-semibold transition" title="${escSvg(diffTooltip)}">${parmDiffs.length} changed vs Live &rarr;</button>` : ''}
+                ${parmDiffs.length ? `<button type="button" onclick="setDynamicExitMapParmsSource('live')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer" title="${escSvg(diffTooltip)}">${parmDiffs.length} changed vs Live &rarr;</button>` : ''}
             `;
         } else if (snapMeta.hasSnapshot) {
             parmsSourceBadgeHtml = `
-                <span class="text-[9.5px] px-1.5 py-0.5 rounded border font-bold bg-cyan-500/15 text-cyan-200 border-cyan-500/40">
+                <span class="text-[9.5px] px-1.5 py-0.5 rounded border font-bold bg-indigo-500/15 text-indigo-200 border-indigo-500/40">
                     PARMS: ACTIVE parms.ini${isClosed ? ' (WHAT-IF)' : ''}
                 </span>
-                ${parmDiffs.length ? `<button type="button" onclick="setDynamicExitMapParmsSource('trade')" class="text-[9.5px] px-1.5 py-0.5 rounded border bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 border-amber-500/40 font-semibold transition">&larr; View At-Trade (${parmDiffs.length} diff)</button>` : ''}
+                ${parmDiffs.length ? `<button type="button" onclick="setDynamicExitMapParmsSource('trade')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">&larr; View At-Trade (${parmDiffs.length} diff)</button>` : ''}
             `;
         } else {
             parmsSourceBadgeHtml = `
@@ -4199,7 +4212,7 @@ function renderDynamicExitRulesModal() {
                     <span>P/L: <strong class="${pnlCls}">${pnlP !== null ? (pnlP >= 0 ? '+' : '') + pnlP.toFixed(2) + '%' : '--'}${pnlD !== null ? ' (' + fmtSignedDollars(pnlD) + ')' : ''}</strong></span>
                     <span>Peak: <strong class="text-emerald-300">${peakP !== null ? (peakP >= 0 ? '+' : '') + peakP.toFixed(2) + '%' : '--'}</strong></span>
                     <span>DD: <strong class="text-amber-300">-${ddP !== null ? ddP.toFixed(2) : '0.00'}%</strong></span>
-                    <span>Adapt: <strong class="text-cyan-300">x${mult.toFixed(2)}</strong></span>
+                    <span>Adapt: <strong class="text-slate-100">x${mult.toFixed(2)}</strong></span>
                 </div>
             </div>
         `;
@@ -4211,7 +4224,7 @@ function renderDynamicExitRulesModal() {
     const svgHtml = _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn, svgFooterSource);
 
     // Helper for crisp parameter tags showing exact parms.ini key=<current value>
-    const pTag = (name, val) => `<span class="text-slate-400 mono">(${escSvg(name)}=<span class="text-cyan-300 font-semibold">${escSvg(val)}</span>)</span>`;
+    const pTag = (name, val) => `<span class="text-slate-400 mono">(${escSvg(name)}=<span class="text-indigo-300 font-semibold">${escSvg(val)}</span>)</span>`;
     const forecastsVal = (Array.isArray(cfg.allowed_forecasts) && cfg.allowed_forecasts.length)
         ? cfg.allowed_forecasts.join(',')
         : 'none';
@@ -4349,7 +4362,7 @@ function renderDynamicExitRulesModal() {
     // Auto-detected parms.ini diagnostics
     const diagNotes = [];
     if (parmDiffs.length && selectedContract) {
-        const diffChips = parmDiffs.map((d) => `<code>${escSvg(d.key)}: <span class="text-amber-300">${escSvg(d.tradeVal)}</span> &rarr; <span class="text-cyan-300">${escSvg(d.liveVal)}</span></code>`).join(' · ');
+        const diffChips = parmDiffs.map((d) => `<code>${escSvg(d.key)}: <span class="text-amber-300">${escSvg(d.tradeVal)}</span> &rarr; <span class="text-indigo-300">${escSvg(d.liveVal)}</span></code>`).join(' · ');
         diagNotes.push({
             cls: 'border-indigo-500/45 bg-indigo-950/25 text-indigo-100',
             html: `<strong>Parms changed since trade (${parmDiffs.length} diff${parmDiffs.length === 1 ? '' : 's'}, At-Trade &rarr; Current Live):</strong> ${diffChips}`,
@@ -4369,7 +4382,7 @@ function renderDynamicExitRulesModal() {
     if (dynActive && clampedTiers.length) {
         const listStr = clampedTiers.map((t) => `${t[0]}:${t[1]}`).join(', ');
         diagNotes.push({
-            cls: 'border-cyan-500/35 bg-cyan-950/20 text-cyan-100',
+            cls: 'border-indigo-500/35 bg-indigo-950/20 text-indigo-100',
             html: `<strong>Minimum 1.5% drawdown floor active:</strong> Ratchet tier(s) <code>${escSvg(listStr)}</code> in <code>dynamic_ratchet_tiers=${escSvg(cfg.dynamic_ratchet_tiers)}</code> clamp to the <code>1.5%</code> noise floor in <code>dynamic_rules.py</code>.`,
         });
     }
@@ -4415,7 +4428,7 @@ function renderDynamicExitRulesModal() {
                                 <button type="button" onclick="setDynamicExitMapWindow(5)" class="px-1.5 py-0.5 rounded-md font-semibold transition cursor-pointer ${_dynExitMapWindowMin === 5 ? 'bg-indigo-500/25 text-indigo-200 border border-indigo-400/50' : 'text-slate-400 hover:text-slate-200 border border-transparent'}" title="Zoom into the last 5 minutes of 5s ticks">5m</button>
                             </div>
                         ` : ''}
-                        <button id="btnDynExitClosingRule" type="button" onclick="openClosingRulePopup()" class="px-2.5 py-0.5 rounded-lg text-[10px] font-semibold mono transition cursor-pointer whitespace-nowrap border ${selectedContract ? (isClosed ? 'bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border-amber-400/55 shadow-sm' : 'bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-200 border-cyan-400/50') : 'bg-slate-800/80 hover:bg-slate-700 text-slate-300 border-slate-600/80'}" title="Show detailed explanation of the actual closing/selling rule(s) for this contract">Closing rule</button>
+                        <button id="btnDynExitClosingRule" type="button" onclick="openClosingRulePopup()" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer" title="Show detailed exit rule breakdown and trade audit for this contract">Exit Details</button>
                     </div>
                     <div class="flex flex-wrap items-center gap-2.5 text-[10px] mono text-slate-400">
                         ${selectedContract ? `
@@ -4899,8 +4912,8 @@ function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract
             tierCode: 'TIER 3',
             title: 'Dynamic Break-Even Floor',
             loopLabel,
-            badgeCls: 'bg-cyan-500/20 text-cyan-200 border-cyan-400/60',
-            borderCls: 'border-cyan-500/50 bg-cyan-950/20',
+            badgeCls: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/60',
+            borderCls: 'border-indigo-500/50 bg-indigo-950/20',
             isInferred: false,
             effectiveReason,
             headline: `After peaking at ${fmtPct(effPeak)} (which armed the +${floorPct.toFixed(1)}% Break-Even Floor above +${armPct.toFixed(1)}%), gains pulled back to ${fmtPct(pnlP)} <= +${floorPct.toFixed(1)}% and closed the trade at breakeven+.`,
@@ -5053,12 +5066,12 @@ function _renderClosingRulePopup(ctx, matchedSellLog = null, logLookupStatus = '
 
     const { selectedContract, isClosed, cfg, usingTradeSnapshot, snapMeta, liveDyn } = ctx;
     if (!selectedContract) {
-        if (titleEl) titleEl.textContent = 'Closing Rule Explanation';
+        if (titleEl) titleEl.textContent = 'Exit Details';
         if (subEl) subEl.textContent = 'No contract selected — select an open or closed contract to inspect its exit rules';
         bodyEl.innerHTML = `
             <div class="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2.5 text-slate-300">
                 <div class="font-bold text-white text-sm">No Contract Selected</div>
-                <p class="leading-relaxed text-slate-300">Choose a <strong class="text-amber-300">[CLOSED]</strong> contract from the <strong>Contract:</strong> dropdown at the top of the Dynamic Exit Rules modal to inspect the exact rules that closed/sold it, or pick an <strong class="text-cyan-300">[OPEN]</strong> position to see its currently armed exit guards.</p>
+                <p class="leading-relaxed text-slate-300">Choose a <strong class="text-amber-300">[CLOSED]</strong> contract from the <strong>Contract:</strong> dropdown at the top of the Dynamic Exit Rules modal to inspect the exact rules that closed/sold it, or pick an <strong class="text-indigo-300">[OPEN]</strong> position to see its currently armed exit guards.</p>
                 <div class="pt-2 border-t border-slate-800/80 text-[11px] text-slate-400">
                     Evaluation priority runs strictly top-down: <strong>Tier 0</strong> Friday EOD Flatten &rarr; <strong>Tier 1</strong> Fixed Profit Target &rarr; <strong>Tier 2</strong> Overbought RSI &rarr; <strong>Tier 3</strong> Dynamic Ratchet Trailing Stop &amp; Break-Even &rarr; <strong>Tier 4a</strong> Hard Stop-Loss &rarr; <strong>Tier 4b</strong> Soft Stop-Loss &rarr; <strong>Tier 5</strong> Stagnant Exit.
                 </div>
@@ -5087,7 +5100,7 @@ function _renderClosingRulePopup(ctx, matchedSellLog = null, logLookupStatus = '
 
     if (titleEl) {
         titleEl.textContent = isClosed
-            ? `Closing Rule — ${selectedContract.contract}`
+            ? `Exit Details — ${selectedContract.contract}`
             : `Live Exit Watch — ${selectedContract.contract} (Open)`;
     }
     if (subEl) {
@@ -5105,7 +5118,7 @@ function _renderClosingRulePopup(ctx, matchedSellLog = null, logLookupStatus = '
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mono text-[11px]">
             <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
                 <div class="text-[10px] text-slate-400 uppercase font-sans">Status</div>
-                <div class="font-bold mt-0.5 ${isClosed ? 'text-amber-300' : 'text-cyan-300'}">${isClosed ? 'CLOSED TRADE' : 'OPEN POSITION'}</div>
+                <div class="font-bold mt-0.5 ${isClosed ? 'text-amber-300' : 'text-indigo-300'}">${isClosed ? 'CLOSED TRADE' : 'OPEN POSITION'}</div>
                 <div class="text-[10px] text-slate-400 mt-0.5">Hold: ${holdM !== null ? fmtDurationMin(holdM) : '--'}</div>
             </div>
             <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
@@ -5132,17 +5145,17 @@ function _renderClosingRulePopup(ctx, matchedSellLog = null, logLookupStatus = '
         const effSl = liveDyn ? safeNum(liveDyn.eff_sl_pct) : cfg.stop_loss_pct;
         bodyEl.innerHTML = `
             ${headerGridHtml}
-            <div class="p-4 rounded-xl border border-cyan-500/45 bg-cyan-950/15 space-y-2">
+            <div class="p-4 rounded-xl border border-indigo-500/45 bg-indigo-950/15 space-y-2">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <div class="flex items-center gap-2">
                         <span class="px-2 py-0.5 rounded border text-[10px] font-bold mono ${sb.cls}">${escSvg(sb.label)}</span>
-                        <span class="text-sm font-bold text-white">Position Still Open — No Closing Rule Has Triggered Yet</span>
+                        <span class="text-sm font-bold text-white">Position Still Open — No Exit Rule Has Triggered Yet</span>
                     </div>
                 </div>
                 <p class="text-slate-300 leading-relaxed">
                     ${selectedContract.contract} is actively held and evaluated every ${cfg.fast_pnl_exit_enabled ? '<strong>5 seconds</strong> (Tiers 0, 1, 3, 4a) and every <strong>1 minute</strong> (all Tiers 0–5)' : '<strong>1 minute</strong> (Tiers 0–5)'}.
                     ${liveDyn && liveDyn.ratchet_armed && peakP !== null && effDd !== null ? ` Dynamic Trailing Stop is <strong class="text-emerald-300">ARMED</strong> (allowing -${effDd.toFixed(2)}% drawdown from +${peakP.toFixed(2)}% peak).` : ''}
-                    ${liveDyn && liveDyn.breakeven_armed ? ` Break-Even Floor is <strong class="text-cyan-300">ARMED at +${cfg.dynamic_breakeven_floor_pct.toFixed(1)}%</strong>.` : ''}
+                    ${liveDyn && liveDyn.breakeven_armed ? ` Break-Even Floor is <strong class="text-indigo-300">ARMED at +${cfg.dynamic_breakeven_floor_pct.toFixed(1)}%</strong>.` : ''}
                     ${effSl > 0 ? ` Soft Stop-Loss watches below <strong class="text-rose-300">-${effSl.toFixed(2)}%</strong> after ${cfg.min_hold_minutes}m grace.` : ''}
                 </p>
             </div>
@@ -5163,7 +5176,7 @@ function _renderClosingRulePopup(ctx, matchedSellLog = null, logLookupStatus = '
     });
 
     const logStatusHtml = logLookupStatus === 'loading'
-        ? `<span class="text-[10px] mono text-cyan-300">Checking option_seller log files...</span>`
+        ? `<span class="text-[10px] mono text-slate-300">Checking option_seller log files...</span>`
         : (matchedSellLog
             ? `<span class="text-[10px] mono text-emerald-300">Matched OptionSeller execution log</span>`
             : `<span class="text-[10px] mono text-slate-500">From recorded contract history</span>`);
@@ -5194,7 +5207,7 @@ function _renderClosingRulePopup(ctx, matchedSellLog = null, logLookupStatus = '
                 ${analysis.checks.map((ch) => `
                     <div class="px-3.5 py-2 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center text-[11px]">
                         <div class="sm:col-span-4 font-semibold text-slate-200">${escSvg(ch.label)}</div>
-                        <div class="sm:col-span-4 mono text-slate-400 text-[10.5px]">Rule: <span class="text-cyan-300">${escSvg(ch.threshold)}</span></div>
+                        <div class="sm:col-span-4 mono text-slate-400 text-[10.5px]">Rule: <span class="text-indigo-300">${escSvg(ch.threshold)}</span></div>
                         <div class="sm:col-span-4 mono flex items-center justify-between gap-2 text-[10.5px]">
                             <span class="text-slate-100">${escSvg(ch.actual)}</span>
                             <span class="px-1.5 py-0.5 rounded border font-bold text-[9px] shrink-0 ${ch.met ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' : 'bg-slate-800 text-slate-400 border-slate-700'}">${ch.met ? 'MET' : 'NO'}</span>
@@ -5215,17 +5228,17 @@ function _renderClosingRulePopup(ctx, matchedSellLog = null, logLookupStatus = '
 
         <!-- Audit Footer: Exact Trigger Reason, Timestamps, Order IDs & Matched Log -->
         <div class="p-3 rounded-xl border border-slate-800 bg-slate-950/75 space-y-1.5 text-[10.5px] mono">
-            <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs">
                 <span class="text-slate-400">Recorded Trigger String:</span>
-                <span class="text-amber-300 break-all">${escSvg(analysis.effectiveReason || '--')}</span>
+                <span class="mono font-semibold text-amber-300 break-all">${escSvg(analysis.effectiveReason || '--')}</span>
             </div>
-            <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs">
                 <span class="text-slate-400">Bought / Sold Time:</span>
-                <span class="text-slate-200">${escSvg(fmtShortLocalTsWithSec(selectedContract.purchased_at_utc))} &rarr; ${escSvg(fmtShortLocalTsWithSec(selectedContract.sold_at_utc))} <span class="text-slate-500">(${escSvg(_fmtEtTimestamp(selectedContract.sold_at_utc))})</span></span>
+                <span class="mono font-semibold text-slate-200">${escSvg(fmtShortLocalTsWithSec(selectedContract.purchased_at_utc))} &rarr; ${escSvg(fmtShortLocalTsWithSec(selectedContract.sold_at_utc))} <span class="text-slate-400">(${escSvg(_fmtEtTimestamp(selectedContract.sold_at_utc))})</span></span>
             </div>
-            <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs">
                 <span class="text-slate-400">Buy / Sell Order IDs:</span>
-                <span class="text-slate-300">${escSvg(selectedContract.buy_order_id || '--')} &rarr; ${escSvg(selectedContract.sell_order_id || '--')}</span>
+                <span class="mono font-semibold text-slate-200 break-all">${escSvg(selectedContract.buy_order_id || '--')} &rarr; ${escSvg(selectedContract.sell_order_id || '--')}</span>
             </div>
             ${matchedSellLog ? `
                 <div class="pt-1.5 mt-1 border-t border-slate-800/80 text-slate-300 space-y-0.5">

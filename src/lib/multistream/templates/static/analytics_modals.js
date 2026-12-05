@@ -199,7 +199,7 @@ function renderFindBestModal() {
     const actPnlPct = safeNum(tr.actual_pnl_pct);
     const actPnlDol = safeNum(tr.actual_pnl_dollars);
     const tradeStatusPill = isOpenTrade
-        ? '<span class="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/40 text-[10px] font-bold uppercase">OPEN POSITION (LIVE)</span>'
+        ? '<span class="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/40 text-[10px] font-bold uppercase">OPEN POSITION (LIVE)</span>'
         : '<span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40 text-[10px] font-bold uppercase">CLOSED TRADE</span>';
 
     const parmsSrc = String(d.parms_source || 'current_parms_fallback');
@@ -220,7 +220,7 @@ function renderFindBestModal() {
                     <button type="button" onclick="setFindBestViewMode('optionchains')" class="${viewBtnCls('optionchains')}">Option Chains Only (${ocPts})</button>
                     <button type="button" onclick="setFindBestViewMode('history')" class="${viewBtnCls('history')}">1m Contract History (${histPts})</button>
                 </div>
-                <span class="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 border border-slate-700 text-[10px]" title="All timestamps displayed in your browser timezone: ${escSvg(browserTzName)}">${escSvg(browserTzAbbr)}</span>
+                <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 text-[10px]" title="All timestamps displayed in your browser timezone: ${escSvg(browserTzName)}">${escSvg(browserTzAbbr)}</span>
             </div>
             <div class="flex flex-wrap items-center gap-3 text-[11px]">
                 <span class="text-slate-400">${isOpenTrade ? 'Current Mark' : 'Actual Exit'}: <strong class="${pctCls(actPnlPct)}">${fmtDol(actPnlDol)} (${fmtPct(actPnlPct)})</strong></span>
@@ -249,7 +249,7 @@ function renderFindBestModal() {
             <div class="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5 space-y-1">
                 <div class="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Total Data Points</div>
                 <div class="text-2xl font-bold text-white">${totalPts}</div>
-                <div class="text-[10.5px] text-slate-400">Chain: <span class="text-amber-300 font-semibold">${Number(view.chain_points_count || 0)}</span> · 1m Bars: <span class="text-cyan-300 font-semibold">${Number(view.history_points_count || 0)}</span></div>
+                <div class="text-[10.5px] text-slate-400">Chain: <span class="text-amber-300 font-semibold">${Number(view.chain_points_count || 0)}</span> · 1m Bars: <span class="text-indigo-300 font-semibold">${Number(view.history_points_count || 0)}</span></div>
                 <div class="text-[10px] text-slate-500">Breakeven: ${Number(view.breakeven_count || 0)} · Hold: ${tr.hold_minutes != null ? escSvg(fmtDurationMin(tr.hold_minutes)) : '--'}</div>
             </div>
 
@@ -303,7 +303,7 @@ function renderFindBestModal() {
                 <span class="text-slate-400 uppercase font-bold mr-1">Peak-Ratchet Ladder:</span>
                 ${ladder.map(t => {
                     const chipCls = t.active
-                        ? 'bg-cyan-500/25 text-cyan-200 border-cyan-400/60 font-bold shadow-sm'
+                        ? 'bg-indigo-500/25 text-indigo-200 border-indigo-400/60 font-bold shadow-sm'
                         : (t.reached
                             ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
                             : 'bg-slate-900/90 text-slate-400 border-slate-800');
@@ -345,7 +345,7 @@ function renderFindBestModal() {
                             <div class="text-[9.5px] text-slate-400">Entry $${fmtNum(tr.entry_price, 2)} · ${isOpenTrade ? 'Mark' : 'Actual'} ${dynReplay.actual_exit_price != null ? '$' + fmtNum(dynReplay.actual_exit_price, 2) : '--'}</div>
                         </div>
                         <div class="rounded bg-slate-950/75 border border-slate-800/90 px-2.5 py-1.5">
-                            <div class="text-[9px] uppercase text-cyan-300 font-bold">Simulated P/L</div>
+                            <div class="text-[9px] uppercase text-indigo-300 font-bold">Simulated P/L</div>
                             <div class="text-sm font-extrabold ${pctCls(dynReplay.sim_pnl_pct)}">${fmtPct(dynReplay.sim_pnl_pct)} <span class="text-xs">(${fmtDol(dynReplay.sim_pnl_dollars)})</span></div>
                             <div class="text-[9.5px] text-slate-400">Peak ${fmtPct(dynReplay.peak_pnl_pct_at_trigger)} · DD -${fmtNum(dynReplay.drawdown_pct_at_trigger, 2)}%</div>
                         </div>
@@ -383,9 +383,9 @@ function renderFindBestModal() {
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 text-[11px]">
                     <div class="rounded-lg bg-slate-950/75 border border-slate-800 p-2.5 space-y-0.5">
-                        <div class="text-[9.5px] uppercase text-cyan-300 font-bold">Dynamic Trailing Stop</div>
+                        <div class="text-[9.5px] uppercase text-indigo-300 font-bold">Dynamic Trailing Stop</div>
                         <div class="text-sm font-bold text-white">+${fmtNum(dyn.eff_ts_activation_pct, 1)}% / -${fmtNum(dyn.eff_ts_drawdown_pct, 2)}%</div>
-                        <div class="text-[10px] text-slate-400">Static: +${fmtNum(dyn.static_ts_activation_pct, 1)}% / -${fmtNum(dyn.static_ts_drawdown_pct, 1)}% · ${dyn.ratchet_armed ? '<span class="text-cyan-300 font-semibold">ARMED</span>' : 'Unarmed'}</div>
+                        <div class="text-[10px] text-slate-400">Static: +${fmtNum(dyn.static_ts_activation_pct, 1)}% / -${fmtNum(dyn.static_ts_drawdown_pct, 1)}% · ${dyn.ratchet_armed ? '<span class="text-emerald-300 font-semibold">ARMED</span>' : 'Unarmed'}</div>
                     </div>
                     <div class="rounded-lg bg-slate-950/75 border border-slate-800 p-2.5 space-y-0.5">
                         <div class="text-[9.5px] uppercase text-rose-300 font-bold">Adaptive Soft Stop-Loss</div>
@@ -431,7 +431,7 @@ function renderFindBestModal() {
     const diagStripHtml = `
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-3 text-[11px] mono">
             <div class="rounded-xl bg-slate-950/60 border border-slate-800 p-3 space-y-1">
-                <div class="text-[10px] uppercase font-bold text-cyan-300">Tier 2 Overbought RSI &amp; Kinematics</div>
+                <div class="text-[10px] uppercase font-bold text-blue-300">Tier 2 Overbought RSI &amp; Kinematics</div>
                 <div class="text-slate-300">Peak RSI: <strong class="text-white">${diag.peak_rsi != null ? fmtNum(diag.peak_rsi, 2) : '--'}</strong> (cfg rsi_high=${fmtNum(liveParams.rsi_high, 1)}) · v=${diag.peak_v != null ? (diag.peak_v >= 0 ? '+' : '') + fmtNum(diag.peak_v, 4) : '--'} · a=${diag.peak_a != null ? (diag.peak_a >= 0 ? '+' : '') + fmtNum(diag.peak_a, 4) : '--'}</div>
                 <div class="text-slate-400">Max RSI in hold: <strong class="text-slate-200">${diag.max_rsi != null ? fmtNum(diag.max_rsi, 2) : '--'}</strong> (P/L at max RSI: <span class="${pctCls(diag.max_rsi_pnl_pct)}">${fmtPct(diag.max_rsi_pnl_pct)}</span>)</div>
                 <div class="text-slate-400">First RSI &ge; ${fmtNum(liveParams.rsi_high, 1)}: ${diag.first_rsi_high_epoch_ms ? `${escSvg(_fmtFindBestLocalTs(diag.first_rsi_high_epoch_ms).short)} (<span class="${pctCls(diag.first_rsi_high_pnl_pct)}">${fmtPct(diag.first_rsi_high_pnl_pct)}</span>)` : '<span class="text-slate-500">Never crossed</span>'}</div>
@@ -564,7 +564,7 @@ function renderFindBestModal() {
                 : (isDynExit ? 'bg-amber-500/15 border-b border-amber-500/40' : 'hover:bg-slate-900/70 border-b border-slate-800/50'));
         const srcBadge = p.source === 'optionchain'
             ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[9.5px] font-bold">CHAIN${p.signal ? '·' + escSvg(p.signal) : ''}</span>`
-            : `<span class="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[9.5px] font-bold">1M BAR</span>`;
+            : `<span class="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 text-[9.5px] font-bold">1M BAR</span>`;
         const tagHtml = [
             isBest ? '<span class="ml-1 px-1 py-0.5 rounded bg-emerald-500/25 text-emerald-200 border border-emerald-400/40 text-[8.5px] font-bold">BEST</span>' : '',
             isWorst ? '<span class="ml-1 px-1 py-0.5 rounded bg-rose-500/25 text-rose-200 border border-rose-400/40 text-[8.5px] font-bold">WORST</span>' : '',
@@ -901,7 +901,7 @@ function renderAnalyzeDayModal() {
             <div class="rounded-xl bg-slate-950/70 border border-slate-800 p-8 text-center mono space-y-2">
                 <div class="text-sm font-bold text-slate-200">No Fully Executed Trades Found for ${escSvg(scopeLabel)}</div>
                 <div class="text-xs text-slate-400">Analyze Day includes closed contracts whose open (buy) and close (sell) both occurred within the selected date range (${escSvg(d.market_tz || 'US/Eastern')}).</div>
-                <div class="text-[11px] text-amber-300 pt-1">Adjust the From / To dates or click a range preset (<strong class="text-cyan-300">Last 7d</strong>, <strong class="text-cyan-300">Last 30d</strong>, <strong class="text-cyan-300">All Trades</strong>) or a trading-day chip above.</div>
+                <div class="text-[11px] text-amber-300 pt-1">Adjust the From / To dates or click a range preset (<strong class="text-slate-200">Last 7d</strong>, <strong class="text-slate-200">Last 30d</strong>, <strong class="text-slate-200">All Trades</strong>) or a trading-day chip above.</div>
             </div>
         `;
         return;
@@ -1018,7 +1018,7 @@ function renderAnalyzeDayModal() {
     } else {
         const parmRows = changed.map(c => `
             <tr class="border-b border-slate-800/60 hover:bg-slate-900/60">
-                <td class="px-3 py-2 text-cyan-300 font-semibold whitespace-nowrap">[${escSvg(c.section)}]</td>
+                <td class="px-3 py-2 text-indigo-300 font-semibold whitespace-nowrap">[${escSvg(c.section)}]</td>
                 <td class="px-3 py-2 text-white font-bold whitespace-nowrap">${escSvg(c.key)}</td>
                 <td class="px-3 py-2 text-right text-slate-400 line-through whitespace-nowrap">${escSvg(fmtVal(c.original))}</td>
                 <td class="px-3 py-2 text-right text-amber-300 font-extrabold whitespace-nowrap">${escSvg(fmtVal(c.recommended))}</td>
@@ -1050,7 +1050,7 @@ function renderAnalyzeDayModal() {
                 <div class="lg:col-span-4 rounded-xl bg-slate-950/80 border border-slate-800 flex flex-col overflow-hidden">
                     <div class="px-3.5 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2">
                         <span class="text-[10.5px] font-bold uppercase text-slate-300">lib/parms.ini Diff Snippet</span>
-                        <button id="btnCopyAnalyzeDayIni" type="button" onclick="copyAnalyzeDayIniSnippet()" class="px-2 py-0.5 rounded bg-amber-600/20 hover:bg-amber-600/40 text-amber-300 border border-amber-500/40 text-[10px] font-semibold transition">Copy INI</button>
+                        <button id="btnCopyAnalyzeDayIni" type="button" onclick="copyAnalyzeDayIniSnippet()" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">Copy INI</button>
                     </div>
                     <pre class="p-3 text-[11px] text-emerald-300 overflow-x-auto flex-1 leading-relaxed whitespace-pre">${escSvg(d.changed_ini_snippet || '')}</pre>
                 </div>
@@ -1130,7 +1130,7 @@ function renderAnalyzeDayModal() {
                 <td class="px-3 py-2 text-right font-extrabold ${valCls(t.delta_dollars)} whitespace-nowrap">${fmtDol(t.delta_dollars)}</td>
                 <td class="px-3 py-2 whitespace-nowrap">${trigBadge}${t.simulated_exit_minutes != null && !isSkipped && t.simulated_trigger !== 'actual_close' ? ` <span class="text-[10px] text-slate-500">+${Number(t.simulated_exit_minutes).toFixed(0)}m</span>` : ''}</td>
                 <td class="px-3 py-2 text-right text-emerald-300/90 whitespace-nowrap">${fmtDol(t.best_peak_pnl_dollars)}</td>
-                ${FINDBEST_ENABLED ? `<td class="px-2.5 py-2 text-right whitespace-nowrap"><button type="button" onclick="openFindBestFromAnalyzeDay(${idx})" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-amber-600/30 text-amber-300 border border-slate-700 hover:border-amber-500/40 text-[10px] font-semibold transition">Find Best &rarr;</button></td>` : ''}
+                ${FINDBEST_ENABLED ? `<td class="px-2.5 py-2 text-right whitespace-nowrap"><button type="button" onclick="openFindBestFromAnalyzeDay(${idx})" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">Find Best &rarr;</button></td>` : ''}
             </tr>
         `;
     }).join('');
@@ -1341,7 +1341,7 @@ function renderStrikeAnalysisModal() {
         insightParts.push(`Current +2 OTM avg +15m: <strong class="${curRow.avg_ret_15m >= 0 ? 'text-emerald-300' : 'text-rose-300'}">${curRow.avg_ret_15m >= 0 ? '+' : ''}${Number(curRow.avg_ret_15m).toFixed(1)}%</strong> (${curRow.win_rate_15m !== null ? `${Number(curRow.win_rate_15m).toFixed(0)}% win` : 'n/a'})`);
     }
     if (best15 && best15.label) {
-        insightParts.push(`Top +15m Strike Rank: <strong class="text-cyan-300">${escSvg(best15.label)}</strong> (<span class="${best15.avg_ret >= 0 ? 'text-emerald-300' : 'text-rose-300'}">${best15.avg_ret >= 0 ? '+' : ''}${Number(best15.avg_ret).toFixed(1)}%</span>)`);
+        insightParts.push(`Top +15m Strike Rank: <strong class="text-indigo-300">${escSvg(best15.label)}</strong> (<span class="${best15.avg_ret >= 0 ? 'text-emerald-300' : 'text-rose-300'}">${best15.avg_ret >= 0 ? '+' : ''}${Number(best15.avg_ret).toFixed(1)}%</span>)`);
     }
     if (bestAct && bestAct.label) {
         insightParts.push(`Top Actual-Exit Rank: <strong class="text-amber-300">${escSvg(bestAct.label)}</strong> (<span class="${bestAct.avg_ret >= 0 ? 'text-emerald-300' : 'text-rose-300'}">${bestAct.avg_ret >= 0 ? '+' : ''}${Number(bestAct.avg_ret).toFixed(1)}%</span>)`);
@@ -1370,7 +1370,7 @@ function renderStrikeAnalysisModal() {
                 <td class="px-2 py-1.5 text-right">${_fmtStrikePct(r.avg_ret_actual)}</td>
                 <td class="px-2 py-1.5 text-right">${_fmtStrikePct(r.avg_ret_peak)}</td>
                 <td class="px-2 py-1.5 text-right text-slate-300">${r.win_rate_15m !== null && r.win_rate_15m !== undefined ? `${Number(r.win_rate_15m).toFixed(0)}%` : '--'}</td>
-                <td class="px-2 py-1.5 text-right text-cyan-300">${r.best_count_15m || 0} / ${r.best_count_actual || 0}</td>
+                <td class="px-2 py-1.5 text-right text-slate-200">${r.best_count_15m || 0} / ${r.best_count_actual || 0}</td>
             </tr>
         `;
     }).join('');
@@ -1383,7 +1383,7 @@ function renderStrikeAnalysisModal() {
             ? `<span class="text-[9.5px] px-1.5 py-0.5 rounded border ${tr.total_pnl_pct >= 0 ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' : 'bg-rose-500/15 text-rose-300 border-rose-500/35'}">${tr.total_pnl_pct >= 0 ? '+' : ''}${Number(tr.total_pnl_pct).toFixed(1)}%</span>`
             : `<span class="text-[9.5px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">Signal</span>`;
         const bestTag = ev.best_rank_15m_label
-            ? `<span class="text-cyan-300">Best 15m: ${escSvg(ev.best_rank_15m_label)}</span>`
+            ? `<span class="text-emerald-300">Best 15m: ${escSvg(ev.best_rank_15m_label)}</span>`
             : `<span class="text-slate-500">${ev.expiry || ''}</span>`;
         return `
             <button type="button" onclick="selectStrikeEvent('${escSvg(ev.event_id)}')" class="w-full text-left p-2.5 rounded-xl border transition ${isSel ? 'bg-indigo-950/50 border-indigo-500/60' : 'bg-slate-950/60 border-slate-800/80 hover:border-slate-700 hover:bg-slate-900/70'}">
@@ -1419,7 +1419,7 @@ function renderStrikeAnalysisModal() {
                 <tr class="border-b border-slate-800/60 ${isPicked ? 'bg-indigo-950/35' : 'hover:bg-slate-900/50'}">
                     <td class="px-2.5 py-2 whitespace-nowrap">
                         <span class="font-semibold ${isPicked ? 'text-indigo-200' : 'text-slate-200'}">${escSvg(c.label)}</span>
-                        ${c.is_matched_contract ? `<div class="text-[9px] text-cyan-300">BOUGHT</div>` : (isPicked ? `<div class="text-[9px] text-indigo-300">CURRENT +2</div>` : '')}
+                        ${c.is_matched_contract ? `<div class="text-[9px] text-emerald-300 font-semibold">BOUGHT</div>` : (isPicked ? `<div class="text-[9px] text-indigo-300">CURRENT +2</div>` : '')}
                         ${isBest15 ? `<span class="inline-block text-[8.5px] px-1 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 mr-1">Best 15m</span>` : ''}
                         ${isBestAct ? `<span class="inline-block text-[8.5px] px-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">Best Exit</span>` : ''}
                     </td>
@@ -1447,7 +1447,7 @@ function renderStrikeAnalysisModal() {
                         <div class="flex flex-wrap items-center gap-2">
                             <span class="text-sm font-bold text-white">${escSvg(activeEv.symbol)}</span>
                             <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">${escSvg(activeEv.timestamp_display || '--')}</span>
-                            <span class="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">Spot $${_fmtStrikeNum(activeEv.spot_price, 2)} (${escSvg(activeEv.spot_source || 'chain')})</span>
+                            <span class="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">Spot $${_fmtStrikeNum(activeEv.spot_price, 2)} (${escSvg(activeEv.spot_source || 'chain')})</span>
                             <span class="text-slate-400">Exp ${escSvg(activeEv.expiry || '--')}</span>
                         </div>
                         <div class="text-[10px] text-slate-400">
@@ -1579,7 +1579,7 @@ function _renderInlineMd(rawText) {
     const codeSpans = [];
     let s = String(rawText || '').replace(/`([^`]+)`/g, (_, code) => {
         const idx = codeSpans.length;
-        codeSpans.push(`<code class="px-1.5 py-0.5 rounded bg-slate-800/90 text-cyan-300 border border-slate-700/70 mono text-[11px]">${_docEsc(code)}</code>`);
+        codeSpans.push(`<code class="px-1.5 py-0.5 rounded bg-slate-800/90 text-indigo-300 border border-slate-700/70 mono text-[11px]">${_docEsc(code)}</code>`);
         return `\u0000CODE${idx}\u0000`;
     });
     s = _docEsc(s);
@@ -1639,18 +1639,18 @@ function renderSafeMarkdown(mdText) {
                 out.push(
                     `<div class="doc-mermaid-block my-3 rounded-xl border border-slate-800 bg-slate-950/90 overflow-hidden">` +
                     `<div class="px-3 py-1.5 bg-slate-900/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">` +
-                    `<div class="flex items-center gap-2"><span class="text-[10px] mono uppercase tracking-wider text-cyan-300 font-semibold">MERMAID</span>` +
+                    `<div class="flex items-center gap-2"><span class="text-[10px] mono uppercase tracking-wider text-indigo-300 font-semibold">MERMAID</span>` +
                     `<span class="doc-mermaid-status text-[10px] mono text-slate-500">rendering diagram...</span></div>` +
                     `<div class="flex flex-wrap items-center gap-1">` +
                     `<div class="doc-mermaid-controls hidden items-center gap-1 mr-1">` +
-                    `<button type="button" data-mermaid-zoom="out" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] mono leading-none transition" title="Zoom Out (-)">&minus;</button>` +
-                    `<span class="doc-mermaid-zoom-label min-w-[42px] text-center text-[10px] mono text-cyan-300 select-none">100%</span>` +
-                    `<button type="button" data-mermaid-zoom="in" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] mono leading-none transition" title="Zoom In (+)">+</button>` +
-                    `<button type="button" data-mermaid-zoom="100" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[10px] mono transition" title="Actual Size (100%)">1:1</button>` +
-                    `<button type="button" data-mermaid-zoom="fit" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[10px] mono transition" title="Fit Diagram to View">Fit</button>` +
-                    `<button type="button" data-mermaid-expand="1" class="doc-mermaid-expand px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 hover:text-white border border-slate-700 text-[10px] mono transition" title="Toggle Fullscreen Diagram">Expand</button>` +
+                    `<button type="button" data-mermaid-zoom="out" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono leading-none transition whitespace-nowrap cursor-pointer" title="Zoom Out (-)">&minus;</button>` +
+                    `<span class="doc-mermaid-zoom-label min-w-[42px] text-center text-[10px] mono text-slate-200 select-none">100%</span>` +
+                    `<button type="button" data-mermaid-zoom="in" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono leading-none transition whitespace-nowrap cursor-pointer" title="Zoom In (+)">+</button>` +
+                    `<button type="button" data-mermaid-zoom="100" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer" title="Actual Size (100%)">1:1</button>` +
+                    `<button type="button" data-mermaid-zoom="fit" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer" title="Fit Diagram to View">Fit</button>` +
+                    `<button type="button" data-mermaid-expand="1" class="doc-mermaid-expand px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer" title="Toggle Fullscreen Diagram">Expand</button>` +
                     `</div>` +
-                    `<button type="button" data-mermaid-toggle="1" class="doc-mermaid-toggle hidden px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[10px] mono transition">Source</button>` +
+                    `<button type="button" data-mermaid-toggle="1" class="doc-mermaid-toggle hidden px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">Source</button>` +
                     `</div>` +
                     `</div>` +
                     `<div class="doc-mermaid-diagram hidden">` +
@@ -1692,7 +1692,7 @@ function renderSafeMarkdown(mdText) {
             const clsMap = {
                 1: 'text-xl font-extrabold text-white mt-2 mb-3 pb-2 border-b border-slate-800',
                 2: 'text-base font-bold text-indigo-200 mt-6 mb-2.5 pb-1.5 border-b border-slate-800/80',
-                3: 'text-sm font-bold text-cyan-200 mt-4 mb-2',
+                3: 'text-sm font-bold text-indigo-200 mt-4 mb-2',
                 4: 'text-xs font-bold uppercase tracking-wider text-slate-300 mt-3.5 mb-1.5',
                 5: 'text-xs font-semibold text-slate-300 mt-3 mb-1',
                 6: 'text-xs font-semibold text-slate-400 mt-2.5 mb-1',
@@ -1725,7 +1725,7 @@ function renderSafeMarkdown(mdText) {
                 qLines.push(lines[i].trim().replace(/^>\s?/, ''));
                 i += 1;
             }
-            out.push(`<blockquote class="my-3 pl-3.5 pr-3 py-2 border-l-2 border-cyan-500/70 bg-slate-900/60 rounded-r-lg text-xs text-slate-300 space-y-1">${qLines.map((q) => `<p>${_renderInlineMd(q)}</p>`).join('')}</blockquote>`);
+            out.push(`<blockquote class="my-3 pl-3.5 pr-3 py-2 border-l-2 border-indigo-500/70 bg-slate-900/60 rounded-r-lg text-xs text-slate-300 space-y-1">${qLines.map((q) => `<p>${_renderInlineMd(q)}</p>`).join('')}</blockquote>`);
             continue;
         }
 
@@ -2154,15 +2154,15 @@ function renderDocsContent(anchorToScroll = '') {
     if (rawBtn) {
         rawBtn.textContent = _docsRawMode ? 'Rendered' : 'Raw MD';
         rawBtn.className = _docsRawMode
-            ? 'px-2.5 py-1 rounded-lg bg-indigo-600/30 text-indigo-200 border border-indigo-500/50 text-[11px] font-semibold transition'
-            : 'px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-semibold transition';
+            ? 'px-2 py-0.5 rounded bg-cyan-500/30 text-white border border-cyan-400/60 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer'
+            : 'px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer';
     }
     if (!pane) return;
     if (!_docsActiveId) {
         pane.innerHTML = `<div class="max-w-2xl mx-auto py-10 text-center space-y-2">
             <div class="text-sm font-semibold text-slate-200">No Markdown documentation files found</div>
-            <p class="text-xs text-slate-400">Place <span class="mono text-cyan-300">README.md</span> and <span class="mono text-cyan-300">docs/*.md</span> (including <span class="mono text-cyan-300">docs/CHANGELOG.md</span>) inside the application directory on the server running <span class="mono text-slate-200">multiStreamRSI.py</span>:</p>
-            <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 mono text-[11px] text-cyan-300 break-all">${_docEsc(_docsRootPath || '(unresolved)')}</div>
+            <p class="text-xs text-slate-400">Place <span class="mono text-slate-200">README.md</span> and <span class="mono text-slate-200">docs/*.md</span> (including <span class="mono text-slate-200">docs/CHANGELOG.md</span>) inside the application directory on the server running <span class="mono text-slate-200">multiStreamRSI.py</span>:</p>
+            <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 mono text-[11px] text-indigo-300 break-all">${_docEsc(_docsRootPath || '(unresolved)')}</div>
         </div>`;
         return;
     }
