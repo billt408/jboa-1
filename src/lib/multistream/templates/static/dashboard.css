@@ -29,7 +29,7 @@ code, pre, .mono { font-family: 'JetBrains Mono', monospace; }
 #dynExitMapBody.dyn-has-highlight .dyn-svg-item.is-dyn-highlighted .dyn-thresh-line { stroke-width: 3.1px !important; }
 #dynExitMapBody.dyn-has-highlight .dyn-svg-item.is-dyn-highlighted .dyn-thresh-connector { stroke-opacity: 1 !important; stroke-width: 2.1px !important; }
 #dynExitMapBody.dyn-has-highlight .dyn-svg-item.is-dyn-highlighted .dyn-thresh-badge { stroke-width: 2.2px !important; }
-#dynExitMapBody.dyn-has-highlight .dyn-svg-item.is-dyn-highlighted .dyn-zone-rect { fill-opacity: 0.28 !important; stroke-opacity: 0.95 !important; stroke-width: 1.9px !important; }
+#dynExitMapBody.dyn-has-highlight .dyn-svg-item.is-dyn-highlighted .dyn-zone-rect { fill-opacity: 0.40 !important; stroke-opacity: 0.95 !important; stroke-width: 1.9px !important; }
 #dynExitMapBody.dyn-has-highlight .dyn-svg-item.is-dyn-highlighted .dyn-be-arc { stroke-width: 2.5px !important; }
 #dynExitMapBody.dyn-has-highlight .dyn-svg-item.is-dyn-primary { opacity: 1; filter: drop-shadow(0 0 10px var(--dyn-glow, rgba(56, 189, 248, 0.95))); }
 #dynExitMapBody.dyn-has-highlight .dyn-svg-item.is-dyn-primary .dyn-thresh-line { stroke-width: 3.6px !important; }

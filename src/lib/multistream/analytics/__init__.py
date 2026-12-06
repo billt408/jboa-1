@@ -41,6 +41,9 @@ from lib.multistream.analytics.option_logs import (
     read_option_analysis_logs,
     read_option_trade_log_details,
 )
+from lib.multistream.analytics.ratchet_analysis import (
+    analyze_day_ratchet,
+)
 from lib.multistream.analytics.strike_analysis import (
     _CHAIN_TZ_ABBR_MAP,
     _MINUTE_KINEMATICS_CACHE,
@@ -118,6 +121,7 @@ __all__ = [
     "_simulate_trade_with_parms",
     "_synthesize_optimal_day_parms",
     "_write_png_file_atomic",
+    "analyze_day_ratchet",
     "analyze_day_trades",
     "analyze_findbest_contract",
     "analyze_option_chain_strikes",

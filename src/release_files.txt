@@ -7,6 +7,82 @@
 #   [vX.Y.Z] YYYY-MM-DD
 #   relative/path/to/file
 
+[v0.1.113] 2026-12-05
+multiStreamRSI.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/analytics_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.112] 2026-12-05
+multiStreamRSI.py
+lib/multistream/analytics/ratchet_analysis.py
+lib/multistream/templates/static/analytics_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.111] 2026-12-05
+multiStreamRSI.py
+lib/multistream/templates/static/dashboard.css
+lib/multistream/templates/static/charts.js
+lib/multistream/templates/static/trade_modals.js
+lib/multistream/templates/static/analytics_modals.js
+docs/CHANGELOG.md
+
+[v0.1.110] 2026-12-05
+multiStreamRSI.py
+lib/multistream/analytics/ratchet_analysis.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/trade_modals.js
+lib/multistream/templates/static/analytics_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.109] 2026-12-05
+multiStreamRSI.py
+lib/multistream/templates/static/analytics_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.108] 2026-12-05
+multiStreamRSI.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/analytics_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.107] 2026-12-05
+multiStreamRSI.py
+lib/multistream/analytics/ratchet_analysis.py
+lib/multistream/templates/static/analytics_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.106] 2026-12-05
+multiStreamRSI.py
+lib/multistream/analytics/ratchet_analysis.py
+lib/multistream/templates/static/analytics_modals.js
+docs/CHANGELOG.md
+
+[v0.1.105] 2026-12-05
+multiStreamRSI.py
+lib/multistream/analytics/__init__.py
+lib/multistream/analytics/ratchet_analysis.py
+lib/multistream/web/admin_server.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/analytics_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CONFIGURATION_AND_API_REFERENCE.md
+docs/CHANGELOG.md
+
+[v0.1.104] 2026-12-05
+multiStreamRSI.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/app.js
+lib/multistream/templates/static/trade_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
 [v0.1.103] 2026-12-05
 multiStreamRSI.py
 lib/multistream/web/admin_server.py

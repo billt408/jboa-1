@@ -32,6 +32,7 @@ from pathlib import Path
 from lib.multistream import config as _cfg
 from lib.multistream.analytics import (
     _parse_option_log_bound_epoch,
+    analyze_day_ratchet,
     analyze_day_trades,
     analyze_findbest_contract,
     analyze_option_chain_strikes,
@@ -932,6 +933,42 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     from_date_str=raw_from,
                     to_date_str=raw_to,
                     list_dates_only=list_only,
+                )
+                return jsonify(status="ok", run_id=_get_run_id(), **result), 200
+            except ValueError as exc:
+                return jsonify(status="error", message=str(exc)), 400
+            except Exception as exc:
+                return jsonify(status="error", message=str(exc)), 500
+
+        @app.get("/api/analyze-ratchet")
+        def get_analyze_ratchet():
+            if not _cfg.ANALYZE_DAY_ENABLED:
+                return (
+                    jsonify(
+                        status="error",
+                        message="Analyze Day is disabled ([dashboard] analyze_day=false)",
+                    ),
+                    403,
+                )
+            try:
+                raw_date = str(request.args.get("date") or "").strip()
+                raw_from = str(
+                    request.args.get("from") or request.args.get("from_date") or ""
+                ).strip()
+                raw_to = str(
+                    request.args.get("to") or request.args.get("to_date") or ""
+                ).strip()
+                raw_scope = str(request.args.get("scope") or "trades_only").strip().lower()
+                if raw_scope not in {"trades_only", "all_contract_data"}:
+                    raise ValueError(
+                        f"Invalid scope {raw_scope!r}; expected 'trades_only' or 'all_contract_data'."
+                    )
+                result = analyze_day_ratchet(
+                    coordinator=self.coordinator,
+                    date_str=raw_date,
+                    from_date_str=raw_from,
+                    to_date_str=raw_to,
+                    scope=raw_scope,
                 )
                 return jsonify(status="ok", run_id=_get_run_id(), **result), 200
             except ValueError as exc:

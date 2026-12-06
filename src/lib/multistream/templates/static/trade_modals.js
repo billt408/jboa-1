@@ -332,11 +332,44 @@ async function openOptionDrilldown(mode = 'buyer', focusContract = null) {
 
 let _openActionMenuId = null;
 
+function _positionFloatingActionMenu(menu) {
+    if (!menu || menu.classList.contains('hidden')) return;
+    if (menu.getAttribute('data-action-menu-float') !== 'true') return;
+    const wrap = menu.parentElement;
+    const trigger = wrap ? wrap.querySelector('[aria-haspopup="menu"]') : null;
+    if (!trigger || typeof trigger.getBoundingClientRect !== 'function') return;
+    const rect = trigger.getBoundingClientRect();
+    menu.style.position = 'fixed';
+    menu.style.zIndex = '120';
+    menu.style.marginTop = '0px';
+    const menuH = menu.offsetHeight || 132;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const openUp = spaceBelow < (menuH + 12) && rect.top > (menuH + 12);
+    menu.style.right = Math.max(8, window.innerWidth - rect.right) + 'px';
+    menu.style.left = 'auto';
+    if (openUp) {
+        menu.style.top = 'auto';
+        menu.style.bottom = Math.max(8, window.innerHeight - rect.top + 6) + 'px';
+    } else {
+        menu.style.top = Math.max(8, Math.min(window.innerHeight - menuH - 8, rect.bottom + 6)) + 'px';
+        menu.style.bottom = 'auto';
+    }
+}
+
 function closeAllActionMenus() {
     _openActionMenuId = null;
     if (typeof document === 'undefined' || !document.querySelectorAll) return;
     document.querySelectorAll('[data-action-menu]').forEach((el) => {
         el.classList.add('hidden');
+        if (el.getAttribute('data-action-menu-float') === 'true') {
+            el.style.position = '';
+            el.style.zIndex = '';
+            el.style.top = '';
+            el.style.bottom = '';
+            el.style.left = '';
+            el.style.right = '';
+            el.style.marginTop = '';
+        }
     });
     document.querySelectorAll('[aria-haspopup="menu"]').forEach((btn) => {
         btn.setAttribute('aria-expanded', 'false');
@@ -355,6 +388,7 @@ function toggleActionMenu(menuId, evt) {
         const wrap = menu.parentElement;
         const trigger = wrap ? wrap.querySelector('[aria-haspopup="menu"]') : null;
         if (trigger) trigger.setAttribute('aria-expanded', 'true');
+        _positionFloatingActionMenu(menu);
     }
 }
 
@@ -373,6 +407,22 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
             closeAllActionMenus();
         }
     });
+    window.addEventListener('resize', () => {
+        if (!_openActionMenuId) return;
+        const openEl = document.getElementById(_openActionMenuId);
+        if (openEl && openEl.getAttribute('data-action-menu-float') === 'true') {
+            _positionFloatingActionMenu(openEl);
+        }
+    });
+    window.addEventListener('scroll', (evt) => {
+        if (!_openActionMenuId) return;
+        const openEl = document.getElementById(_openActionMenuId);
+        if (!openEl || openEl.getAttribute('data-action-menu-float') !== 'true') return;
+        const scroller = evt && evt.target;
+        if (scroller === document || scroller === window || (scroller && typeof scroller.contains === 'function' && scroller.contains(openEl))) {
+            closeAllActionMenus();
+        }
+    }, true);
 }
 
 function closeOptionDrilldown() {
@@ -2698,7 +2748,7 @@ async function fetchOptionLedgerLogsForItem(selectedItem, allChartPts, renderKey
 // =========================================================================================
 // LIVE DYNAMIC EXIT RULES & ACTIVE parms.ini POSITIONING MAP MODAL
 // =========================================================================================
-let _dynExitMapSelectedTarget = null; // 'open:<contract>' | 'closed:<trade_id>' | '__rules_only__'
+let _dynExitMapSelectedTarget = null; // 'open:<contract>' | 'closed:<trade_id>' | 'ratchet:<id>' | '__rules_only__'
 let _dynExitMapLastContractTarget = null; // remembers last real contract when user switches to/from thresholds-only
 let _dynExitMapParmsSource = 'auto';  // 'auto' | 'trade' | 'live'
 let _dynExitMapResolution = '1m';     // '1m' | '5s'
@@ -2707,6 +2757,8 @@ let _dynExitMapHoverState = null;
 let _dynExitMapActiveHoverIdx = null;
 let _dynExitMapLinkHover = null;
 let _dynExitMapLinkPinned = null;
+let _dynExitMapReturnState = null;    // { modalId: string, label: string } | null
+let _dynExitRatchetPreviewTarget = null; // synthetic preview trajectory from Analyze - Ratchet
 const _dynExitParmsSnapshotCache = {}; // snapId -> { status: 'loading'|'loaded'|'missing', snapshot: obj|null }
 
 function _parseIniBool(val, fallback) {
@@ -2952,7 +3004,46 @@ function setDynamicExitMapParmsSource(mode) {
     renderDynamicExitRulesModal();
 }
 
-async function openDynamicExitRulesModal(targetKey = null) {
+function setDynamicExitRatchetPreviewTarget(previewObj) {
+    _dynExitRatchetPreviewTarget = (previewObj && typeof previewObj === 'object' && previewObj.val)
+        ? previewObj
+        : null;
+}
+
+function _dynExitSyncBackButton() {
+    const btn = document.getElementById('btnDynExitBackToOrigin');
+    const lbl = document.getElementById('btnDynExitBackToOriginLabel');
+    if (!btn) return;
+    if (_dynExitMapReturnState && _dynExitMapReturnState.modalId) {
+        if (lbl) lbl.textContent = _dynExitMapReturnState.label || 'Back to Ratchet Chart';
+        btn.classList.remove('hidden');
+    } else {
+        btn.classList.add('hidden');
+    }
+}
+
+function returnFromDynamicExitRulesModal() {
+    const ret = _dynExitMapReturnState ? { ..._dynExitMapReturnState } : null;
+    closeDynamicExitRulesModal();
+    if (ret && ret.modalId) {
+        const originModal = document.getElementById(ret.modalId);
+        if (originModal) originModal.classList.remove('hidden');
+    }
+}
+
+async function openDynamicExitRulesModal(targetKey = null, opts = null) {
+    const optObj = (opts && typeof opts === 'object') ? opts : {};
+    if (optObj.returnToModalId) {
+        _dynExitMapReturnState = {
+            modalId: String(optObj.returnToModalId),
+            label: String(optObj.returnLabel || 'Back to Ratchet Chart'),
+        };
+    } else if (!optObj.preserveReturn) {
+        _dynExitMapReturnState = null;
+    }
+    if (!optObj.preservePreview) {
+        _dynExitRatchetPreviewTarget = null;
+    }
     if (targetKey) {
         _dynExitMapSelectedTarget = targetKey;
         if (targetKey !== '__rules_only__') _dynExitMapLastContractTarget = targetKey;
@@ -2960,6 +3051,7 @@ async function openDynamicExitRulesModal(targetKey = null) {
     } else if (_dynExitMapSelectedTarget === '__rules_only__') {
         _dynExitMapSelectedTarget = _dynExitMapLastContractTarget || null;
     }
+    _dynExitSyncBackButton();
     const modal = document.getElementById('dynamicExitRulesModal');
     if (!modal) return;
     modal.classList.remove('hidden');
@@ -2998,7 +3090,9 @@ function closeDynamicExitRulesModal() {
     _dynExitMapActiveHoverIdx = null;
     _dynExitMapLinkHover = null;
     _dynExitMapLinkPinned = null;
-    _dynExitPanicBanner = null;
+    _dynExitMapReturnState = null;
+    _dynExitRatchetPreviewTarget = null;
+    _dynExitSyncBackButton();
     _ohShitTargetContract = null;
 }
 
@@ -3262,7 +3356,7 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
     if (ptBlocksDynamic) {
         const yPt = yOf(cfg.profit_target_pct);
         els.push(`<g class="dyn-svg-item" data-dyn-tiers="tier1" data-dyn-item-id="zone_pt_wall" data-dyn-label="Profit Target Wall Zone" data-dyn-detail="P/L above +${cfg.profit_target_pct}% blocked by Tier 1" data-dyn-color="#f59e0b" style="pointer-events:none;--dyn-glow:rgba(245,158,11,0.65);">
-            <rect class="dyn-zone-rect" x="${PX0 + 1}" y="${PY_TOP + 1}" width="${PX1 - PX0 - 2}" height="${Math.max(0, yPt - PY_TOP - 1).toFixed(1)}" fill="#f59e0b" fill-opacity="0.065"/>
+            <rect class="dyn-zone-rect" x="${PX0 + 1}" y="${PY_TOP + 1}" width="${PX1 - PX0 - 2}" height="${Math.max(0, yPt - PY_TOP - 1).toFixed(1)}" fill="#f59e0b" fill-opacity="0.17"/>
         </g>`);
     }
     const graceVisible = cfg.stop_loss_enabled && cfg.min_hold_minutes > minHoldX;
@@ -3271,10 +3365,10 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
         const graceLabel = `${minHoldX > 0 ? Math.round(minHoldX) : 0}-${cfg.min_hold_minutes}m GRACE`;
         const graceDetail = `min_hold_minutes=${cfg.min_hold_minutes} (delays Tier 4a Hard & Tier 4b Soft Stop-Loss)`;
         els.push(`<g class="dyn-svg-item" data-dyn-interactive="true" data-dyn-tiers="tier4a,tier4b" data-dyn-sub="grace" data-dyn-item-id="zone_grace" data-dyn-label="${escSvg(graceLabel)}" data-dyn-detail="${escSvg(graceDetail)}" data-dyn-color="#818cf8" style="--dyn-glow:rgba(129,140,248,0.85);" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)">
-            <rect class="dyn-zone-rect" style="pointer-events:none;" x="${PX0 + 1}" y="${y0.toFixed(1)}" width="${(graceX - PX0 - 1).toFixed(1)}" height="${(PY_BOT - y0 - 1).toFixed(1)}" fill="#6366f1" fill-opacity="0.13"/>
+            <rect class="dyn-zone-rect" style="pointer-events:none;" x="${PX0 + 1}" y="${y0.toFixed(1)}" width="${(graceX - PX0 - 1).toFixed(1)}" height="${(PY_BOT - y0 - 1).toFixed(1)}" fill="#6366f1" fill-opacity="0.22"/>
             <line style="pointer-events:stroke;" x1="${graceX.toFixed(1)}" y1="${y0.toFixed(1)}" x2="${graceX.toFixed(1)}" y2="${PY_BOT}" stroke="transparent" stroke-width="9"/>
-            <line class="dyn-thresh-line" style="pointer-events:none;" x1="${graceX.toFixed(1)}" y1="${y0.toFixed(1)}" x2="${graceX.toFixed(1)}" y2="${PY_BOT}" stroke="#818cf8" stroke-width="1.2" stroke-dasharray="4,3"/>
-            <rect class="dyn-thresh-badge" x="${PX0 + 3}" y="${PY_BOT - 30}" width="114" height="27" rx="4" fill="#1e1b4b" fill-opacity="0.82" stroke="#6366f1" stroke-opacity="0.65" stroke-width="1"/>
+            <line class="dyn-thresh-line" style="pointer-events:none;" x1="${graceX.toFixed(1)}" y1="${y0.toFixed(1)}" x2="${graceX.toFixed(1)}" y2="${PY_BOT}" stroke="#818cf8" stroke-width="1.3" stroke-dasharray="4,3"/>
+            <rect class="dyn-thresh-badge" x="${PX0 + 3}" y="${PY_BOT - 30}" width="114" height="27" rx="4" fill="#1e1b4b" fill-opacity="0.88" stroke="#6366f1" stroke-opacity="0.78" stroke-width="1"/>
             <text x="${PX0 + 8}" y="${PY_BOT - 18}" fill="#a5b4fc" font-size="9.2" font-weight="700" font-family="ui-monospace, monospace">${escSvg(graceLabel)}</text>
             <text x="${PX0 + 8}" y="${PY_BOT - 7}" fill="#818cf8" font-size="8.2" font-family="ui-monospace, monospace">min_hold_minutes=${cfg.min_hold_minutes}</text>
         </g>`);
@@ -3284,11 +3378,11 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
         const yHard = cfg.stop_loss_hard_pct > 0 ? yOf(-cfg.stop_loss_hard_pct) : PY_BOT;
         const slStartX = graceVisible ? Math.min(PLOT_X_MAX - 24, Math.max(PX0 + 48, xOfMin(cfg.min_hold_minutes))) : PX0 + 1;
         els.push(`<g class="dyn-svg-item" data-dyn-tiers="tier4b" data-dyn-item-id="zone_sl_soft" data-dyn-label="SOFT Stop-Loss Zone" data-dyn-detail="P/L below -${cfg.stop_loss_pct}%" data-dyn-color="#fb7185" style="pointer-events:none;--dyn-glow:rgba(251,113,133,0.65);">
-            <rect class="dyn-zone-rect" x="${slStartX.toFixed(1)}" y="${ySl.toFixed(1)}" width="${(PX1 - slStartX - 1).toFixed(1)}" height="${Math.max(0, yHard - ySl).toFixed(1)}" fill="#f43f5e" fill-opacity="0.08"/>
+            <rect class="dyn-zone-rect" x="${slStartX.toFixed(1)}" y="${ySl.toFixed(1)}" width="${(PX1 - slStartX - 1).toFixed(1)}" height="${Math.max(0, yHard - ySl).toFixed(1)}" fill="#f43f5e" fill-opacity="0.17"/>
         </g>`);
         if (cfg.stop_loss_hard_pct > 0) {
             els.push(`<g class="dyn-svg-item" data-dyn-tiers="tier4a" data-dyn-item-id="zone_sl_hard" data-dyn-label="HARD Stop-Loss Zone" data-dyn-detail="P/L below -${cfg.stop_loss_hard_pct}%" data-dyn-color="#ef4444" style="pointer-events:none;--dyn-glow:rgba(239,68,68,0.75);">
-                <rect class="dyn-zone-rect" x="${slStartX.toFixed(1)}" y="${yHard.toFixed(1)}" width="${(PX1 - slStartX - 1).toFixed(1)}" height="${Math.max(0, PY_BOT - yHard - 1).toFixed(1)}" fill="#dc2626" fill-opacity="0.17"/>
+                <rect class="dyn-zone-rect" x="${slStartX.toFixed(1)}" y="${yHard.toFixed(1)}" width="${(PX1 - slStartX - 1).toFixed(1)}" height="${Math.max(0, PY_BOT - yHard - 1).toFixed(1)}" fill="#dc2626" fill-opacity="0.28"/>
             </g>`);
         }
     }
@@ -3300,10 +3394,10 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
         const stPillX = PLOT_X_MAX - stPillW - 3;
         const stPillY = yStHi + 2;
         els.push(`<g class="dyn-svg-item" data-dyn-interactive="true" data-dyn-tiers="tier5" data-dyn-item-id="zone_stagnant" data-dyn-label="Stagnant Zone (${cfg.stagnant_exit_min_pnl_pct}%..+${cfg.stagnant_exit_max_pnl_pct}%)" data-dyn-detail="${escSvg(stLabel)}" data-dyn-color="#94a3b8" style="--dyn-glow:rgba(148,163,184,0.8);" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)">
-            <rect class="dyn-zone-rect" style="pointer-events:none;" x="${PX0 + 1}" y="${yStHi.toFixed(1)}" width="${(PLOT_X_MAX - PX0).toFixed(1)}" height="${Math.max(2, yStLo - yStHi).toFixed(1)}" fill="#64748b" fill-opacity="0.11" stroke="#64748b" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="3,3"/>
+            <rect class="dyn-zone-rect" style="pointer-events:none;" x="${PX0 + 1}" y="${yStHi.toFixed(1)}" width="${(PLOT_X_MAX - PX0).toFixed(1)}" height="${Math.max(2, yStLo - yStHi).toFixed(1)}" fill="#64748b" fill-opacity="0.21" stroke="#94a3b8" stroke-opacity="0.65" stroke-width="1.1" stroke-dasharray="3,3"/>
             <line style="pointer-events:stroke;" x1="${PX0 + 1}" y1="${yStHi.toFixed(1)}" x2="${PLOT_X_MAX}" y2="${yStHi.toFixed(1)}" stroke="transparent" stroke-width="7"/>
             <line style="pointer-events:stroke;" x1="${PX0 + 1}" y1="${yStLo.toFixed(1)}" x2="${PLOT_X_MAX}" y2="${yStLo.toFixed(1)}" stroke="transparent" stroke-width="7"/>
-            <rect class="dyn-thresh-badge" x="${stPillX.toFixed(1)}" y="${stPillY.toFixed(1)}" width="${stPillW.toFixed(1)}" height="16" rx="3.5" fill="#0f172a" fill-opacity="0.88" stroke="#64748b" stroke-opacity="0.6" stroke-width="0.9"/>
+            <rect class="dyn-thresh-badge" x="${stPillX.toFixed(1)}" y="${stPillY.toFixed(1)}" width="${stPillW.toFixed(1)}" height="16" rx="3.5" fill="#0f172a" fill-opacity="0.90" stroke="#64748b" stroke-opacity="0.72" stroke-width="0.9"/>
             <text x="${(PLOT_X_MAX - 8).toFixed(1)}" y="${(stPillY + 11.2).toFixed(1)}" text-anchor="end" fill="#cbd5e1" font-size="8.3" font-family="ui-monospace, monospace">${escSvg(stLabel)}</text>
         </g>`);
     }
@@ -3925,24 +4019,10 @@ function _applyDynExitMapLinkedHighlight() {
     }
 }
 
-function renderDynamicExitRulesModal() {
-    const modal = document.getElementById('dynamicExitRulesModal');
-    const body = document.getElementById('dynExitMapBody');
-    const selEl = document.getElementById('dynExitMapContractSelect');
-    const modeBadge = document.getElementById('dynExitMapModeBadge');
-    const syncBadge = document.getElementById('dynExitMapSyncBadge');
-    const subtitleEl = document.getElementById('dynExitMapSubtitle');
-    const btnTrade = document.getElementById('btnDynExitParmsTrade');
-    const btnLive = document.getElementById('btnDynExitParmsLive');
-    if (!modal || !body || modal.classList.contains('hidden')) return;
-
-    const liveCfg = _resolveActiveExitRulesConfig();
-    const os = latestOptionSellerStatus || {};
+function _buildDynExitTargetOptions() {
     const hist = latestOptionHistory || { open_contracts: [], closed_contracts: [] };
     const openList = hist.open_contracts || [];
     const closedList = hist.closed_contracts || [];
-
-    // Build contract dropdown options (Open first, then Closed, plus Rules Only)
     const opts = [];
     openList.forEach((c) => {
         const pnl = safeNum(c.pnl_pct);
@@ -3962,16 +4042,48 @@ function renderDynamicExitRulesModal() {
             isClosed: true,
         });
     });
-
-    // Resolve active selection cleanly without locking into rules-only before /api/option-history arrives
-    let activeOpt = opts.find((o) => o.val === _dynExitMapSelectedTarget) || null;
-    if (!activeOpt && _dynExitMapSelectedTarget !== '__rules_only__') {
-        activeOpt = opts[0] || null;
-        if (activeOpt) {
-            _dynExitMapSelectedTarget = activeOpt.val;
+    if (_dynExitRatchetPreviewTarget && _dynExitRatchetPreviewTarget.val) {
+        const pv = _dynExitRatchetPreviewTarget;
+        if (!opts.some((o) => o.val === pv.val)) {
+            opts.unshift(pv);
         }
     }
+    return opts;
+}
+
+function _resolveDynExitOption(opts, targetKey) {
+    if (!opts || !opts.length || targetKey === '__rules_only__') return null;
+    if (!targetKey) return opts[0] || null;
+    let match = opts.find((o) => o.val === targetKey) || null;
+    if (!match) {
+        match = opts.find((o) => o.val === `open:${targetKey}` || o.val === `closed:${targetKey}`) || null;
+    }
+    if (!match) {
+        match = opts.find((o) => o.item && (String(o.item.trade_id || '') === String(targetKey) || String(o.item.contract || '') === String(targetKey))) || null;
+    }
+    return match || opts[0] || null;
+}
+
+function renderDynamicExitRulesModal() {
+    const modal = document.getElementById('dynamicExitRulesModal');
+    const body = document.getElementById('dynExitMapBody');
+    const selEl = document.getElementById('dynExitMapContractSelect');
+    const modeBadge = document.getElementById('dynExitMapModeBadge');
+    const syncBadge = document.getElementById('dynExitMapSyncBadge');
+    const subtitleEl = document.getElementById('dynExitMapSubtitle');
+    const btnTrade = document.getElementById('btnDynExitParmsTrade');
+    const btnLive = document.getElementById('btnDynExitParmsLive');
+    if (!modal || !body || modal.classList.contains('hidden')) return;
+    _dynExitSyncBackButton();
+
+    const liveCfg = _resolveActiveExitRulesConfig();
+    const os = latestOptionSellerStatus || {};
+    const opts = _buildDynExitTargetOptions();
+
+    // Resolve active selection cleanly without locking into rules-only before /api/option-history arrives
+    const activeOpt = _resolveDynExitOption(opts, _dynExitMapSelectedTarget);
     if (activeOpt) {
+        _dynExitMapSelectedTarget = activeOpt.val;
         _dynExitMapLastContractTarget = activeOpt.val;
     }
     const effectiveSelectVal = activeOpt ? activeOpt.val : '__rules_only__';
@@ -4678,17 +4790,8 @@ function closeClosingRulePopup() {
 function _resolveClosingRuleSelectionContext() {
     const liveCfg = _resolveActiveExitRulesConfig();
     const os = latestOptionSellerStatus || {};
-    const hist = latestOptionHistory || { open_contracts: [], closed_contracts: [] };
-    const openList = hist.open_contracts || [];
-    const closedList = hist.closed_contracts || [];
-    const opts = [];
-    openList.forEach((c) => opts.push({ val: `open:${c.contract}`, item: c, isClosed: false }));
-    closedList.forEach((c) => opts.push({ val: `closed:${c.trade_id}`, item: c, isClosed: true }));
-
-    let activeOpt = opts.find((o) => o.val === _dynExitMapSelectedTarget) || null;
-    if (!activeOpt && _dynExitMapSelectedTarget !== '__rules_only__') {
-        activeOpt = opts[0] || null;
-    }
+    const opts = _buildDynExitTargetOptions();
+    const activeOpt = _resolveDynExitOption(opts, _dynExitMapSelectedTarget);
     const selectedContract = activeOpt ? activeOpt.item : null;
     const isClosed = activeOpt ? activeOpt.isClosed : false;
     const snapMeta = _extractContractParmsSnapshotMeta(selectedContract, isClosed);

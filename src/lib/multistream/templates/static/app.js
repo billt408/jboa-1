@@ -1964,15 +1964,59 @@ function applyFilters() {
 function _setTbodyHtmlPreservingScroll(tbody, html) {
     if (!tbody) return;
     if (tbody.dataset.lastHtml === html) return;
-    const scroller = tbody.closest('.overflow-x-auto, .overflow-auto');
+    const scroller = tbody.closest('.overflow-y-auto, .overflow-x-auto, .overflow-auto');
     const prevLeft = scroller ? scroller.scrollLeft : 0;
     const prevTop = scroller ? scroller.scrollTop : 0;
     tbody.innerHTML = html;
     tbody.dataset.lastHtml = html;
     if (scroller) {
-        scroller.scrollLeft = prevLeft;
-        scroller.scrollTop = prevTop;
+        if (scroller.scrollLeft !== prevLeft) scroller.scrollLeft = prevLeft;
+        if (scroller.scrollTop !== prevTop) scroller.scrollTop = prevTop;
     }
+    if (typeof _openActionMenuId === 'string' && _openActionMenuId && typeof _positionFloatingActionMenu === 'function') {
+        const openMenu = document.getElementById(_openActionMenuId);
+        if (openMenu && tbody.contains(openMenu)) {
+            _positionFloatingActionMenu(openMenu);
+        }
+    }
+}
+
+function _buildKinematicsRowActionDropdown(symbol, menuId) {
+    const safeSym = escSvg(symbol || '');
+    const safeId = escSvg(menuId || '');
+    const isOpen = (typeof _openActionMenuId === 'string' && _openActionMenuId === menuId);
+    return `
+        <div class="relative inline-block text-left shrink-0" data-action-menu-wrap="${safeId}" onclick="event.stopPropagation()">
+            <button type="button" onclick="toggleActionMenu('${safeId}', event)" aria-haspopup="menu" aria-expanded="${isOpen ? 'true' : 'false'}" class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 hover:border-cyan-500/50 text-xs font-semibold transition inline-flex items-center gap-2 whitespace-nowrap shadow-sm cursor-pointer">
+                <svg class="w-3.5 h-3.5 text-cyan-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h7" /></svg>
+                <span>Actions</span>
+                <span class="text-[10px] text-cyan-300">&#9662;</span>
+            </button>
+            <div id="${safeId}" data-action-menu data-action-menu-float="true" role="menu" class="${isOpen ? '' : 'hidden '}w-52 rounded-xl bg-slate-950 border border-slate-700/90 shadow-2xl shadow-black/80 py-1.5 z-[120] text-xs text-left">
+                <button type="button" role="menuitem" onclick="event.stopPropagation(); closeAllActionMenus(); selectAndInspectSymbol('${safeSym}')" class="w-full text-left px-3.5 py-2 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer">
+                    <span class="flex items-center gap-2">
+                        <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" /></svg>
+                        <span>Inspect</span>
+                    </span>
+                    <span class="text-[10px] mono text-slate-500 shrink-0">chart</span>
+                </button>
+                <button type="button" role="menuitem" onclick="event.stopPropagation(); closeAllActionMenus(); toggleInjectModal('${safeSym}')" class="w-full text-left px-3.5 py-2 text-indigo-300 hover:bg-indigo-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer" title="Inject Test Bar for ${safeSym}">
+                    <span class="flex items-center gap-2">
+                        <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" /></svg>
+                        <span>Inject Bar</span>
+                    </span>
+                    <span class="text-[10px] mono text-slate-500 shrink-0">manual</span>
+                </button>
+                <button type="button" role="menuitem" onclick="event.stopPropagation(); closeAllActionMenus(); openOptionLogsPanel('${safeSym}')" class="w-full text-left px-3.5 py-2 text-emerald-300 hover:bg-emerald-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer" title="View Buy/Sell Decision Log for ${safeSym}">
+                    <span class="flex items-center gap-2">
+                        <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
+                        <span>Buy/Sell Log</span>
+                    </span>
+                    <span class="text-[10px] mono text-slate-500 shrink-0">audit</span>
+                </button>
+            </div>
+        </div>
+    `;
 }
 
 function renderConsolidatedTableRows(tbody, symbolsList) {
@@ -2062,19 +2106,7 @@ function renderConsolidatedTableRows(tbody, symbolsList) {
                     </div>
                 </td>
                 <td class="px-4 py-2.5 text-center">
-                    <div class="flex flex-col items-center justify-center gap-1">
-                        <div class="flex items-center justify-center gap-1">
-                            <button onclick="event.stopPropagation(); selectAndInspectSymbol('${item.symbol}')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">
-                                Inspect
-                            </button>
-                            <button onclick="event.stopPropagation(); toggleInjectModal('${item.symbol}')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer" title="Inject Test Bar">
-                                +
-                            </button>
-                        </div>
-                        <button type="button" onclick="event.stopPropagation(); openOptionLogsPanel('${item.symbol}')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer" title="View Buy/Sell Decision Log for ${item.symbol}">
-                            Buy/Sell Log
-                        </button>
-                    </div>
+                    ${_buildKinematicsRowActionDropdown(item.symbol, `rowActionsMenu_cons_${String(item.symbol || '').replace(/[^A-Za-z0-9_-]/g, '_')}`)}
                 </td>
             </tr>
         `;
@@ -2135,14 +2167,7 @@ function renderStreamTableRows(tbody, streamList) {
                     <span class="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold border ${fConf.cls}">${fConf.label}</span>
                 </td>
                 <td class="px-4 py-2.5 text-center">
-                    <div class="flex flex-col items-center justify-center gap-1">
-                        <button onclick="event.stopPropagation(); toggleInjectModal('${inst.symbol}')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">
-                            Inject
-                        </button>
-                        <button type="button" onclick="event.stopPropagation(); openOptionLogsPanel('${inst.symbol}')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer" title="View Buy/Sell Decision Log for ${inst.symbol}">
-                            Buy/Sell Log
-                        </button>
-                    </div>
+                    ${_buildKinematicsRowActionDropdown(inst.symbol, `rowActionsMenu_stream_${String(inst.provider || '').replace(/[^A-Za-z0-9_-]/g, '_')}_${String(inst.symbol || '').replace(/[^A-Za-z0-9_-]/g, '_')}`)}
                 </td>
             </tr>
         `;

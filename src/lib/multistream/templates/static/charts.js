@@ -860,10 +860,10 @@ function renderCrossoverChart(container, allPoints, projectedNext, buyEvents = [
             <line x1="${padL}" y1="112" x2="${W - padR}" y2="112" stroke="#334155" stroke-dasharray="3,3" stroke-width="1" />
             <line x1="${padL}" y1="150" x2="${W - padR}" y2="150" stroke="#1e293b" stroke-width="1" />
 
-            <rect x="${padL}" y="${yR(100).toFixed(1)}" width="${plotW}" height="${(yR(70) - yR(100)).toFixed(1)}" fill="#f43f5e" fill-opacity="0.08" />
-            <rect x="${padL}" y="${yR(30).toFixed(1)}" width="${plotW}" height="${(yR(0) - yR(30)).toFixed(1)}" fill="#10b981" fill-opacity="0.08" />
-            <line x1="${padL}" y1="${yR(70).toFixed(1)}" x2="${W - padR}" y2="${yR(70).toFixed(1)}" stroke="#f43f5e" stroke-dasharray="2,2" stroke-opacity="0.5" />
-            <line x1="${padL}" y1="${yR(30).toFixed(1)}" x2="${W - padR}" y2="${yR(30).toFixed(1)}" stroke="#10b981" stroke-dasharray="2,2" stroke-opacity="0.5" />
+            <rect x="${padL}" y="${yR(100).toFixed(1)}" width="${plotW}" height="${(yR(70) - yR(100)).toFixed(1)}" fill="#f43f5e" fill-opacity="0.20" />
+            <rect x="${padL}" y="${yR(30).toFixed(1)}" width="${plotW}" height="${(yR(0) - yR(30)).toFixed(1)}" fill="#10b981" fill-opacity="0.20" />
+            <line x1="${padL}" y1="${yR(70).toFixed(1)}" x2="${W - padR}" y2="${yR(70).toFixed(1)}" stroke="#f43f5e" stroke-dasharray="2,2" stroke-opacity="0.72" />
+            <line x1="${padL}" y1="${yR(30).toFixed(1)}" x2="${W - padR}" y2="${yR(30).toFixed(1)}" stroke="#10b981" stroke-dasharray="2,2" stroke-opacity="0.72" />
 
             <polyline fill="none" stroke="#e2e8f0" stroke-width="1.6" points="${closePts}" />
             ${smoothPts ? `<polyline fill="none" stroke="#818cf8" stroke-width="1.4" stroke-dasharray="4,2" points="${smoothPts}" />` : ''}
@@ -1383,7 +1383,7 @@ function buildOptionHistoryChartSvg(allPoints, contract, isClosed, fromInteracti
         }
         if (postPts.length >= 2) {
             const areaStr = `${xAt(firstValidPnlIdx).toFixed(1)},${qMid.toFixed(1)} ${postPts.join(' ')} ${xAt(lastValidPnlIdx).toFixed(1)},${qMid.toFixed(1)}`;
-            pnlAreaSvg = `<polygon points="${areaStr}" fill="${lastPnlColor}" fill-opacity="0.08" />`;
+            pnlAreaSvg = `<polygon points="${areaStr}" fill="${lastPnlColor}" fill-opacity="0.22" />`;
         }
     }
 
@@ -1421,8 +1421,8 @@ function buildOptionHistoryChartSvg(allPoints, contract, isClosed, fromInteracti
         <svg id="optHistorySvg" viewBox="0 0 ${W} ${H}" class="w-full h-auto select-none">
             <defs>
                 <linearGradient id="optPriceGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.22" />
-                    <stop offset="100%" stop-color="#22d3ee" stop-opacity="0.01" />
+                    <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.36" />
+                    <stop offset="100%" stop-color="#22d3ee" stop-opacity="0.05" />
                 </linearGradient>
             </defs>
 

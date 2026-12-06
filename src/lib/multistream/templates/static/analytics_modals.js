@@ -647,9 +647,23 @@ function renderFindBestModal() {
 // ANALYZE DAY — PORTFOLIO FIND BEST & PARMS.INI SYNTHESIZER ([dashboard] analyze_day=true)
 // =========================================================================
 let latestAnalyzeDay = null;
+let latestAnalyzeRatchet = null;
+let _analyzeDayMode = 'overall'; // 'overall' | 'ratchet'
+let _analyzeRatchetScope = 'trades_only'; // 'trades_only' | 'all_contract_data'
+let _ratchetScatterView = 'dd_boundary'; // 'dd_boundary' | 'pnl_envelope'
+let _ratchetParmsView = 'optimal'; // 'optimal' | 'baseline'
+let _ratchetZoomMode = 'focus'; // 'focus' | 'z25' | 'z50' | 'full'
+let _ratchetShowCloud = true;
+let _ratchetSourceFilter = 'all';
+let _ratchetScatterHoverState = null;
+let _dailyPnlWindow = 'all'; // 'all' | 'last10' | 'range'
+let _dailyPnlSeriesMode = 'daily'; // 'daily' | 'cumulative'
+let _dailyPnlHoverState = null;
 let _analyzeDayAbortCtrl = null;
 let _analyzeDayReqSeq = 0;
 let _analyzeDayOverallBounds = null;
+let _analyzeDayLastDates = [];
+const _ANALYZE_DAY_TIMEOUT_MS = 45000;
 
 function _analyzeDayTodayIso(offsetDays = 0) {
     const dt = new Date();
@@ -658,6 +672,13 @@ function _analyzeDayTodayIso(offsetDays = 0) {
     const m = String(dt.getMonth() + 1).padStart(2, '0');
     const d = String(dt.getDate()).padStart(2, '0');
     return `${y}-${m}-${d}`;
+}
+
+function _setAnalyzeDayActionsBusy(busyLabel) {
+    const btn = document.getElementById('btnAnalyzeDayActions');
+    const lbl = document.getElementById('btnAnalyzeDayActionsLabel');
+    if (btn) btn.disabled = Boolean(busyLabel);
+    if (lbl) lbl.textContent = busyLabel || 'Actions';
 }
 
 async function openAnalyzeDayModal() {
@@ -670,7 +691,7 @@ async function openAnalyzeDayModal() {
     if (fromInput && !fromInput.value) fromInput.value = todayIso;
     if (toInput && !toInput.value) toInput.value = todayIso;
     const badge = document.getElementById('analyzeDayDateBadge');
-    if (badge && !latestAnalyzeDay && fromInput && toInput) {
+    if (badge && !latestAnalyzeDay && !latestAnalyzeRatchet && fromInput && toInput) {
         badge.textContent = fromInput.value === toInput.value ? fromInput.value : `${fromInput.value} → ${toInput.value}`;
     }
     // Fetch available trade dates & overall range bounds for quick presets without overriding today's default
@@ -679,6 +700,7 @@ async function openAnalyzeDayModal() {
         const payload = await res.json();
         if (res.ok && payload && payload.status === 'ok') {
             const dates = Array.isArray(payload.available_dates) ? payload.available_dates : [];
+            _analyzeDayLastDates = dates;
             _analyzeDayOverallBounds = payload.overall_date_bounds || null;
             renderAnalyzeDayQuickDates(
                 dates,
@@ -694,6 +716,8 @@ async function openAnalyzeDayModal() {
 }
 
 function closeAnalyzeDayModal() {
+    if (typeof closeRatchetScatterContextMenu === 'function') closeRatchetScatterContextMenu();
+    closeAnalyzeRatchetScopeModal();
     if (_analyzeDayAbortCtrl) {
         try { _analyzeDayAbortCtrl.abort(); } catch (_) {}
         _analyzeDayAbortCtrl = null;
@@ -702,23 +726,124 @@ function closeAnalyzeDayModal() {
     if (modal) modal.classList.add('hidden');
 }
 
+function runActiveAnalyzeDayMode(explicitFrom, explicitTo) {
+    if (_analyzeDayMode === 'ratchet') {
+        return runAnalyzeRatchet(explicitFrom, explicitTo, _analyzeRatchetScope);
+    }
+    if (_analyzeDayMode === 'daily_pnl') {
+        return runAnalyzeDailyPnl();
+    }
+    return runAnalyzeDay(explicitFrom, explicitTo);
+}
+
+function _updateAnalyzeDayStagedBadge(fromDate, toDate) {
+    const badge = document.getElementById('analyzeDayDateBadge');
+    if (!badge) return;
+    const scopeLabel = fromDate === toDate ? fromDate : `${fromDate} → ${toDate}`;
+    badge.textContent = `${scopeLabel} · select Actions`;
+}
+
+function syncAnalyzeDayQuickDatesFromInputs() {
+    const fromInput = document.getElementById('analyzeDayFromInput');
+    const toInput = document.getElementById('analyzeDayToInput');
+    const todayIso = _analyzeDayTodayIso(0);
+    let f = String((fromInput && fromInput.value) || todayIso).trim();
+    let t = String((toInput && toInput.value) || f).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(f) && /^\d{4}-\d{2}-\d{2}$/.test(t) && f > t) {
+        const tmp = f;
+        f = t;
+        t = tmp;
+        if (fromInput) fromInput.value = f;
+        if (toInput) toInput.value = t;
+    }
+    if (_analyzeDayLastDates.length > 0 || _analyzeDayOverallBounds) {
+        renderAnalyzeDayQuickDates(_analyzeDayLastDates, f, t, _analyzeDayOverallBounds);
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(f) && /^\d{4}-\d{2}-\d{2}$/.test(t)) {
+        _updateAnalyzeDayStagedBadge(f, t);
+    }
+}
+
 function selectAnalyzeDayRange(fromStr, toStr) {
     const fromInput = document.getElementById('analyzeDayFromInput');
     const toInput = document.getElementById('analyzeDayToInput');
-    const f = String(fromStr || toStr || _analyzeDayTodayIso(0)).trim();
-    const t = String(toStr || fromStr || _analyzeDayTodayIso(0)).trim();
+    let f = String(fromStr || toStr || _analyzeDayTodayIso(0)).trim();
+    let t = String(toStr || fromStr || _analyzeDayTodayIso(0)).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(f) && /^\d{4}-\d{2}-\d{2}$/.test(t) && f > t) {
+        const tmp = f;
+        f = t;
+        t = tmp;
+    }
     if (fromInput) fromInput.value = f;
     if (toInput) toInput.value = t;
-    runAnalyzeDay(f, t);
+    if (_analyzeDayLastDates.length > 0 || _analyzeDayOverallBounds) {
+        renderAnalyzeDayQuickDates(_analyzeDayLastDates, f, t, _analyzeDayOverallBounds);
+    }
+    _updateAnalyzeDayStagedBadge(f, t);
 }
 
 function selectAnalyzeDayDate(dateStr) {
     selectAnalyzeDayRange(dateStr, dateStr);
 }
 
+function openAnalyzeRatchetScopeModal() {
+    if (!ANALYZE_DAY_ENABLED) return;
+    const fromInput = document.getElementById('analyzeDayFromInput');
+    const toInput = document.getElementById('analyzeDayToInput');
+    const todayIso = _analyzeDayTodayIso(0);
+    const f = String((fromInput && fromInput.value) || todayIso).trim();
+    const t = String((toInput && toInput.value) || f).trim();
+    const badge = document.getElementById('analyzeRatchetScopeDateBadge');
+    if (badge) badge.textContent = f === t ? f : `${f} → ${t}`;
+    selectAnalyzeRatchetScopeOption(_analyzeRatchetScope || 'trades_only');
+    const modal = document.getElementById('analyzeRatchetScopeModal');
+    if (modal) modal.classList.remove('hidden');
+}
+
+function closeAnalyzeRatchetScopeModal() {
+    const modal = document.getElementById('analyzeRatchetScopeModal');
+    if (modal) modal.classList.add('hidden');
+}
+
+function selectAnalyzeRatchetScopeOption(scope) {
+    _analyzeRatchetScope = scope === 'all_contract_data' ? 'all_contract_data' : 'trades_only';
+    const btnTrades = document.getElementById('btnRatchetScopeTradesOnly');
+    const btnAll = document.getElementById('btnRatchetScopeAllData');
+    const dotTrades = document.getElementById('ratchetScopeDotTrades');
+    const dotAll = document.getElementById('ratchetScopeDotAll');
+
+    const applyCardState = (btn, dot, active) => {
+        if (btn) {
+            btn.className = active
+                ? 'w-full text-left p-3.5 rounded-xl border border-cyan-500 bg-cyan-500/15 transition cursor-pointer flex items-start gap-3'
+                : 'w-full text-left p-3.5 rounded-xl border border-slate-700 bg-slate-950/70 hover:border-cyan-500/50 transition cursor-pointer flex items-start gap-3';
+        }
+        if (dot) {
+            dot.className = active
+                ? 'mt-0.5 w-4 h-4 rounded-full border-2 border-cyan-400 flex items-center justify-center shrink-0'
+                : 'mt-0.5 w-4 h-4 rounded-full border-2 border-slate-500 flex items-center justify-center shrink-0';
+            const inner = dot.firstElementChild;
+            if (inner) {
+                inner.className = active ? 'w-2 h-2 rounded-full bg-cyan-300' : 'w-2 h-2 rounded-full bg-transparent';
+            }
+        }
+    };
+    applyCardState(btnTrades, dotTrades, _analyzeRatchetScope === 'trades_only');
+    applyCardState(btnAll, dotAll, _analyzeRatchetScope === 'all_contract_data');
+}
+
+function confirmAnalyzeRatchetScope() {
+    closeAnalyzeRatchetScopeModal();
+    runAnalyzeRatchet(undefined, undefined, _analyzeRatchetScope);
+}
+
 function renderAnalyzeDayQuickDates(dates, activeFrom, activeTo, overallBounds) {
     const bar = document.getElementById('analyzeDayQuickDates');
     if (!bar) return;
+    if (Array.isArray(dates)) {
+        _analyzeDayLastDates = dates;
+    }
+    const useDates = Array.isArray(dates) ? dates : _analyzeDayLastDates;
     const todayIso = _analyzeDayTodayIso(0);
     const last7Iso = _analyzeDayTodayIso(-6);
     const last30Iso = _analyzeDayTodayIso(-29);
@@ -743,8 +868,8 @@ function renderAnalyzeDayQuickDates(dates, activeFrom, activeTo, overallBounds) 
     }
 
     let dayChipsHtml = '';
-    if (Array.isArray(dates) && dates.length > 0) {
-        const chips = dates.slice(0, 10).map(d => {
+    if (Array.isArray(useDates) && useDates.length > 0) {
+        const chips = useDates.slice(0, 10).map(d => {
             const isAct = activeFrom === d.date && activeTo === d.date;
             const pnl = Number(d.actual_pnl_dollars || 0);
             const pnlTxt = `${pnl >= 0 ? '+' : '-'}$${Math.abs(pnl).toFixed(0)}`;
@@ -763,6 +888,10 @@ function renderAnalyzeDayQuickDates(dates, activeFrom, activeTo, overallBounds) 
 
 async function runAnalyzeDay(explicitFrom, explicitTo) {
     if (!ANALYZE_DAY_ENABLED) return;
+    if (typeof closeRatchetScatterContextMenu === 'function') closeRatchetScatterContextMenu();
+    _analyzeDayMode = 'overall';
+    const titleEl = document.getElementById('analyzeDayModalTitle');
+    if (titleEl) titleEl.textContent = 'Analyze Day — Portfolio Find Best & parms.ini Synthesizer';
     const fromInput = document.getElementById('analyzeDayFromInput');
     const toInput = document.getElementById('analyzeDayToInput');
     const todayIso = _analyzeDayTodayIso(0);
@@ -770,7 +899,6 @@ async function runAnalyzeDay(explicitFrom, explicitTo) {
     let toDate = String(explicitTo || (toInput ? toInput.value : '') || fromDate || todayIso).trim();
     const pane = document.getElementById('analyzeDayPane');
     const badge = document.getElementById('analyzeDayDateBadge');
-    const btn = document.getElementById('btnAnalyzeDayRun');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate) || !/^\d{4}-\d{2}-\d{2}$/.test(toDate)) {
         if (pane) {
             pane.innerHTML = '<div class="text-xs text-amber-300 text-center py-10 mono">Please select valid From and To dates (YYYY-MM-DD) above.</div>';
@@ -784,12 +912,12 @@ async function runAnalyzeDay(explicitFrom, explicitTo) {
     }
     if (fromInput) fromInput.value = fromDate;
     if (toInput) toInput.value = toDate;
+    if (_analyzeDayLastDates.length > 0 || _analyzeDayOverallBounds) {
+        renderAnalyzeDayQuickDates(_analyzeDayLastDates, fromDate, toDate, _analyzeDayOverallBounds);
+    }
     const scopeLabel = fromDate === toDate ? fromDate : `${fromDate} → ${toDate}`;
     if (badge) badge.textContent = scopeLabel;
-    if (btn) {
-        btn.disabled = true;
-        btn.textContent = 'Analyzing...';
-    }
+    _setAnalyzeDayActionsBusy('Analyzing...');
     if (pane) {
         pane.innerHTML = `<div class="text-xs text-slate-400 text-center py-14 mono">Running Find Best timeline extraction &amp; portfolio parameter synthesis for <strong class="text-amber-300">${escSvg(scopeLabel)}</strong>...</div>`;
     }
@@ -798,6 +926,13 @@ async function runAnalyzeDay(explicitFrom, explicitTo) {
     }
     _analyzeDayAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const reqSeq = ++_analyzeDayReqSeq;
+    let didTimeout = false;
+    const timeoutId = _analyzeDayAbortCtrl
+        ? setTimeout(() => {
+            didTimeout = true;
+            try { _analyzeDayAbortCtrl.abort(); } catch (_) {}
+        }, _ANALYZE_DAY_TIMEOUT_MS)
+        : null;
     try {
         const fetchOpts = { cache: 'no-store' };
         if (_analyzeDayAbortCtrl) fetchOpts.signal = _analyzeDayAbortCtrl.signal;
@@ -818,16 +953,177 @@ async function runAnalyzeDay(explicitFrom, explicitTo) {
             pane.innerHTML = `<div class="text-xs text-rose-400 text-center py-12 mono">Analyze Day failed: ${escSvg((payload && payload.message) || 'Unknown error')}</div>`;
         }
     } catch (err) {
-        if (err && err.name === 'AbortError') return;
-        if (pane) {
+        if (err && err.name === 'AbortError') {
+            if (didTimeout && reqSeq === _analyzeDayReqSeq && pane) {
+                pane.innerHTML = `<div class="text-xs text-rose-400 text-center py-12 mono">Analyze Day timed out after ${Math.round(_ANALYZE_DAY_TIMEOUT_MS / 1000)}s while processing <strong class="text-amber-300">${escSvg(scopeLabel)}</strong>. Try a narrower date range or retry.</div>`;
+            }
+            return;
+        }
+        if (reqSeq === _analyzeDayReqSeq && pane) {
             pane.innerHTML = `<div class="text-xs text-rose-400 text-center py-12 mono">Analyze Day request error: ${escSvg((err && err.message) || String(err))}</div>`;
         }
     } finally {
-        if (btn) {
-            btn.disabled = false;
-            btn.textContent = 'Analyze';
+        if (timeoutId !== null) clearTimeout(timeoutId);
+        if (reqSeq === _analyzeDayReqSeq) {
+            _setAnalyzeDayActionsBusy(null);
         }
     }
+}
+
+async function runAnalyzeRatchet(explicitFrom, explicitTo, explicitScope) {
+    if (!ANALYZE_DAY_ENABLED) return;
+    if (typeof closeRatchetScatterContextMenu === 'function') closeRatchetScatterContextMenu();
+    _analyzeDayMode = 'ratchet';
+    const effScope = explicitScope === 'all_contract_data'
+        ? 'all_contract_data'
+        : (explicitScope === 'trades_only' ? 'trades_only' : (_analyzeRatchetScope || 'trades_only'));
+    _analyzeRatchetScope = effScope;
+    const titleEl = document.getElementById('analyzeDayModalTitle');
+    if (titleEl) titleEl.textContent = 'Analyze - Ratchet — Dynamic Ratchet Optimizer & Boundary Scatter';
+
+    const fromInput = document.getElementById('analyzeDayFromInput');
+    const toInput = document.getElementById('analyzeDayToInput');
+    const todayIso = _analyzeDayTodayIso(0);
+    let fromDate = String(explicitFrom || (fromInput ? fromInput.value : '') || todayIso).trim();
+    let toDate = String(explicitTo || (toInput ? toInput.value : '') || fromDate || todayIso).trim();
+    const pane = document.getElementById('analyzeDayPane');
+    const badge = document.getElementById('analyzeDayDateBadge');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate) || !/^\d{4}-\d{2}-\d{2}$/.test(toDate)) {
+        if (pane) {
+            pane.innerHTML = '<div class="text-xs text-amber-300 text-center py-10 mono">Please select valid From and To dates (YYYY-MM-DD) above.</div>';
+        }
+        return;
+    }
+    if (fromDate > toDate) {
+        const tmp = fromDate;
+        fromDate = toDate;
+        toDate = tmp;
+    }
+    if (fromInput) fromInput.value = fromDate;
+    if (toInput) toInput.value = toDate;
+    if (_analyzeDayLastDates.length > 0 || _analyzeDayOverallBounds) {
+        renderAnalyzeDayQuickDates(_analyzeDayLastDates, fromDate, toDate, _analyzeDayOverallBounds);
+    }
+    const scopeLabel = fromDate === toDate ? fromDate : `${fromDate} → ${toDate}`;
+    const modeTag = effScope === 'all_contract_data' ? 'All Contract Data' : 'Trades Only';
+    if (badge) badge.textContent = `${scopeLabel} · ${modeTag}`;
+    _setAnalyzeDayActionsBusy('Optimizing...');
+    if (pane) {
+        pane.innerHTML = `<div class="text-xs text-slate-400 text-center py-14 mono">Optimizing <strong class="text-emerald-300">Dynamic Ratchet</strong> tiers &amp; boundaries (<strong class="text-amber-300">${escSvg(modeTag)}</strong>) for <strong class="text-amber-300">${escSvg(scopeLabel)}</strong>...</div>`;
+    }
+    if (_analyzeDayAbortCtrl) {
+        try { _analyzeDayAbortCtrl.abort(); } catch (_) {}
+    }
+    _analyzeDayAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const reqSeq = ++_analyzeDayReqSeq;
+    let didTimeout = false;
+    const timeoutId = _analyzeDayAbortCtrl
+        ? setTimeout(() => {
+            didTimeout = true;
+            try { _analyzeDayAbortCtrl.abort(); } catch (_) {}
+        }, _ANALYZE_DAY_TIMEOUT_MS)
+        : null;
+    try {
+        const fetchOpts = { cache: 'no-store' };
+        if (_analyzeDayAbortCtrl) fetchOpts.signal = _analyzeDayAbortCtrl.signal;
+        const url = `/api/analyze-ratchet?from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}&scope=${encodeURIComponent(effScope)}&_ts=${Date.now()}`;
+        const res = await fetch(url, fetchOpts);
+        const payload = await res.json();
+        if (reqSeq !== _analyzeDayReqSeq) return;
+        if (res.ok && payload && payload.status === 'ok') {
+            latestAnalyzeRatchet = payload;
+            _ratchetSourceFilter = 'all';
+            _ratchetZoomMode = 'focus';
+            _ratchetParmsView = 'optimal';
+            if (payload.overall_date_bounds) _analyzeDayOverallBounds = payload.overall_date_bounds;
+            const normFrom = payload.from_date || fromDate;
+            const normTo = payload.to_date || toDate;
+            if (fromInput) fromInput.value = normFrom;
+            if (toInput) toInput.value = normTo;
+            renderAnalyzeDayQuickDates(payload.available_dates || [], normFrom, normTo, payload.overall_date_bounds || _analyzeDayOverallBounds);
+            renderAnalyzeRatchetModal();
+        } else if (pane) {
+            pane.innerHTML = `<div class="text-xs text-rose-400 text-center py-12 mono">Analyze - Ratchet failed: ${escSvg((payload && payload.message) || 'Unknown error')}</div>`;
+        }
+    } catch (err) {
+        if (err && err.name === 'AbortError') {
+            if (didTimeout && reqSeq === _analyzeDayReqSeq && pane) {
+                pane.innerHTML = `<div class="text-xs text-rose-400 text-center py-12 mono">Analyze - Ratchet timed out after ${Math.round(_ANALYZE_DAY_TIMEOUT_MS / 1000)}s while optimizing <strong class="text-amber-300">${escSvg(scopeLabel)}</strong>. Try switching to Trades Only or a shorter range.</div>`;
+            }
+            return;
+        }
+        if (reqSeq === _analyzeDayReqSeq && pane) {
+            pane.innerHTML = `<div class="text-xs text-rose-400 text-center py-12 mono">Analyze - Ratchet request error: ${escSvg((err && err.message) || String(err))}</div>`;
+        }
+    } finally {
+        if (timeoutId !== null) clearTimeout(timeoutId);
+        if (reqSeq === _analyzeDayReqSeq) {
+            _setAnalyzeDayActionsBusy(null);
+        }
+    }
+}
+
+function copyAnalyzeRatchetIniSnippet() {
+    const txt = (latestAnalyzeRatchet && latestAnalyzeRatchet.changed_ini_snippet) || '';
+    if (!txt) return;
+    const btn = document.getElementById('btnCopyAnalyzeRatchetIni');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(() => {
+            if (btn) {
+                const prev = btn.textContent;
+                btn.textContent = 'Copied!';
+                setTimeout(() => { btn.textContent = prev; }, 1600);
+            }
+        }).catch(() => {});
+    }
+}
+
+function setRatchetScatterView(viewName) {
+    _ratchetScatterView = viewName === 'pnl_envelope' ? 'pnl_envelope' : 'dd_boundary';
+    renderAnalyzeRatchetModal();
+}
+
+function setRatchetParmsView(viewName) {
+    _ratchetParmsView = viewName === 'baseline' ? 'baseline' : 'optimal';
+    renderAnalyzeRatchetModal();
+}
+
+function setRatchetZoomMode(zoomName) {
+    _ratchetZoomMode = ['focus', 'z25', 'z50', 'full'].includes(zoomName) ? zoomName : 'focus';
+    renderAnalyzeRatchetModal();
+}
+
+function toggleRatchetCloud() {
+    _ratchetShowCloud = !_ratchetShowCloud;
+    renderAnalyzeRatchetModal();
+}
+
+function setRatchetSourceFilter(srcKey) {
+    _ratchetSourceFilter = String(srcKey || 'all');
+    renderAnalyzeRatchetModal();
+}
+
+function openFindBestFromRatchet(rowIdx) {
+    if (!FINDBEST_ENABLED || !latestAnalyzeRatchet || !Array.isArray(latestAnalyzeRatchet.rows)) return;
+    const r = latestAnalyzeRatchet.rows[rowIdx];
+    if (!r || r.source_kind !== 'executed_trade') return;
+    const item = {
+        _is_open: false,
+        trade_id: r.trade_id,
+        contract: r.contract,
+        underlying: r.underlying,
+        purchased_at_utc: r.buy_utc,
+        sold_at_utc: r.sell_utc,
+        entry_price: r.entry_price,
+        exit_price: r.actual_exit_price,
+        qty: r.qty,
+    };
+    _findBestLastItem = item;
+    const badge = document.getElementById('findBestContractBadge');
+    if (badge) badge.textContent = item.contract || '--';
+    const modal = document.getElementById('findBestModal');
+    if (modal) modal.classList.remove('hidden');
+    fetchFindBestAnalysis(item);
 }
 
 function copyAnalyzeDayIniSnippet() {
@@ -1169,6 +1465,1739 @@ function renderAnalyzeDayModal() {
     `;
 
     pane.innerHTML = provenanceBannerHtml + kpiHtml + parmsHtml + dailyBreakdownHtml + tradesTableHtml;
+}
+
+function _spreadRatchetBadgeYs(items, minY, maxY, minGap) {
+    if (!items || !items.length) return [];
+    const sorted = items.map((it, idx) => ({ ...it, _origIdx: idx, boxY: it.lineY })).sort((a, b) => a.boxY - b.boxY);
+    for (let i = 0; i < sorted.length; i++) {
+        if (sorted[i].boxY < minY) sorted[i].boxY = minY;
+        if (i > 0 && sorted[i].boxY < sorted[i - 1].boxY + minGap) {
+            sorted[i].boxY = sorted[i - 1].boxY + minGap;
+        }
+    }
+    const n = sorted.length;
+    if (sorted[n - 1].boxY > maxY) {
+        sorted[n - 1].boxY = maxY;
+        for (let i = n - 2; i >= 0; i--) {
+            if (sorted[i].boxY > sorted[i + 1].boxY - minGap) {
+                sorted[i].boxY = sorted[i + 1].boxY - minGap;
+            }
+        }
+        if (sorted[0].boxY < minY) {
+            sorted[0].boxY = minY;
+            for (let i = 1; i < n; i++) {
+                if (sorted[i].boxY < sorted[i - 1].boxY + minGap) {
+                    sorted[i].boxY = sorted[i - 1].boxY + minGap;
+                }
+            }
+        }
+    }
+    return sorted;
+}
+
+function _ratchetScatterDiamond(cx, cy, r) {
+    return `${cx.toFixed(1)},${(cy - r).toFixed(1)} ${(cx + r).toFixed(1)},${cy.toFixed(1)} ${cx.toFixed(1)},${(cy + r).toFixed(1)} ${(cx - r).toFixed(1)},${cy.toFixed(1)}`;
+}
+
+function _ratchetScatterStar(cx, cy, rOuter, rInner) {
+    const pts = [];
+    for (let i = 0; i < 10; i++) {
+        const r = (i % 2 === 0) ? rOuter : rInner;
+        const a = -Math.PI / 2 + (i * Math.PI) / 5;
+        pts.push(`${(cx + r * Math.cos(a)).toFixed(1)},${(cy + r * Math.sin(a)).toFixed(1)}`);
+    }
+    return pts.join(' ');
+}
+
+function _ratchetQuantile(sortedArr, q) {
+    if (!sortedArr || !sortedArr.length) return 0;
+    const pos = Math.min(sortedArr.length - 1, Math.max(0, (sortedArr.length - 1) * q));
+    const lo = Math.floor(pos);
+    const hi = Math.ceil(pos);
+    if (lo === hi) return sortedArr[lo];
+    return sortedArr[lo] + (sortedArr[hi] - sortedArr[lo]) * (pos - lo);
+}
+
+function _getRatchetPointOutcome(p, isBaseMode) {
+    const useBase = Boolean(isBaseMode && p && p.base_pnl_pct != null);
+    const peakRaw = useBase
+        ? (p.base_peak_pnl_pct != null ? p.base_peak_pnl_pct : p.peak_pnl_pct)
+        : (p ? p.peak_pnl_pct : 0);
+    const peakPct = Number((peakRaw != null && Number(peakRaw) !== 0)
+        ? peakRaw
+        : (p && p.max_mfe_pct != null ? p.max_mfe_pct : 0));
+    return {
+        peakPct,
+        ddPct: Number(useBase ? (p.base_dd_at_exit_pct ?? p.dd_at_exit_pct ?? 0) : ((p && p.dd_at_exit_pct) || 0)),
+        pnlPct: Number(useBase ? (p.base_pnl_pct ?? p.opt_pnl_pct ?? 0) : ((p && p.opt_pnl_pct) || 0)),
+        pnlDollars: Number(useBase ? (p.base_pnl_dollars ?? p.opt_pnl_dollars ?? 0) : ((p && p.opt_pnl_dollars) || 0)),
+        zone: useBase ? (p.base_zone || p.zone || 'held_safe') : ((p && p.zone) || 'held_safe'),
+        triggerKind: useBase ? (p.base_trigger_kind || p.opt_trigger_kind || '--') : ((p && p.opt_trigger_kind) || '--'),
+        tierLabel: useBase ? p.base_triggered_tier_label : (p && p.opt_triggered_tier_label),
+        volSigma: useBase ? (p.base_vol_sigma_pct ?? p.vol_sigma_pct) : (p && p.vol_sigma_pct),
+        adaptMult: useBase ? (p.base_adapt_mult ?? p.adapt_mult) : (p && p.adapt_mult),
+    };
+}
+
+function _computeRatchetScatterViewMeta(d) {
+    const scatter = (d && d.scatter) || {};
+    const bounds = scatter.boundaries || {};
+    const optSteps = Array.isArray(bounds.optimal_steps) ? bounds.optimal_steps : [];
+    const baseSteps = Array.isArray(bounds.baseline_steps) ? bounds.baseline_steps : [];
+    const isBaseMode = _ratchetParmsView === 'baseline';
+    const activeSteps = isBaseMode ? baseSteps : optSteps;
+    const compSteps = isBaseMode ? optSteps : baseSteps;
+    const allPts = Array.isArray(scatter.points) ? scatter.points : [];
+    const cloudAll = (isBaseMode && Array.isArray(scatter.base_sample_cloud))
+        ? scatter.base_sample_cloud
+        : (Array.isArray(scatter.sample_cloud) ? scatter.sample_cloud : []);
+
+    const matchesSource = (p) => {
+        if (_ratchetSourceFilter === 'all') return true;
+        if (_ratchetSourceFilter === 'contract_data') {
+            return p.source_kind === 'open_position' || p.source_kind === 'tracked_price_cache' || p.source_kind === 'optionchain_contract';
+        }
+        return p.source_kind === _ratchetSourceFilter;
+    };
+    const pts = allPts.filter(matchesSource);
+    const cloud = _ratchetShowCloud ? cloudAll.filter(matchesSource) : [];
+    const isEnvelope = _ratchetScatterView === 'pnl_envelope';
+
+    const ptOut = (p) => _getRatchetPointOutcome(p, isBaseMode);
+    const ptPeak = (p) => ptOut(p).peakPct;
+
+    // Shared Peak MFE % cluster calculations (X in P/L Envelope, Y in DD Boundary)
+    const rawMinPeak = Math.min(0, ...pts.map(ptPeak), ...pts.filter(p => p.source_kind === 'executed_trade').map(p => Number(p.max_mfe_pct || 0)));
+    const rawMaxPeak = Math.max(
+        20,
+        Number(bounds.max_peak_x || 20),
+        ...activeSteps.map(s => Number(s.peak_max || 0)),
+        ...pts.map(p => Math.max(0, ptPeak(p), Number(p.max_mfe_pct || 0))),
+        ...cloud.map(c => Number(c.peak_pnl_pct || 0))
+    );
+    const sortedPeaks = pts.map(ptPeak).filter(Number.isFinite).sort((a, b) => a - b);
+    const maxActiveTierMin = activeSteps.length ? Math.max(...activeSteps.map(s => Number(s.peak_min || 0))) : 10;
+    const focusClusterPeak = (() => {
+        if (!sortedPeaks.length) return 15;
+        const q25 = _ratchetQuantile(sortedPeaks, 0.25);
+        const q75 = _ratchetQuantile(sortedPeaks, 0.75);
+        const fence = q75 + 1.5 * Math.max(5, q75 - q25);
+        const inFence = sortedPeaks.filter(v => v <= fence);
+        return inFence.length ? inFence[inFence.length - 1] : _ratchetQuantile(sortedPeaks, 0.85);
+    })();
+
+    let peakMin = -5;
+    let peakMax = 25;
+    if (_ratchetZoomMode === 'z25') {
+        peakMin = -5;
+        peakMax = 25;
+    } else if (_ratchetZoomMode === 'z50') {
+        peakMin = -5;
+        peakMax = 50;
+    } else if (_ratchetZoomMode === 'full') {
+        peakMin = rawMinPeak < 0 ? Math.max(-25, Math.floor(rawMinPeak / 5) * 5) : 0;
+        peakMax = Math.ceil(rawMaxPeak / 5) * 5 + 2;
+    } else {
+        peakMin = rawMinPeak < -5 ? Math.max(-15, Math.floor(rawMinPeak / 5) * 5) : -5;
+        const tierAnchor = Math.min(maxActiveTierMin, 30) + 8;
+        const clusterPad = Math.max(20, Math.ceil((Math.max(focusClusterPeak * 1.25, tierAnchor)) / 5) * 5);
+        peakMax = Math.min(Math.ceil(rawMaxPeak / 5) * 5 + 2, focusClusterPeak > 32 ? clusterPad : Math.min(40, clusterPad));
+        peakMax = Math.max(20, peakMax);
+    }
+
+    let minX = 0;
+    let maxX = 12;
+    let minY = -5;
+    let maxY = 25;
+
+    if (isEnvelope) {
+        minX = peakMin;
+        maxX = peakMax;
+        const valsY = [
+            0,
+            ...pts.map(p => ptOut(p).pnlPct),
+            ...pts.map(p => Number(p.actual_pnl_pct || 0)),
+            ...cloud.map(c => Number(c.pnl_pct || 0)),
+        ];
+        const fullMinY = Math.min(-15, Math.floor(Math.min(...valsY) / 5) * 5 - 2);
+        const fullMaxY = Math.max(15, Math.ceil(Math.max(maxX * 0.9, ...valsY) / 5) * 5 + 3);
+        if (_ratchetZoomMode === 'z25') {
+            minY = -20;
+            maxY = 25;
+        } else if (_ratchetZoomMode === 'z50') {
+            minY = -25;
+            maxY = 50;
+        } else if (_ratchetZoomMode === 'full') {
+            minY = fullMinY;
+            maxY = fullMaxY;
+        } else {
+            const envYs = [...pts.map(p => ptOut(p).pnlPct), ...pts.map(p => Number(p.actual_pnl_pct || 0))].sort((a, b) => a - b);
+            const yQ25 = envYs.length ? _ratchetQuantile(envYs, 0.25) : -8;
+            const yQ75 = envYs.length ? _ratchetQuantile(envYs, 0.75) : maxX;
+            const yIqr = Math.max(6, yQ75 - yQ25);
+            const inLo = envYs.filter(v => v >= yQ25 - 1.5 * yIqr);
+            const inHi = envYs.filter(v => v <= yQ75 + 1.5 * yIqr);
+            const cLo = inLo.length ? inLo[0] : -12;
+            const cHi = inHi.length ? inHi[inHi.length - 1] : maxX;
+            minY = Math.max(-35, Math.min(-10, Math.floor(cLo / 5) * 5 - 2));
+            maxY = Math.min(fullMaxY, Math.max(maxX, Math.ceil(cHi / 5) * 5 + 2));
+        }
+    } else {
+        // DD Boundary (Option 1): X = Drawdown % from Peak MFE, Y = Peak Profit MFE %
+        minY = peakMin;
+        maxY = peakMax;
+        const fullValsDD = [
+            0,
+            6,
+            ...optSteps.map(s => Number(s.eff_dd_pct || 0)),
+            ...baseSteps.map(s => Number(s.eff_dd_pct || 0)),
+            ...pts.map(p => ptOut(p).ddPct),
+            ...pts.map(p => Number(p.actual_post_peak_dd_pct || 0)),
+            ...cloud.map(c => Number(c.dd_pct || 0)),
+        ];
+        const fullMaxDD = Math.min(40, Math.max(7, Math.ceil(Math.max(...fullValsDD) * 1.12)));
+        if (_ratchetZoomMode === 'z25') {
+            minX = -0.5;
+            maxX = Math.min(fullMaxDD, 12);
+        } else if (_ratchetZoomMode === 'z50') {
+            minX = -0.5;
+            maxX = Math.min(fullMaxDD, 20);
+        } else if (_ratchetZoomMode === 'full') {
+            minX = -0.5;
+            maxX = fullMaxDD;
+        } else {
+            const ddSorted = pts.map(p => ptOut(p).ddPct).filter(Number.isFinite).sort((a, b) => a - b);
+            const ddClusterTop = (() => {
+                if (!ddSorted.length) return 6;
+                const d25 = _ratchetQuantile(ddSorted, 0.25);
+                const d75 = _ratchetQuantile(ddSorted, 0.75);
+                const dFence = d75 + 1.5 * Math.max(3, d75 - d25);
+                const inF = ddSorted.filter(v => v <= dFence);
+                return inF.length ? inF[inF.length - 1] : _ratchetQuantile(ddSorted, 0.85);
+            })();
+            const maxTierDD = Math.max(4, ...optSteps.map(s => Number(s.eff_dd_pct || 0)), ...baseSteps.map(s => Number(s.eff_dd_pct || 0)));
+            minX = -0.5;
+            maxX = Math.min(fullMaxDD, Math.max(10, Math.ceil(Math.max(maxTierDD * 2.0, ddClusterTop + 2.0) / 2) * 2));
+        }
+    }
+
+    let clippedCount = 0;
+    pts.forEach((p) => {
+        const out = ptOut(p);
+        const xv = isEnvelope ? out.peakPct : out.ddPct;
+        const yv = isEnvelope ? out.pnlPct : out.peakPct;
+        if (xv < minX || xv > maxX || yv < minY || yv > maxY) {
+            clippedCount += 1;
+        }
+    });
+
+    return { pts, cloud, optSteps, baseSteps, activeSteps, compSteps, isBaseMode, isEnvelope, ptPeak, ptOut, minX, maxX, minY, maxY, clippedCount };
+}
+
+function renderAnalyzeRatchetScatterSvg(d, metaArg) {
+    const scatter = (d && d.scatter) || {};
+    const bounds = scatter.boundaries || {};
+    const optCfg = (d && d.optimal_config) || {};
+    const baseCfg = (d && d.baseline_config) || {};
+    const meta = metaArg || _computeRatchetScatterViewMeta(d);
+    const { pts, cloud, optSteps, baseSteps, activeSteps, compSteps, isBaseMode, isEnvelope, ptOut, minX, maxX, minY, maxY } = meta;
+
+    const activeCfg = isBaseMode ? baseCfg : optCfg;
+    const compCfg = isBaseMode ? optCfg : baseCfg;
+    const beAct = Number((isBaseMode
+        ? (bounds.baseline_breakeven_activation_pct != null ? bounds.baseline_breakeven_activation_pct : baseCfg.breakeven_activation_pct)
+        : (bounds.breakeven_activation_pct != null ? bounds.breakeven_activation_pct : optCfg.breakeven_activation_pct)) || 0);
+    const beFloor = Number(bounds.breakeven_floor_pct ?? activeCfg.breakeven_floor_pct ?? 0.5);
+    const noiseFloor = Number(bounds.noise_floor_pct ?? activeCfg.noise_floor_pct ?? 1.5);
+
+    const W = 1120;
+    const H = 430;
+    const PX0 = 58;
+    const PX1 = 1102;
+    const BADGE_W = 248;
+    const BADGE_X = PX1 - BADGE_W;
+    const PLOT_X_MAX = BADGE_X - 36;
+    const PY_TOP = 30;
+    const PY_BOT = 382;
+    const PLOT_W = PLOT_X_MAX - PX0;
+    const PLOT_H = PY_BOT - PY_TOP;
+
+    const xSpan = Math.max(1e-6, maxX - minX);
+    const xOf = (val) => PX0 + ((Math.max(minX, Math.min(maxX, val)) - minX) / xSpan) * PLOT_W;
+    const ySpan = Math.max(1e-6, maxY - minY);
+    const yOf = (val) => PY_BOT - ((Math.max(minY, Math.min(maxY, val)) - minY) / ySpan) * PLOT_H;
+
+    const els = [];
+    // Dark slate background canvas matching Visualize Trades
+    els.push(`<defs><clipPath id="ratchetPlotClip"><rect x="${PX0}" y="${PY_TOP}" width="${PLOT_W}" height="${PLOT_H}"/></clipPath></defs>`);
+    els.push(`<rect x="0" y="0" width="${W}" height="${H}" rx="10" fill="#020617"/>`);
+    els.push(`<rect x="${PX0}" y="${PY_TOP}" width="${PLOT_W}" height="${PLOT_H}" fill="#0f172a" fill-opacity="0.38" stroke="#1e293b" stroke-width="1"/>`);
+
+    // Vertical gridlines
+    const xStep = !isEnvelope
+        ? (xSpan <= 14 ? 2 : (xSpan <= 32 ? 4 : 5))
+        : (xSpan <= 40 ? 5 : (xSpan <= 85 ? 10 : (xSpan <= 160 ? 20 : 25)));
+    const firstTickX = Math.ceil(minX / xStep) * xStep;
+    for (let xv = firstTickX; xv <= maxX; xv += xStep) {
+        const xx = xOf(xv);
+        const isZeroX = Math.abs(xv) < 1e-6;
+        els.push(`<line x1="${xx.toFixed(1)}" y1="${PY_TOP}" x2="${xx.toFixed(1)}" y2="${PY_BOT}" stroke="${isZeroX ? '#475569' : '#1e293b'}" stroke-width="${isZeroX ? 1.4 : 0.8}"/>`);
+        const lblX = (!isEnvelope || xv <= 0) ? `${xv}%` : `+${xv}%`;
+        els.push(`<text x="${xx.toFixed(1)}" y="${PY_BOT + 16}" text-anchor="middle" fill="${isZeroX ? '#f8fafc' : '#94a3b8'}" font-size="9.5" font-weight="${isZeroX ? '700' : '400'}" font-family="ui-monospace, monospace">${lblX}</text>`);
+    }
+
+    // Horizontal gridlines
+    const yStep = ySpan <= 14 ? 2 : (ySpan <= 36 ? 5 : (ySpan <= 80 ? 10 : 25));
+    const firstTickY = Math.ceil(minY / yStep) * yStep;
+    for (let yv = firstTickY; yv <= maxY; yv += yStep) {
+        const yy = yOf(yv);
+        if (yy < PY_TOP + 6 || yy > PY_BOT - 4) continue;
+        const isZero = Math.abs(yv) < 1e-6;
+        els.push(`<line x1="${PX0}" y1="${yy.toFixed(1)}" x2="${PLOT_X_MAX}" y2="${yy.toFixed(1)}" stroke="${isZero ? '#475569' : '#1e293b'}" stroke-width="${isZero ? 1.4 : 0.8}"/>`);
+        els.push(`<text x="${PX0 - 7}" y="${(yy + 3.5).toFixed(1)}" text-anchor="end" fill="${isZero ? '#f8fafc' : '#94a3b8'}" font-size="9.5" font-weight="${isZero ? '700' : '400'}" font-family="ui-monospace, monospace">${yv > 0 ? '+' : ''}${yv}%</text>`);
+    }
+
+    const threshItems = [];
+    const clippedEls = [];
+    const hTagColLastY = [9999, 9999];
+    const placeHorizTierLabel = (yPx, text, fill) => {
+        if (yPx < PY_TOP + 10 || yPx > PY_BOT - 4) return;
+        let colIdx = 0;
+        if (Math.abs(hTagColLastY[0] - yPx) < 11) {
+            colIdx = 1;
+        }
+        hTagColLastY[colIdx] = yPx;
+        const xOff = (colIdx === 0 ? xOf(0) + 6 : xOf(0) + 64);
+        els.push(`<text x="${xOff.toFixed(1)}" y="${(yPx - 3.5).toFixed(1)}" fill="${fill}" font-size="8.6" font-weight="700" font-family="ui-monospace, monospace">${text}</text>`);
+    };
+
+    if (!isEnvelope) {
+        // MODE A (Option 1): DD BOUNDARY VIEW (X = Drawdown from Peak %, Y = Peak Profit MFE %)
+        if (activeSteps.length > 0) {
+            const firstArmPk = Number(activeSteps[0].peak_min || 0);
+            const firstArmY = yOf(firstArmPk);
+            if (firstArmY < PY_BOT - 4) {
+                clippedEls.push(`<rect x="${PX0}" y="${firstArmY.toFixed(1)}" width="${PLOT_W}" height="${(PY_BOT - firstArmY).toFixed(1)}" fill="#475569" fill-opacity="0.24"/>`);
+                if (PY_BOT - firstArmY >= 16) {
+                    const labelY = Math.min(PY_BOT - 5, firstArmY + 13);
+                    els.push(`<text x="${PLOT_X_MAX - 8}" y="${labelY.toFixed(1)}" text-anchor="end" fill="#94a3b8" font-size="8.2" font-weight="700" font-family="ui-monospace, monospace">UNARMED (&lt; +${firstArmPk}% Peak)</text>`);
+                }
+            }
+
+            let stepPath = '';
+            const safePolyPts = [];
+            const trigPolyPts = [];
+            let started = false;
+            let lastWallX = null;
+
+            activeSteps.forEach((st, i) => {
+                const isLast = i === activeSteps.length - 1;
+                const pkA = Number(st.peak_min || 0);
+                const pkB = isLast ? maxY : Number(st.peak_max || maxY);
+                const yLo = yOf(pkA);
+                const yHi = isLast ? PY_TOP : yOf(pkB);
+                const xx = xOf(st.eff_dd_pct);
+
+                if (pkA < maxY) {
+                    if (!started) {
+                        stepPath += `M ${PX0},${yLo.toFixed(1)} L ${xx.toFixed(1)},${yLo.toFixed(1)} L ${xx.toFixed(1)},${yHi.toFixed(1)}`;
+                        safePolyPts.push(`${PX0},${yLo.toFixed(1)}`, `${xx.toFixed(1)},${yLo.toFixed(1)}`, `${xx.toFixed(1)},${yHi.toFixed(1)}`);
+                        trigPolyPts.push(`${PLOT_X_MAX},${yLo.toFixed(1)}`, `${xx.toFixed(1)},${yLo.toFixed(1)}`, `${xx.toFixed(1)},${yHi.toFixed(1)}`);
+                        started = true;
+                    } else {
+                        stepPath += ` L ${xx.toFixed(1)},${yLo.toFixed(1)} L ${xx.toFixed(1)},${yHi.toFixed(1)}`;
+                        safePolyPts.push(`${xx.toFixed(1)},${yLo.toFixed(1)}`, `${xx.toFixed(1)},${yHi.toFixed(1)}`);
+                        trigPolyPts.push(`${xx.toFixed(1)},${yLo.toFixed(1)}`, `${xx.toFixed(1)},${yHi.toFixed(1)}`);
+                    }
+                    lastWallX = xx;
+                    clippedEls.push(`<line x1="${PX0}" y1="${yLo.toFixed(1)}" x2="${PLOT_X_MAX}" y2="${yLo.toFixed(1)}" stroke="#10b981" stroke-opacity="0.34" stroke-width="1" stroke-dasharray="4,4"/>`);
+                    placeHorizTierLabel(yLo, `T${i + 1} +${st.peak_min}%`, '#34d399');
+                }
+
+                threshItems.push({
+                    lineY: yLo,
+                    anchorX: PLOT_X_MAX,
+                    color: i === 0 ? '#10b981' : (isLast ? '#34d399' : '#2dd4bf'),
+                    bg: '#052e22',
+                    title: `RATCHET T${i + 1} >=+${st.peak_min}%`,
+                    sub: `${st.eff_dd_pct}% max DD`,
+                });
+            });
+
+            if (started) {
+                safePolyPts.push(`${PX0},${PY_TOP}`);
+                trigPolyPts.push(`${PLOT_X_MAX},${PY_TOP}`);
+                clippedEls.push(`<polygon points="${safePolyPts.join(' ')}" fill="#10b981" fill-opacity="0.24"/>`);
+                clippedEls.push(`<polygon points="${trigPolyPts.join(' ')}" fill="#f59e0b" fill-opacity="0.16"/>`);
+                clippedEls.push(`<path d="${stepPath}" fill="none" stroke="#34d399" stroke-width="2.8"/>`);
+            }
+            const safeLblX = xOf(0) + 6;
+            if (!lastWallX || lastWallX - safeLblX >= 52) {
+                els.push(`<text x="${safeLblX.toFixed(1)}" y="${PY_TOP + 14}" fill="#34d399" fill-opacity="0.95" font-size="8.4" font-weight="700" font-family="ui-monospace, monospace">SAFE HOLD</text>`);
+            }
+            els.push(`<text x="${PLOT_X_MAX - 8}" y="${PY_TOP + 14}" text-anchor="end" fill="#fbbf24" fill-opacity="0.94" font-size="8.6" font-weight="700" font-family="ui-monospace, monospace">RATCHET EXIT TRIGGER ZONE (&gt; DD CEILING)</text>`);
+
+            // Comparison stepped DD wall (Baseline when viewing What-If, or What-If when viewing In-Place Baseline)
+            if (compSteps.length > 0 && optCfg.tiers_str !== baseCfg.tiers_str) {
+                let compPath = '';
+                compSteps.forEach((st, i) => {
+                    const pkA = Number(st.peak_min || 0);
+                    if (pkA >= maxY) return;
+                    const isLastC = i === compSteps.length - 1;
+                    const pkB = isLastC ? maxY : Number(st.peak_max || maxY);
+                    const yLo = yOf(pkA);
+                    const yHi = isLastC ? PY_TOP : yOf(pkB);
+                    const xx = xOf(st.eff_dd_pct);
+                    compPath += (compPath === '' ? `M ${PX0},${yLo.toFixed(1)} L ${xx.toFixed(1)},${yLo.toFixed(1)}` : ` L ${xx.toFixed(1)},${yLo.toFixed(1)}`) + ` L ${xx.toFixed(1)},${yHi.toFixed(1)}`;
+                });
+                if (compPath) {
+                    clippedEls.push(`<path d="${compPath}" fill="none" stroke="#94a3b8" stroke-opacity="0.7" stroke-width="1.6" stroke-dasharray="5,4"/>`);
+                }
+                threshItems.push({
+                    lineY: PY_BOT - 18,
+                    anchorX: PLOT_X_MAX,
+                    isLegendOnly: true,
+                    color: '#94a3b8',
+                    bg: '#1e293b',
+                    title: isBaseMode ? 'WHAT-IF (Optimal)' : 'BASELINE parms.ini',
+                    sub: compCfg.tiers_str || '--',
+                });
+            }
+        }
+
+        // 1.5% Engine Min Noise Floor vertical reference line
+        const xNoise = xOf(noiseFloor);
+        if (noiseFloor >= minX && noiseFloor <= maxX) {
+            clippedEls.push(`<line x1="${xNoise.toFixed(1)}" y1="${PY_TOP}" x2="${xNoise.toFixed(1)}" y2="${PY_BOT}" stroke="#64748b" stroke-width="1.2" stroke-dasharray="2,3"/>`);
+            els.push(`<text x="${(xNoise + 4).toFixed(1)}" y="${PY_BOT - 6}" fill="#94a3b8" font-size="8.2" font-weight="600" font-family="ui-monospace, monospace">Min Floor ${noiseFloor}%</text>`);
+        }
+
+        // Break-Even horizontal activation threshold (Y = Peak MFE %)
+        if (beAct > 0 && beAct <= maxY) {
+            const yBe = yOf(beAct);
+            clippedEls.push(`<line x1="${PX0}" y1="${yBe.toFixed(1)}" x2="${PLOT_X_MAX}" y2="${yBe.toFixed(1)}" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="5,3"/>`);
+            placeHorizTierLabel(yBe, `BE +${beAct}%`, '#38bdf8');
+            threshItems.push({
+                lineY: yBe,
+                anchorX: PLOT_X_MAX,
+                color: '#38bdf8',
+                bg: '#0c2d48',
+                title: `Break-Even Arm >=+${beAct}%`,
+                sub: `+${beFloor}% floor`,
+            });
+        }
+    } else {
+        // MODE B: P/L ENVELOPE VIEW (X = Peak MFE %, Y = Realized / Exit P/L %)
+        const diagEnd = Math.min(maxX, maxY);
+        clippedEls.push(`<line x1="${xOf(0).toFixed(1)}" y1="${yOf(0).toFixed(1)}" x2="${xOf(diagEnd).toFixed(1)}" y2="${yOf(diagEnd).toFixed(1)}" stroke="#64748b" stroke-width="1.2" stroke-dasharray="4,4"/>`);
+        els.push(`<text x="${xOf(diagEnd * 0.72).toFixed(1)}" y="${(yOf(diagEnd * 0.72) - 6).toFixed(1)}" fill="#94a3b8" font-size="8.6" font-family="ui-monospace, monospace">100% Peak (MFE)</text>`);
+
+        if (beAct > 0 && beAct <= maxX) {
+            const yBe = yOf(beFloor);
+            const xBe = xOf(beAct);
+            clippedEls.push(`<line x1="${xBe.toFixed(1)}" y1="${yBe.toFixed(1)}" x2="${PLOT_X_MAX}" y2="${yBe.toFixed(1)}" stroke="#38bdf8" stroke-width="1.7" stroke-dasharray="4,3"/>`);
+            els.push(`<line x1="${xBe.toFixed(1)}" y1="${PY_TOP}" x2="${xBe.toFixed(1)}" y2="${PY_BOT}" stroke="#0284c7" stroke-opacity="0.35" stroke-width="1.2" stroke-dasharray="4,4"/>`);
+            threshItems.push({
+                lineY: yBe,
+                anchorX: PLOT_X_MAX,
+                color: '#38bdf8',
+                bg: '#0c2d48',
+                title: `Break-Even Floor +${beFloor}%`,
+                sub: `arms at peak >= +${beAct}%`,
+            });
+        }
+
+        if (activeSteps.length > 0) {
+            let floorPath = '';
+            const bandPts = [];
+            let firstVisPeak = null;
+            activeSteps.forEach((st, i) => {
+                const pkA = Number(st.peak_min || 0);
+                const isLast = i === activeSteps.length - 1;
+                const pkB = Math.min(maxX, isLast ? maxX : Number(st.peak_max || maxX));
+                const fA = ((1 + pkA / 100) * (1 - st.eff_dd_pct / 100) - 1) * 100;
+                const fB = ((1 + pkB / 100) * (1 - st.eff_dd_pct / 100) - 1) * 100;
+                if (pkA < maxX) {
+                    if (firstVisPeak === null) firstVisPeak = pkA;
+                    const xA = xOf(pkA), yA = yOf(fA);
+                    const xB = isLast ? PLOT_X_MAX : xOf(pkB), yB = yOf(fB);
+                    floorPath += (floorPath === '' ? `M ${xA.toFixed(1)},${yA.toFixed(1)}` : ` L ${xA.toFixed(1)},${yA.toFixed(1)}`) + ` L ${xB.toFixed(1)},${yB.toFixed(1)}`;
+                    bandPts.push(`${xA.toFixed(1)},${yA.toFixed(1)}`, `${xB.toFixed(1)},${yB.toFixed(1)}`);
+                }
+                threshItems.push({
+                    lineY: yOf(fB),
+                    anchorX: PLOT_X_MAX,
+                    color: '#10b981',
+                    bg: '#052e22',
+                    title: `T${i + 1} Floor (>=+${pkA}%)`,
+                    sub: `-${st.eff_dd_pct}% DD (${fA >= 0 ? '+' : ''}${fA.toFixed(1)}%+)`,
+                });
+            });
+            if (bandPts.length > 0 && firstVisPeak !== null) {
+                const lastX = Math.min(maxX, maxY);
+                const polyClosed = [...bandPts, `${xOf(lastX).toFixed(1)},${yOf(lastX).toFixed(1)}`, `${xOf(firstVisPeak).toFixed(1)},${yOf(firstVisPeak).toFixed(1)}`];
+                clippedEls.push(`<polygon points="${polyClosed.join(' ')}" fill="#10b981" fill-opacity="0.24"/>`);
+                clippedEls.push(`<path d="${floorPath}" fill="none" stroke="#34d399" stroke-width="2.7"/>`);
+            }
+
+            if (compSteps.length > 0 && optCfg.tiers_str !== baseCfg.tiers_str) {
+                let compFloorPath = '';
+                compSteps.forEach((st, i) => {
+                    const pkA = Number(st.peak_min || 0);
+                    if (pkA >= maxX) return;
+                    const isLastC = i === compSteps.length - 1;
+                    const pkB = Math.min(maxX, isLastC ? maxX : Number(st.peak_max || maxX));
+                    const fA = ((1 + pkA / 100) * (1 - st.eff_dd_pct / 100) - 1) * 100;
+                    const fB = ((1 + pkB / 100) * (1 - st.eff_dd_pct / 100) - 1) * 100;
+                    const xA = xOf(pkA), yA = yOf(fA);
+                    const xB = isLastC ? PLOT_X_MAX : xOf(pkB), yB = yOf(fB);
+                    compFloorPath += (compFloorPath === '' ? `M ${xA.toFixed(1)},${yA.toFixed(1)}` : ` L ${xA.toFixed(1)},${yA.toFixed(1)}`) + ` L ${xB.toFixed(1)},${yB.toFixed(1)}`;
+                });
+                if (compFloorPath) {
+                    clippedEls.push(`<path d="${compFloorPath}" fill="none" stroke="#94a3b8" stroke-opacity="0.7" stroke-width="1.6" stroke-dasharray="5,4"/>`);
+                }
+                threshItems.push({
+                    lineY: PY_BOT - 18,
+                    anchorX: PLOT_X_MAX,
+                    isLegendOnly: true,
+                    color: '#94a3b8',
+                    bg: '#1e293b',
+                    title: isBaseMode ? 'WHAT-IF (Optimal)' : 'BASELINE parms.ini',
+                    sub: compCfg.tiers_str || '--',
+                });
+            }
+        }
+    }
+
+    // Plot Minute Sample Cloud inside clip group
+    cloud.forEach((c) => {
+        const xv = isEnvelope ? Number(c.peak_pnl_pct || 0) : Number(c.dd_pct || 0);
+        const yv = isEnvelope ? Number(c.pnl_pct || 0) : Number(c.peak_pnl_pct || 0);
+        if (xv < minX || xv > maxX || yv < minY || yv > maxY) return;
+        const cx = xOf(xv);
+        const cy = yOf(yv);
+        const fill = c.triggered ? 'rgba(16,185,129,0.55)' : 'rgba(148,163,184,0.28)';
+        clippedEls.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${c.triggered ? '2.6' : '2.0'}" fill="${fill}"/>`);
+    });
+
+    if (clippedEls.length) {
+        els.push(`<g clip-path="url(#ratchetPlotClip)">${clippedEls.join('')}</g>`);
+    }
+
+    // Place right-side stacked badge boxes (Visualize Trades style)
+    const placedBadges = _spreadRatchetBadgeYs(threshItems, PY_TOP + 16, PY_BOT - 16, 25);
+    placedBadges.forEach((it) => {
+        const by = it.boxY - 10.5;
+        if (it.isLegendOnly) {
+            els.push(`<line x1="${BADGE_X - 20}" y1="${it.boxY.toFixed(1)}" x2="${BADGE_X - 4}" y2="${it.boxY.toFixed(1)}" stroke="${it.color}" stroke-width="1.6" stroke-dasharray="4,3"/>`);
+        } else {
+            const connStart = Math.min(PLOT_X_MAX, it.anchorX || PLOT_X_MAX);
+            els.push(`<polyline points="${connStart.toFixed(1)},${it.lineY.toFixed(1)} ${(BADGE_X - 12).toFixed(1)},${it.boxY.toFixed(1)} ${BADGE_X},${it.boxY.toFixed(1)}" fill="none" stroke="${it.color}" stroke-opacity="0.72" stroke-width="1.2"/>`);
+        }
+        els.push(`<rect x="${BADGE_X}" y="${by.toFixed(1)}" width="${BADGE_W}" height="21" rx="4" fill="${it.bg}" stroke="${it.color}" stroke-width="1.15"/>`);
+        els.push(`<text x="${BADGE_X + 7}" y="${(it.boxY + 3.5).toFixed(1)}" fill="#f8fafc" font-size="9.0" font-weight="700" font-family="ui-monospace, monospace">${escSvg(it.title)}</text>`);
+        els.push(`<text x="${BADGE_X + BADGE_W - 7}" y="${(it.boxY + 3.5).toFixed(1)}" text-anchor="end" fill="#cbd5e1" font-size="8.4" font-family="ui-monospace, monospace">${escSvg(it.sub)}</text>`);
+    });
+
+    // Plot Primary Trajectory Outcome Points & build hover coordinate cache
+    const hoverPts = [];
+    const clampPlotX = (val) => Math.max(PX0 + 6, Math.min(PLOT_X_MAX - 6, xOf(val)));
+    const clampPlotY = (val) => Math.max(PY_TOP + 6, Math.min(PY_BOT - 6, yOf(val)));
+
+    pts.forEach((p) => {
+        const out = ptOut(p);
+        const xVal = isEnvelope ? out.peakPct : out.ddPct;
+        const yVal = isEnvelope ? out.pnlPct : out.peakPct;
+        const isClipped = xVal < minX || xVal > maxX || yVal < minY || yVal > maxY;
+        const cx = clampPlotX(xVal);
+        const cy = clampPlotY(yVal);
+
+        // Actual exit comparison ghost link for executed trades
+        if (p.source_kind === 'executed_trade') {
+            const rawActX = isEnvelope
+                ? Number(p.max_mfe_pct != null ? p.max_mfe_pct : xVal)
+                : Number(p.actual_post_peak_dd_pct || 0);
+            const rawActY = isEnvelope
+                ? Number(p.actual_pnl_pct || 0)
+                : Number(p.max_mfe_pct != null ? p.max_mfe_pct : yVal);
+            const actClipped = rawActX < minX || rawActX > maxX || rawActY < minY || rawActY > maxY;
+            const actX = clampPlotX(rawActX);
+            const actY = clampPlotY(rawActY);
+            if (!isClipped && !actClipped && Math.hypot(cx - actX, cy - actY) > 4) {
+                els.push(`<line x1="${actX.toFixed(1)}" y1="${actY.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${cy.toFixed(1)}" stroke="#64748b" stroke-opacity="0.55" stroke-width="1" stroke-dasharray="2,2"/>`);
+            }
+            if (!actClipped) {
+                const starPts = _ratchetScatterStar(actX, actY, 5.8, 2.5);
+                els.push(`<polygon points="${starPts}" fill="#94a3b8" fill-opacity="0.85" stroke="#020617" stroke-width="0.9"/>`);
+            }
+        }
+
+        let col = '#34d399';
+        let shapeHtml = '';
+        if (out.zone === 'ratchet_triggered') {
+            col = '#10b981';
+            shapeHtml = `<polygon points="${_ratchetScatterDiamond(cx, cy, 6.2)}" fill="${col}" fill-opacity="0.92" stroke="#020617" stroke-width="1.2"/>`;
+        } else if (out.zone === 'breakeven_locked') {
+            col = '#38bdf8';
+            shapeHtml = `<rect x="${(cx - 4.8).toFixed(1)}" y="${(cy - 4.8).toFixed(1)}" width="9.6" height="9.6" rx="1.5" fill="${col}" fill-opacity="0.92" stroke="#020617" stroke-width="1.2"/>`;
+        } else if (out.zone === 'profit_target') {
+            col = '#f59e0b';
+            shapeHtml = `<polygon points="${_ratchetScatterStar(cx, cy, 7.0, 3.0)}" fill="${col}" fill-opacity="0.94" stroke="#020617" stroke-width="1.15"/>`;
+        } else if (out.zone === 'stop_loss' || out.zone === 'unarmed_loss') {
+            col = '#fb7185';
+            shapeHtml = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="5.0" fill="${col}" fill-opacity="0.92" stroke="#020617" stroke-width="1.2"/>`;
+        } else {
+            col = '#818cf8';
+            shapeHtml = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="5.0" fill="${col}" fill-opacity="0.92" stroke="#020617" stroke-width="1.2"/>`;
+        }
+        if (isClipped) {
+            els.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="8.2" fill="none" stroke="#f59e0b" stroke-opacity="0.75" stroke-width="1.1" stroke-dasharray="2,2"/>`);
+        }
+        els.push(shapeHtml);
+        hoverPts.push({ ...p, _isBaseMode: isBaseMode, svgX: cx, svgY: cy, color: col });
+    });
+
+    // Axis captions
+    const xCaption = !isEnvelope
+        ? `Drawdown % From Peak MFE [0% .. ${maxX}%] &rarr;`
+        : `Peak Profit MFE (%) During Hold [${minX > 0 ? '+' : ''}${minX}% .. +${maxX}%] &rarr;`;
+    const yCaption = !isEnvelope
+        ? 'Peak Profit MFE (%) During Hold'
+        : (isBaseMode ? 'In-Place Exit / Retained P/L %' : 'What-If Exit / Retained P/L %');
+    els.push(`<text x="${((PX0 + PLOT_X_MAX) / 2).toFixed(1)}" y="${PY_BOT + 32}" text-anchor="middle" fill="#64748b" font-size="9.5" font-weight="600" font-family="ui-monospace, monospace">${xCaption}</text>`);
+    els.push(`<text x="${BADGE_X + BADGE_W / 2}" y="${PY_BOT + 32}" text-anchor="middle" fill="#64748b" font-size="9.2" font-family="ui-monospace, monospace">${isBaseMode ? 'In-Place Ratchet Tiers' : 'What-If Ratchet Tiers'}</text>`);
+    els.push(`<text x="${PX0 + 8}" y="${PY_TOP - 10}" fill="#94a3b8" font-size="9.5" font-weight="700" font-family="ui-monospace, monospace">${yCaption}</text>`);
+
+    // Hover crosshair overlay
+    els.push(`<g id="ratchetScatterCrosshair" style="display:none;pointer-events:none;">
+        <line id="ratchetScatterCrossV" x1="0" y1="${PY_TOP}" x2="0" y2="${PY_BOT}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,3"/>
+        <line id="ratchetScatterCrossH" x1="${PX0}" y1="0" x2="${PLOT_X_MAX}" y2="0" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,3"/>
+        <circle id="ratchetScatterCrossDot" cx="0" cy="0" r="7.5" fill="none" stroke="#f8fafc" stroke-width="1.6"/>
+    </g>`);
+
+    _ratchetScatterHoverState = { W, H, PX0, PLOT_X_MAX, isBaseMode, points: hoverPts };
+    const handlers = hoverPts.length
+        ? ' onmousemove="onRatchetScatterHover(event)" onmouseleave="onRatchetScatterLeave()" oncontextmenu="onRatchetScatterContextMenu(event)"'
+        : '';
+    return `<svg id="ratchetScatterSvg" viewBox="0 0 ${W} ${H}" class="w-full h-auto block select-none"${handlers}>${els.join('')}</svg>`;
+}
+
+const _RATCHET_READOUT_DEFAULT_HTML = '<span class="text-slate-400">Hover any scatter marker to inspect Peak MFE %, Drawdown %, Triggered Ratchet Tier, and Simulated vs Actual Exit &middot; <strong class="text-slate-300">Right-click</strong> a marker to <strong class="text-slate-200">Visualize Trade</strong>.</span>';
+
+function onRatchetScatterHover(evt) {
+    const st = _ratchetScatterHoverState;
+    const svg = document.getElementById('ratchetScatterSvg');
+    const grp = document.getElementById('ratchetScatterCrosshair');
+    const readout = document.getElementById('ratchetScatterHoverReadout');
+    if (!st || !svg || !grp || !st.points.length) return;
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const sx = ((evt.clientX - rect.left) / rect.width) * st.W;
+    const sy = ((evt.clientY - rect.top) / rect.height) * st.H;
+    if (sx < st.PX0 - 10 || sx > st.PLOT_X_MAX + 12) {
+        onRatchetScatterLeave();
+        return;
+    }
+    let best = st.points[0];
+    let bestDist = Math.hypot(sx - best.svgX, sy - best.svgY);
+    for (let i = 1; i < st.points.length; i++) {
+        const d = Math.hypot(sx - st.points[i].svgX, sy - st.points[i].svgY);
+        if (d < bestDist) {
+            bestDist = d;
+            best = st.points[i];
+        }
+    }
+    grp.style.display = '';
+    const vEl = document.getElementById('ratchetScatterCrossV');
+    const hEl = document.getElementById('ratchetScatterCrossH');
+    const dEl = document.getElementById('ratchetScatterCrossDot');
+    if (vEl) { vEl.setAttribute('x1', best.svgX.toFixed(1)); vEl.setAttribute('x2', best.svgX.toFixed(1)); }
+    if (hEl) { hEl.setAttribute('y1', best.svgY.toFixed(1)); hEl.setAttribute('y2', best.svgY.toFixed(1)); }
+    if (dEl) { dEl.setAttribute('cx', best.svgX.toFixed(1)); dEl.setAttribute('cy', best.svgY.toFixed(1)); dEl.setAttribute('stroke', best.color || '#f8fafc'); }
+    if (readout) {
+        const isBaseMode = Boolean(st.isBaseMode || best._isBaseMode);
+        const out = _getRatchetPointOutcome(best, isBaseMode);
+        const simCls = out.pnlPct >= 0 ? 'text-emerald-400' : 'text-rose-400';
+        const actCls = Number(best.actual_pnl_pct || 0) >= 0 ? 'text-emerald-300' : 'text-rose-300';
+        readout.innerHTML = `
+            <strong class="text-white">${escSvg(best.contract)}</strong>
+            <span class="text-slate-500 mx-1">&middot;</span>
+            <span class="text-slate-400">${escSvg(best.source_label)}</span>
+            <span class="text-slate-500 mx-1">&middot;</span>
+            <span>Peak <strong class="text-emerald-300">${out.peakPct >= 0 ? '+' : ''}${out.peakPct.toFixed(2)}%</strong></span>
+            <span class="text-slate-500 mx-1">&middot;</span>
+            <span>Exit DD <strong class="text-amber-300">-${out.ddPct.toFixed(2)}%</strong></span>
+            <span class="text-slate-500 mx-1">&middot;</span>
+            <span>${isBaseMode ? 'In-Place Exit' : 'What-If Exit'} <strong class="${simCls}">${out.pnlPct >= 0 ? '+' : ''}${out.pnlPct.toFixed(2)}%</strong></span>
+            <span class="text-slate-500 mx-1">&middot;</span>
+            <span>Actual/End <strong class="${actCls}">${Number(best.actual_pnl_pct) >= 0 ? '+' : ''}${Number(best.actual_pnl_pct).toFixed(2)}%</strong></span>
+            ${out.tierLabel ? `<span class="text-slate-500 mx-1">&middot;</span><span class="text-emerald-300">${escSvg(out.tierLabel)}</span>` : ''}
+            ${out.volSigma != null ? `<span class="text-slate-500 mx-1">&middot;</span><span class="text-slate-300">&sigma;=${Number(out.volSigma).toFixed(2)}% x${Number(out.adaptMult || 1).toFixed(2)}</span>` : ''}
+            <span class="text-slate-500 mx-1">&middot;</span>
+            <span class="text-slate-400">Right-click &rarr; Visualize</span>
+        `;
+    }
+}
+
+function onRatchetScatterLeave() {
+    const grp = document.getElementById('ratchetScatterCrosshair');
+    const readout = document.getElementById('ratchetScatterHoverReadout');
+    if (grp) grp.style.display = 'none';
+    if (readout) readout.innerHTML = _RATCHET_READOUT_DEFAULT_HTML;
+}
+
+function closeRatchetScatterContextMenu() {
+    const menu = document.getElementById('ratchetScatterContextMenu');
+    if (!menu) return;
+    menu.classList.add('hidden');
+    menu.innerHTML = '';
+}
+
+function _resolveRatchetHoverCandidates(evt) {
+    const st = _ratchetScatterHoverState;
+    const svg = document.getElementById('ratchetScatterSvg');
+    if (!st || !svg || !Array.isArray(st.points) || !st.points.length) return [];
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width || !rect.height) return [];
+    const sx = ((evt.clientX - rect.left) / rect.width) * st.W;
+    const sy = ((evt.clientY - rect.top) / rect.height) * st.H;
+    if (sx < st.PX0 - 14 || sx > st.PLOT_X_MAX + 16) return [];
+
+    const ranked = st.points
+        .map((pt) => ({ pt, dist: Math.hypot(sx - pt.svgX, sy - pt.svgY) }))
+        .sort((a, b) => a.dist - b.dist);
+    if (!ranked.length || ranked[0].dist > 28) return [];
+
+    const best = ranked[0].pt;
+    const out = [best];
+    for (let i = 1; i < ranked.length && out.length < 6; i++) {
+        const cand = ranked[i];
+        if (cand.dist <= 28 && Math.hypot(cand.pt.svgX - best.svgX, cand.pt.svgY - best.svgY) <= 10) {
+            out.push(cand.pt);
+        }
+    }
+    return out;
+}
+
+function _openRatchetContextPopup(candidates, clientX, clientY) {
+    const menu = document.getElementById('ratchetScatterContextMenu');
+    if (!menu || !Array.isArray(candidates) || !candidates.length) return;
+    const fmtPct = (v) => (v == null || !Number.isFinite(Number(v)))
+        ? '--'
+        : `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(2)}%`;
+
+    let html = '';
+    if (candidates.length === 1) {
+        const pt = candidates[0];
+        const idx = Number(pt.index);
+        const actVal = pt.actual_pnl_pct != null ? Number(pt.actual_pnl_pct) : null;
+        const actCls = actVal == null ? 'text-slate-300' : (actVal >= 0 ? 'text-emerald-300' : 'text-rose-300');
+        const peakVal = pt.peak_pnl_pct != null ? pt.peak_pnl_pct : pt.max_mfe_pct;
+        html += `
+            <div class="px-3 py-1.5 border-b border-slate-800/90">
+                <div class="text-[11px] font-bold text-white truncate">${escSvg(pt.contract || '--')}</div>
+                <div class="text-[9.5px] text-slate-400 flex items-center justify-between gap-2 mt-0.5">
+                    <span>${escSvg(pt.source_label || '--')}</span>
+                    <span class="${actCls}">Actual ${fmtPct(actVal)} &middot; Peak ${fmtPct(peakVal)}</span>
+                </div>
+            </div>
+            <button type="button" role="menuitem" onclick="closeRatchetScatterContextMenu(); visualizeTradeFromRatchet(${idx})" class="w-full text-left px-3 py-2 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer font-semibold">
+                <span>Visualize Trade</span>
+                <span class="text-xs">&rarr;</span>
+            </button>
+        `;
+        if (FINDBEST_ENABLED && pt.source_kind === 'executed_trade') {
+            html += `
+                <button type="button" role="menuitem" onclick="closeRatchetScatterContextMenu(); openFindBestFromRatchet(${idx})" class="w-full text-left px-3 py-2 text-amber-300 hover:bg-amber-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer font-semibold border-t border-slate-800/70">
+                    <span>Find Best</span>
+                    <span class="text-xs">&rarr;</span>
+                </button>
+            `;
+        }
+    } else {
+        const primary = candidates[0];
+        html += `<div class="px-3 py-1.5 border-b border-slate-800/90 text-[9.5px] uppercase tracking-wider text-slate-400 font-bold">${candidates.length} Overlapping Markers &middot; Visualize Trade</div>`;
+        html += candidates.map((pt) => {
+            const idx = Number(pt.index);
+            const actVal = pt.actual_pnl_pct != null ? Number(pt.actual_pnl_pct) : null;
+            const actCls = actVal == null ? 'text-slate-300' : (actVal >= 0 ? 'text-emerald-300' : 'text-rose-300');
+            return `
+                <button type="button" role="menuitem" onclick="closeRatchetScatterContextMenu(); visualizeTradeFromRatchet(${idx})" class="w-full text-left px-3 py-1.5 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer">
+                    <span class="truncate">
+                        <span class="font-semibold">${escSvg(pt.contract || '--')}</span>
+                        <span class="text-[9.5px] text-slate-400 ml-1">(${escSvg(pt.source_label || '')})</span>
+                    </span>
+                    <span class="shrink-0 text-[10px] ${actCls}">${fmtPct(actVal)} &rarr;</span>
+                </button>
+            `;
+        }).join('');
+        if (FINDBEST_ENABLED && primary && primary.source_kind === 'executed_trade') {
+            html += `
+                <button type="button" role="menuitem" onclick="closeRatchetScatterContextMenu(); openFindBestFromRatchet(${Number(primary.index)})" class="w-full text-left px-3 py-2 text-amber-300 hover:bg-amber-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer font-semibold border-t border-slate-800/70">
+                    <span>Find Best (${escSvg(primary.contract || '--')})</span>
+                    <span class="text-xs">&rarr;</span>
+                </button>
+            `;
+        }
+    }
+
+    menu.innerHTML = html;
+    menu.classList.remove('hidden');
+
+    const winW = (typeof window !== 'undefined' && window.innerWidth) ? window.innerWidth : 1280;
+    const winH = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 720;
+    const mRect = (typeof menu.getBoundingClientRect === 'function') ? menu.getBoundingClientRect() : null;
+    const menuW = (mRect && mRect.width) ? mRect.width : 256;
+    const menuH = (mRect && mRect.height) ? mRect.height : 120;
+    const cx = Number.isFinite(Number(clientX)) ? Number(clientX) : 200;
+    const cy = Number.isFinite(Number(clientY)) ? Number(clientY) : 200;
+    const left = Math.max(8, Math.min(winW - menuW - 8, cx + 4));
+    const top = Math.max(8, Math.min(winH - menuH - 8, cy + 4));
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+}
+
+function onRatchetScatterContextMenu(evt) {
+    const candidates = _resolveRatchetHoverCandidates(evt);
+    if (!candidates.length) {
+        closeRatchetScatterContextMenu();
+        return;
+    }
+    if (evt && typeof evt.preventDefault === 'function') evt.preventDefault();
+    if (evt && typeof evt.stopPropagation === 'function') evt.stopPropagation();
+    onRatchetScatterHover(evt);
+    _openRatchetContextPopup(candidates, evt.clientX, evt.clientY);
+}
+
+function onRatchetRowContextMenu(evt, rowIdx) {
+    if (!latestAnalyzeRatchet || !Array.isArray(latestAnalyzeRatchet.rows)) return;
+    const rows = latestAnalyzeRatchet.rows;
+    const r = rows.find((item) => Number(item.index) === Number(rowIdx)) || rows[rowIdx];
+    if (!r) return;
+    if (evt && typeof evt.preventDefault === 'function') evt.preventDefault();
+    if (evt && typeof evt.stopPropagation === 'function') evt.stopPropagation();
+    _openRatchetContextPopup([r], evt.clientX, evt.clientY);
+}
+
+function visualizeTradeFromRatchet(rowIdx) {
+    if (!latestAnalyzeRatchet || !Array.isArray(latestAnalyzeRatchet.rows)) return;
+    const rows = latestAnalyzeRatchet.rows;
+    const r = rows.find((item) => Number(item.index) === Number(rowIdx)) || rows[rowIdx];
+    if (!r) return;
+
+    const hist = (typeof latestOptionHistory === 'object' && latestOptionHistory) ? latestOptionHistory : {};
+    const openList = Array.isArray(hist.open_contracts) ? hist.open_contracts : [];
+    const closedList = Array.isArray(hist.closed_contracts) ? hist.closed_contracts : [];
+
+    let matchedKey = null;
+    if (r.source_kind === 'open_position' && r.contract) {
+        const openHit = openList.find((c) => String(c.contract || '') === String(r.contract));
+        if (openHit && openHit.contract) matchedKey = `open:${openHit.contract}`;
+    } else if (r.source_kind === 'executed_trade') {
+        if (r.trade_id) {
+            const tidHit = closedList.find((c) => String(c.trade_id || '') === String(r.trade_id));
+            if (tidHit && tidHit.trade_id) matchedKey = `closed:${tidHit.trade_id}`;
+        }
+        if (!matchedKey && r.contract) {
+            const cHits = closedList.filter((c) => String(c.contract || '') === String(r.contract));
+            if (cHits.length === 1 && cHits[0].trade_id) {
+                matchedKey = `closed:${cHits[0].trade_id}`;
+            } else if (cHits.length > 1) {
+                const rowBuyMs = Date.parse(r.buy_utc || '');
+                let bestHit = cHits[0];
+                let bestDiff = Number.isFinite(rowBuyMs)
+                    ? Math.abs((Date.parse(bestHit.purchased_at_utc || '') || 0) - rowBuyMs)
+                    : Infinity;
+                for (let i = 1; i < cHits.length; i++) {
+                    const diff = Number.isFinite(rowBuyMs)
+                        ? Math.abs((Date.parse(cHits[i].purchased_at_utc || '') || 0) - rowBuyMs)
+                        : Infinity;
+                    if (diff < bestDiff) {
+                        bestDiff = diff;
+                        bestHit = cHits[i];
+                    }
+                }
+                if (bestHit && bestHit.trade_id) matchedKey = `closed:${bestHit.trade_id}`;
+            }
+        }
+    }
+
+    const rawHist = Array.isArray(r.history) ? r.history : [];
+    const syntheticId = String(r.trade_id || r.id || `row_${rowIdx}`);
+    const previewVal = `ratchet:${syntheticId}`;
+    const actPctVal = (r.actual_pnl_pct !== undefined && r.actual_pnl_pct !== null) ? Number(r.actual_pnl_pct) : null;
+    const pctSuffix = (actPctVal !== null && Number.isFinite(actPctVal))
+        ? `${actPctVal >= 0 ? '+' : ''}${actPctVal.toFixed(2)}%`
+        : '--';
+
+    const previewObj = {
+        val: previewVal,
+        label: `[RATCHET] ${r.contract || '--'} (${pctSuffix})`,
+        isClosed: true,
+        item: {
+            trade_id: r.trade_id || syntheticId,
+            contract: r.contract || '--',
+            underlying: r.underlying || '',
+            qty: r.qty ?? 1,
+            entry_price: r.entry_price,
+            exit_price: r.actual_exit_price,
+            purchased_at_utc: r.buy_utc || null,
+            sold_at_utc: r.sell_utc || null,
+            hold_minutes: r.hold_minutes ?? 0,
+            total_pnl_pct: actPctVal,
+            total_pnl_dollars: (r.actual_pnl_dollars !== undefined && r.actual_pnl_dollars !== null) ? Number(r.actual_pnl_dollars) : null,
+            parms_snapshot_id: r.parms_snapshot_id || null,
+            history: rawHist,
+        },
+    };
+
+    if (typeof setDynamicExitRatchetPreviewTarget === 'function') {
+        setDynamicExitRatchetPreviewTarget(matchedKey ? null : previewObj);
+    }
+    if (typeof openDynamicExitRulesModal === 'function') {
+        openDynamicExitRulesModal(matchedKey || previewVal, {
+            returnToModalId: 'analyzeDayModal',
+            returnLabel: 'Back to Ratchet Chart',
+            preservePreview: !matchedKey,
+        });
+    }
+}
+
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function' && !window._jboaRatchetCtxListenersBound) {
+    window._jboaRatchetCtxListenersBound = true;
+    document.addEventListener('mousedown', (evt) => {
+        const menu = document.getElementById('ratchetScatterContextMenu');
+        if (!menu || menu.classList.contains('hidden')) return;
+        const target = evt && evt.target;
+        if (target && typeof menu.contains === 'function' && menu.contains(target)) return;
+        if (evt && evt.button === 2 && target && typeof target.closest === 'function' && target.closest('#ratchetScatterSvg')) {
+            return;
+        }
+        closeRatchetScatterContextMenu();
+    });
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('resize', closeRatchetScatterContextMenu);
+        window.addEventListener('scroll', (evt) => {
+            const menu = document.getElementById('ratchetScatterContextMenu');
+            if (!menu || menu.classList.contains('hidden')) return;
+            const scroller = evt && evt.target;
+            if (scroller === document || scroller === window || (scroller && scroller.id === 'analyzeDayPane')) {
+                closeRatchetScatterContextMenu();
+            }
+        }, true);
+    }
+}
+
+function renderAnalyzeRatchetModal() {
+    if (typeof closeRatchetScatterContextMenu === 'function') closeRatchetScatterContextMenu();
+    const pane = document.getElementById('analyzeDayPane');
+    const badge = document.getElementById('analyzeDayDateBadge');
+    const sub = document.getElementById('analyzeDaySubtitle');
+    if (!pane || !latestAnalyzeRatchet) return;
+
+    const d = latestAnalyzeRatchet;
+    const sum = d.summary || {};
+    const optCfg = d.optimal_config || {};
+    const baseCfg = d.baseline_config || {};
+    const changed = Array.isArray(d.changed_parms) ? d.changed_parms : [];
+    const topCands = Array.isArray(d.top_candidates) ? d.top_candidates : [];
+    const rows = Array.isArray(d.rows) ? d.rows : [];
+    const sc = d.source_counts || {};
+    const fromDate = d.from_date || d.date || '--';
+    const toDate = d.to_date || d.date || '--';
+    const isRange = Boolean(d.is_range || (fromDate !== toDate));
+    const dateSpanLabel = isRange ? `${fromDate} → ${toDate}` : fromDate;
+    const scopeTitle = d.scope === 'all_contract_data' ? 'All Contract Data' : 'Trades Only';
+
+    if (badge) {
+        badge.textContent = `${dateSpanLabel} · ${scopeTitle} · ${rows.length} sample${rows.length === 1 ? '' : 's'}`;
+    }
+    if (sub) {
+        sub.textContent = `Analyze - Ratchet (${scopeTitle}) · ${dateSpanLabel} (${d.market_tz || 'US/Eastern'}) · Evaluated ${sum.candidates_evaluated || 0} Dynamic Ratchet schedules across ${rows.length} trajectories.`;
+    }
+
+    if (rows.length === 0) {
+        pane.innerHTML = `
+            <div class="rounded-xl bg-slate-950/70 border border-slate-800 p-8 text-center mono space-y-2">
+                <div class="text-sm font-bold text-slate-200">No ${escSvg(scopeTitle)} Samples Found for ${escSvg(dateSpanLabel)}</div>
+                <div class="text-xs text-slate-400">Adjust the <strong class="text-slate-200">From / To</strong> date range above, or switch scope via <strong class="text-emerald-300">Actions &blacktriangledown; &rarr; Analyze - ratchet</strong>.</div>
+            </div>
+        `;
+        return;
+    }
+
+    const fmtDol = (v) => v == null ? '--' : `${v >= 0 ? '+' : '-'}$${Math.abs(Number(v)).toFixed(2)}`;
+    const fmtPct = (v) => v == null ? '--' : `${v >= 0 ? '+' : ''}${Number(v).toFixed(2)}%`;
+    const valCls = (v) => v == null ? 'text-slate-300' : (Number(v) > 0 ? 'text-emerald-400' : (Number(v) < 0 ? 'text-rose-400' : 'text-slate-200'));
+    const fmtVal = (v) => (typeof v === 'boolean') ? (v ? 'true' : 'false') : String(v);
+
+    const isBaseMode = _ratchetParmsView === 'baseline';
+    const activeCfg = isBaseMode ? baseCfg : optCfg;
+
+    const optDol = Number(sum.optimal_pnl_dollars || 0);
+    const actDol = Number(sum.actual_pnl_dollars || 0);
+    const baseDol = Number(sum.baseline_pnl_dollars || 0);
+    const activeDol = isBaseMode ? baseDol : optDol;
+    const compDol = isBaseMode ? optDol : baseDol;
+    const vsCompDol = activeDol - compDol;
+    const vsActDol = activeDol - actDol;
+    const activeMeanPct = isBaseMode ? sum.baseline_mean_pnl_pct : sum.optimal_mean_pnl_pct;
+    const activeWins = isBaseMode ? (sum.baseline_wins ?? 0) : (sum.optimal_wins || 0);
+    const activeLosses = isBaseMode ? (sum.baseline_losses ?? Math.max(0, rows.length - activeWins)) : (sum.optimal_losses || 0);
+    const activeWinRate = isBaseMode ? Number(sum.baseline_win_rate_pct || 0) : Number(sum.optimal_win_rate_pct || 0);
+    const activeCaptureEff = isBaseMode ? Number(sum.baseline_capture_efficiency_pct || 0) : Number(sum.capture_efficiency_pct || 0);
+    const compCaptureEff = isBaseMode ? Number(sum.capture_efficiency_pct || 0) : Number(sum.baseline_capture_efficiency_pct || 0);
+
+    const execActiveDol = isBaseMode ? sum.executed_baseline_pnl_dollars : sum.executed_optimal_pnl_dollars;
+
+    const scopeBannerHtml = `
+        <div class="rounded-xl bg-emerald-950/20 border border-emerald-500/35 px-3.5 py-2 mono text-[11px] text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+            <span>
+                <strong class="text-emerald-300">Scope: ${escSvg(scopeTitle)}</strong>
+                &middot; Executed Trades: <strong class="text-white">${Number(sc.executed_trade || 0)}</strong>
+                ${d.scope === 'all_contract_data' ? ` &middot; Open: <strong class="text-white">${Number(sc.open_position || 0)}</strong> &middot; Price Cache: <strong class="text-white">${Number(sc.tracked_price_cache || 0)}</strong> &middot; Chain Bars: <strong class="text-white">${Number(sc.optionchain_contract || 0)}</strong> &middot; Min-Summary Windows: <strong class="text-white">${Number(sc.minute_summary_window || 0)}</strong> (${Number(sc.minute_summary_bars || 0)} bars)` : ''}
+            </span>
+            ${d.scope === 'all_contract_data' && Number(sum.executed_trades_count || 0) > 0 ? `<span class="text-slate-300">Trades Subset: Actual ${fmtDol(sum.executed_actual_pnl_dollars)} &rarr; ${isBaseMode ? 'In-Place Baseline' : 'What-If Ratchet'} <strong class="${valCls(execActiveDol)}">${fmtDol(execActiveDol)}</strong></span>` : ''}
+        </div>
+    `;
+
+    const kpiHtml = `
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mono">
+            <div class="rounded-xl bg-slate-950/70 border ${isBaseMode ? 'border-slate-700' : 'border-emerald-500/30'} p-3.5">
+                <div class="text-[10px] uppercase ${isBaseMode ? 'text-amber-300' : 'text-emerald-300'} font-bold">${isBaseMode ? 'In-Place Baseline Parms' : 'What-If Dynamic Ratchet'}</div>
+                <div class="text-2xl font-extrabold mt-1 ${valCls(activeDol)}">${fmtDol(activeDol)}</div>
+                <div class="text-[11px] mt-0.5 flex items-center justify-between text-slate-400">
+                    <span class="${valCls(activeMeanPct)} font-semibold">Avg ${fmtPct(activeMeanPct)}</span>
+                    <span>${activeWins}W / ${activeLosses}L (${activeWinRate.toFixed(0)}%)</span>
+                </div>
+            </div>
+            <div class="rounded-xl bg-slate-950/70 border ${vsCompDol > 0 ? 'border-emerald-500/40' : 'border-slate-800'} p-3.5">
+                <div class="text-[10px] uppercase text-slate-400 font-bold">${isBaseMode ? 'vs What-If Optimal Parms' : 'vs In-Place Baseline Parms'}</div>
+                <div class="text-2xl font-extrabold mt-1 ${valCls(vsCompDol)}">${fmtDol(vsCompDol)}</div>
+                <div class="text-[11px] mt-0.5 flex items-center justify-between text-slate-400">
+                    <span>${isBaseMode ? 'What-If' : 'In-Place'}: <strong class="${valCls(compDol)}">${fmtDol(compDol)}</strong></span>
+                    <span>Actual: <strong class="${valCls(actDol)}">${fmtDol(actDol)}</strong> (${fmtDol(vsActDol)})</span>
+                </div>
+            </div>
+            <div class="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
+                <div class="text-[10px] uppercase text-slate-400 font-bold">Peak Capture Efficiency</div>
+                <div class="text-2xl font-extrabold mt-1 text-emerald-300">${activeCaptureEff.toFixed(1)}%</div>
+                <div class="text-[11px] mt-0.5 flex items-center justify-between text-slate-400">
+                    <span>${isBaseMode ? 'What-If' : 'In-Place'}: ${compCaptureEff.toFixed(1)}%</span>
+                    <span>MFE Pool: ${fmtDol(sum.theoretical_peak_pnl_dollars)}</span>
+                </div>
+            </div>
+            <div class="rounded-xl bg-slate-950/70 border ${isBaseMode ? 'border-amber-500/35' : 'border-emerald-500/35'} p-3.5">
+                <div class="text-[10px] uppercase ${isBaseMode ? 'text-amber-300' : 'text-emerald-300'} font-bold">${isBaseMode ? 'In-Place Ratchet Tiers' : 'What-If Ratchet Tiers'}</div>
+                <div class="text-sm font-extrabold mt-1.5 text-white break-all">${escSvg(activeCfg.tiers_str || '--')}</div>
+                <div class="text-[11px] mt-1 flex flex-wrap items-center gap-x-2 text-slate-400">
+                    <span>BE: <strong class="text-indigo-300">${Number(activeCfg.breakeven_activation_pct || 0) > 0 ? '+' + activeCfg.breakeven_activation_pct + '%' : 'off'}</strong></span>
+                    <span>&middot;</span>
+                    <span>VolAdapt: <strong class="text-slate-200">${activeCfg.vol_adapt_enabled ? 'ON (' + (activeCfg.min_samples || 3) + 'm)' : 'OFF'}</strong></span>
+                    <span>&middot;</span>
+                    <span>v&lt;0: <strong class="text-slate-200">${activeCfg.require_neg_vel ? 'REQ' : 'ANY'}</strong></span>
+                    ${isBaseMode ? `<span>&middot;</span><span>Mode: <strong class="text-slate-200">${escSvg(baseCfg.mode || '--')}</strong></span>` : ''}
+                </div>
+            </div>
+        </div>
+    `;
+
+    // Toggle helper styles (Section 5.2 toggle groups)
+    const toggleBtn = (active, onClickJs, label) => {
+        const cls = active
+            ? 'bg-cyan-600/30 border-cyan-400 text-white font-semibold'
+            : 'bg-slate-900 border-slate-700/80 text-cyan-200 hover:border-cyan-400/60 hover:text-white';
+        return `<button type="button" onclick="${onClickJs}" class="px-2 py-0.5 rounded border text-[10px] mono transition whitespace-nowrap cursor-pointer ${cls}">${label}</button>`;
+    };
+
+    const scatterMeta = _computeRatchetScatterViewMeta(d);
+    const scatterSvgHtml = renderAnalyzeRatchetScatterSvg(d, scatterMeta);
+    const clipBadgeHtml = scatterMeta.clippedCount > 0
+        ? `<button type="button" onclick="setRatchetZoomMode('full')" class="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 text-[10px] mono transition cursor-pointer" title="Outlier points pinned to border edge — click to view Full range">${scatterMeta.clippedCount} outlier${scatterMeta.clippedCount === 1 ? '' : 's'} &gt; window · Full</button>`
+        : '';
+    const scatterCardHtml = `
+        <div class="rounded-xl bg-slate-950/75 border border-slate-800 p-3.5 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2 mono">
+                    <span class="text-xs font-bold text-white uppercase tracking-wider">Ratchet Boundary &amp; Data Scatter</span>
+                    <span class="text-[10px] px-2 py-0.5 rounded bg-slate-900/90 ${isBaseMode ? 'text-amber-200 border-amber-500/50' : 'text-emerald-200 border-emerald-500/50'} border border-dashed">${escSvg(activeCfg.tiers_str || '--')} &middot; ${isBaseMode ? 'In-Place' : 'What-If'}</span>
+                    ${clipBadgeHtml}
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="text-[9.5px] uppercase text-slate-500 mono font-bold">Parms:</span>
+                    ${toggleBtn(!isBaseMode, "setRatchetParmsView('optimal')", 'What-If (Optimal)')}
+                    ${toggleBtn(isBaseMode, "setRatchetParmsView('baseline')", 'In-Place (Baseline)')}
+                    <span class="text-slate-700 mx-0.5">|</span>
+                    ${toggleBtn(_ratchetScatterView === 'dd_boundary', "setRatchetScatterView('dd_boundary')", 'DD Boundary (DD% vs Peak)')}
+                    ${toggleBtn(_ratchetScatterView === 'pnl_envelope', "setRatchetScatterView('pnl_envelope')", 'P/L Envelope (Peak vs P/L%)')}
+                    <span class="text-slate-700 mx-0.5">|</span>
+                    <span class="text-[9.5px] uppercase text-slate-500 mono font-bold">Scale:</span>
+                    ${toggleBtn(_ratchetZoomMode === 'focus', "setRatchetZoomMode('focus')", 'Focus')}
+                    ${toggleBtn(_ratchetZoomMode === 'z25', "setRatchetZoomMode('z25')", '-5%..+25%')}
+                    ${toggleBtn(_ratchetZoomMode === 'z50', "setRatchetZoomMode('z50')", '-5%..+50%')}
+                    ${toggleBtn(_ratchetZoomMode === 'full', "setRatchetZoomMode('full')", 'Full')}
+                    <span class="text-slate-700 mx-0.5">|</span>
+                    ${toggleBtn(_ratchetShowCloud, 'toggleRatchetCloud()', _ratchetShowCloud ? 'Minute Cloud: ON' : 'Minute Cloud: OFF')}
+                </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-3 text-[10.5px] mono text-slate-300 px-1">
+                <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rotate-45 bg-emerald-500 inline-block"></span>Ratchet Trigger</span>
+                <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 bg-sky-400 inline-block"></span>Break-Even Lock</span>
+                <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-indigo-400 inline-block"></span>Held Safe</span>
+                <span class="inline-flex items-center gap-1.5"><span class="text-amber-400">&#9733;</span>Profit Target</span>
+                <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-rose-400 inline-block"></span>Stop/Loss</span>
+                <span class="inline-flex items-center gap-1.5"><span class="text-slate-400">&#9733;</span>Actual Exit</span>
+            </div>
+            <div id="ratchetScatterHoverReadout" class="px-3 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800 text-[11px] mono text-slate-300 min-h-[28px] flex flex-wrap items-center">
+                <span class="text-slate-400">Hover any scatter marker to inspect Peak MFE %, Drawdown %, Triggered Ratchet Tier, and Simulated vs Actual Exit &middot; <strong class="text-slate-300">Right-click</strong> a marker to <strong class="text-slate-200">Visualize Trade</strong>.</span>
+            </div>
+            <div class="overflow-x-auto">${scatterSvgHtml}</div>
+        </div>
+    `;
+
+    // parms.ini recommended diff + runner-ups
+    let parmsSectionHtml = '';
+    const changedRowsHtml = changed.length > 0
+        ? changed.map(c => `
+            <tr class="border-b border-slate-800/60 hover:bg-slate-900/60">
+                <td class="px-3 py-2 text-white font-bold whitespace-nowrap">${escSvg(c.key)}</td>
+                <td class="px-3 py-2 text-right text-slate-400 line-through whitespace-nowrap">${escSvg(fmtVal(c.original))}</td>
+                <td class="px-3 py-2 text-right text-emerald-300 font-extrabold whitespace-nowrap">${escSvg(fmtVal(c.recommended))}</td>
+                <td class="px-3 py-2 text-slate-400 text-[10.5px]">${escSvg(c.reason || '')}</td>
+            </tr>
+        `).join('')
+        : '<tr><td colspan="4" class="px-3 py-4 text-center text-emerald-300">Baseline [option_seller] Dynamic Ratchet parameters already match the top configuration for this range.</td></tr>';
+
+    const snippetBlockHtml = changed.length > 0
+        ? `
+            <div class="lg:col-span-4 rounded-xl bg-slate-950/80 border border-slate-800 flex flex-col overflow-hidden">
+                <div class="px-3.5 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2">
+                    <span class="text-[10.5px] font-bold uppercase text-slate-300">lib/parms.ini [option_seller]</span>
+                    <button id="btnCopyAnalyzeRatchetIni" type="button" onclick="copyAnalyzeRatchetIniSnippet()" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">Copy INI</button>
+                </div>
+                <pre class="p-3 text-[11px] text-emerald-300 overflow-x-auto flex-1 leading-relaxed whitespace-pre">${escSvg(d.changed_ini_snippet || '')}</pre>
+            </div>
+        `
+        : '';
+
+    parmsSectionHtml = `
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-3 mono">
+            <div class="${changed.length > 0 ? 'lg:col-span-8' : 'lg:col-span-12'} rounded-xl bg-slate-950/70 border border-emerald-500/35 overflow-hidden">
+                <div class="px-3.5 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+                    <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-300">Optimal [option_seller] Dynamic Ratchet Settings (${changed.length} Changed)</span>
+                    <span class="text-[10px] text-slate-400">Baseline tiers: ${escSvg(baseCfg.tiers_str || '--')}</span>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left border-collapse text-[11px]">
+                        <thead class="bg-slate-950/80 text-[9.5px] uppercase text-slate-400 border-b border-slate-800">
+                            <tr>
+                                <th class="px-3 py-2">Parameter</th>
+                                <th class="px-3 py-2 text-right">Baseline</th>
+                                <th class="px-3 py-2 text-right">Optimal</th>
+                                <th class="px-3 py-2">Impact</th>
+                            </tr>
+                        </thead>
+                        <tbody>${changedRowsHtml}</tbody>
+                    </table>
+                </div>
+            </div>
+            ${snippetBlockHtml}
+        </div>
+    `;
+
+    // Top 6 Candidate Schedules comparison
+    const candRowsHtml = topCands.map(c => `
+        <tr class="border-b border-slate-800/50 hover:bg-slate-900/60 ${c.rank === 1 ? 'bg-emerald-950/20' : ''}">
+            <td class="px-3 py-1.5 font-bold ${c.rank === 1 ? 'text-emerald-300' : 'text-slate-300'}">#${c.rank}</td>
+            <td class="px-3 py-1.5 font-semibold text-white whitespace-nowrap">${escSvg(c.tiers_str)}</td>
+            <td class="px-3 py-1.5 text-right text-slate-300 whitespace-nowrap">${Number(c.breakeven_activation_pct) > 0 ? '+' + c.breakeven_activation_pct + '%' : 'off'}</td>
+            <td class="px-3 py-1.5 text-center text-slate-300 whitespace-nowrap">${c.vol_adapt_enabled ? `ON (${c.min_samples}m)` : 'OFF'}</td>
+            <td class="px-3 py-1.5 text-center text-slate-300 whitespace-nowrap">${c.require_neg_vel ? 'v &lt; 0' : 'Any v'}</td>
+            <td class="px-3 py-1.5 text-right font-bold ${valCls(c.total_pnl_dollars)} whitespace-nowrap">${fmtDol(c.total_pnl_dollars)}</td>
+            <td class="px-3 py-1.5 text-right ${valCls(c.mean_pnl_pct)} whitespace-nowrap">${fmtPct(c.mean_pnl_pct)}</td>
+            <td class="px-3 py-1.5 text-right text-slate-200 whitespace-nowrap">${Number(c.win_rate_pct).toFixed(0)}%</td>
+            <td class="px-3 py-1.5 text-right text-emerald-300 whitespace-nowrap">${Number(c.capture_efficiency_pct).toFixed(1)}%</td>
+            <td class="px-3 py-1.5 text-right font-bold ${valCls(c.delta_vs_baseline_dollars)} whitespace-nowrap">${fmtDol(c.delta_vs_baseline_dollars)}</td>
+        </tr>
+    `).join('');
+
+    const topCandsHtml = topCands.length ? `
+        <div class="rounded-xl bg-slate-950/60 border border-slate-800 overflow-hidden mono text-[11px]">
+            <div class="px-3.5 py-2 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+                <span class="text-[10.5px] font-bold uppercase text-slate-300">Top Candidate Dynamic Ratchet Schedules</span>
+                <span class="text-[10px] text-slate-500">Ranked by combined P/L, win rate &amp; MFE capture</span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse">
+                    <thead class="bg-slate-950/90 text-[9.5px] uppercase text-slate-400 border-b border-slate-800">
+                        <tr>
+                            <th class="px-3 py-1.5">Rank</th>
+                            <th class="px-3 py-1.5">dynamic_ratchet_tiers</th>
+                            <th class="px-3 py-1.5 text-right">BE Arm</th>
+                            <th class="px-3 py-1.5 text-center">VolAdapt</th>
+                            <th class="px-3 py-1.5 text-center">Velocity</th>
+                            <th class="px-3 py-1.5 text-right">Sim P/L</th>
+                            <th class="px-3 py-1.5 text-right">Avg %</th>
+                            <th class="px-3 py-1.5 text-right">Win%</th>
+                            <th class="px-3 py-1.5 text-right">Capture%</th>
+                            <th class="px-3 py-1.5 text-right">vs Base</th>
+                        </tr>
+                    </thead>
+                    <tbody>${candRowsHtml}</tbody>
+                </table>
+            </div>
+        </div>
+    ` : '';
+
+    // Detailed Trajectory Breakdown Table
+    const filteredRows = rows.filter((r) => {
+        if (_ratchetSourceFilter === 'all') return true;
+        if (_ratchetSourceFilter === 'contract_data') {
+            return r.source_kind === 'open_position' || r.source_kind === 'tracked_price_cache' || r.source_kind === 'optionchain_contract';
+        }
+        return r.source_kind === _ratchetSourceFilter;
+    });
+    const tableRowsHtml = filteredRows.map((r) => {
+        const isExec = r.source_kind === 'executed_trade';
+        const out = _getRatchetPointOutcome(r, isBaseMode);
+        const deltaComp = isBaseMode
+            ? (out.pnlDollars - Number(r.opt_pnl_dollars || 0))
+            : r.delta_vs_baseline_dollars;
+        return `
+            <tr oncontextmenu="onRatchetRowContextMenu(event, ${Number(r.index)})" title="Right-click to Visualize Trade${FINDBEST_ENABLED && isExec ? ' or open Find Best' : ''}" class="border-b border-slate-800/50 hover:bg-slate-900/60 cursor-context-menu">
+                <td class="px-3 py-2 font-bold text-white whitespace-nowrap">${escSvg(r.contract)}</td>
+                <td class="px-3 py-2 whitespace-nowrap"><span class="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300 text-[9.5px]">${escSvg(r.source_label)}</span></td>
+                <td class="px-3 py-2 text-right text-emerald-300 whitespace-nowrap">${fmtPct(r.max_mfe_pct)}</td>
+                <td class="px-3 py-2 text-right text-amber-300 whitespace-nowrap">-${out.ddPct.toFixed(2)}%</td>
+                <td class="px-3 py-2 text-right font-semibold ${valCls(r.actual_pnl_dollars)} whitespace-nowrap">${fmtDol(r.actual_pnl_dollars)} <span class="text-[10px] opacity-80">(${fmtPct(r.actual_pnl_pct)})</span></td>
+                <td class="px-3 py-2 text-right font-bold ${valCls(out.pnlDollars)} whitespace-nowrap">${fmtDol(out.pnlDollars)} <span class="text-[10px] opacity-80">(${fmtPct(out.pnlPct)})</span></td>
+                <td class="px-3 py-2 text-right font-bold ${valCls(deltaComp)} whitespace-nowrap">${fmtDol(deltaComp)}</td>
+                <td class="px-3 py-2 whitespace-nowrap text-slate-300">${escSvg(out.tierLabel || out.triggerKind || '--')}</td>
+                ${FINDBEST_ENABLED ? `<td class="px-2.5 py-2 text-right whitespace-nowrap">${isExec ? `<button type="button" onclick="openFindBestFromRatchet(${Number(r.index)})" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">Find Best &rarr;</button>` : '<span class="text-slate-600 text-[10px]">--</span>'}</td>` : ''}
+            </tr>
+        `;
+    }).join('');
+
+    const sourceFilterBtns = d.scope === 'all_contract_data' ? `
+        <div class="flex flex-wrap items-center gap-1.5">
+            ${toggleBtn(_ratchetSourceFilter === 'all', "setRatchetSourceFilter('all')", `All (${rows.length})`)}
+            ${toggleBtn(_ratchetSourceFilter === 'executed_trade', "setRatchetSourceFilter('executed_trade')", `Trades (${Number(sc.executed_trade || 0)})`)}
+            ${toggleBtn(_ratchetSourceFilter === 'contract_data', "setRatchetSourceFilter('contract_data')", `Chains/Cache (${Number(sc.open_position || 0) + Number(sc.tracked_price_cache || 0) + Number(sc.optionchain_contract || 0)})`)}
+            ${toggleBtn(_ratchetSourceFilter === 'minute_summary_window', "setRatchetSourceFilter('minute_summary_window')", `Min-Summary (${Number(sc.minute_summary_window || 0)})`)}
+        </div>
+    ` : '';
+
+    const breakdownTableHtml = `
+        <div class="rounded-xl bg-slate-950/60 border border-slate-800 overflow-hidden mono text-[11px]">
+            <div class="px-3.5 py-2.5 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <span class="text-[10.5px] font-bold uppercase text-slate-300">Per-Trajectory Ratchet Replay (${filteredRows.length} Shown · ${isBaseMode ? 'In-Place Baseline' : 'What-If Optimal'})</span>
+                ${sourceFilterBtns}
+            </div>
+            <div class="overflow-x-auto max-h-72 overflow-y-auto">
+                <table class="w-full text-left border-collapse">
+                    <thead class="bg-slate-950/80 text-[9.5px] uppercase text-slate-400 border-b border-slate-800 sticky top-0">
+                        <tr>
+                            <th class="px-3 py-2">Contract / Window</th>
+                            <th class="px-3 py-2">Source</th>
+                            <th class="px-3 py-2 text-right">Peak MFE</th>
+                            <th class="px-3 py-2 text-right">Exit DD</th>
+                            <th class="px-3 py-2 text-right">Actual / End</th>
+                            <th class="px-3 py-2 text-right">${isBaseMode ? 'In-Place Ratchet' : 'What-If Ratchet'}</th>
+                            <th class="px-3 py-2 text-right">${isBaseMode ? 'vs What-If' : 'vs In-Place'}</th>
+                            <th class="px-3 py-2">Trigger / Tier</th>
+                            ${FINDBEST_ENABLED ? '<th class="px-2.5 py-2 text-right">Inspect</th>' : ''}
+                        </tr>
+                    </thead>
+                    <tbody>${tableRowsHtml}</tbody>
+                </table>
+            </div>
+        </div>
+    `;
+
+    pane.innerHTML = scopeBannerHtml + kpiHtml + scatterCardHtml + parmsSectionHtml + topCandsHtml + breakdownTableHtml;
+}
+
+function setDailyPnlWindow(winName) {
+    _dailyPnlWindow = ['all', 'last10', 'range'].includes(winName) ? winName : 'all';
+    renderAnalyzeDailyPnlModal();
+}
+
+function setDailyPnlSeriesMode(modeName) {
+    _dailyPnlSeriesMode = modeName === 'cumulative' ? 'cumulative' : 'daily';
+    renderAnalyzeDailyPnlModal();
+}
+
+async function runAnalyzeDailyPnl() {
+    if (!ANALYZE_DAY_ENABLED) return;
+    if (typeof closeRatchetScatterContextMenu === 'function') closeRatchetScatterContextMenu();
+    _analyzeDayMode = 'daily_pnl';
+    const titleEl = document.getElementById('analyzeDayModalTitle');
+    if (titleEl) titleEl.textContent = 'Analyze \u2013 Daily P/L \u2014 Single-Day Closed Trade P/L Chart';
+    const pane = document.getElementById('analyzeDayPane');
+    const sub = document.getElementById('analyzeDaySubtitle');
+    if (sub) {
+        sub.textContent = 'Daily closed-trade P/L progression across recorded US/Eastern trading days (Single Days dataset).';
+    }
+    _setAnalyzeDayActionsBusy('Loading...');
+    if (pane && (!Array.isArray(_analyzeDayLastDates) || _analyzeDayLastDates.length === 0)) {
+        pane.innerHTML = '<div class="text-xs text-slate-400 text-center py-14 mono">Loading Single-Day P/L history...</div>';
+    }
+    if (_analyzeDayAbortCtrl) {
+        try { _analyzeDayAbortCtrl.abort(); } catch (_) {}
+    }
+    _analyzeDayAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const reqSeq = ++_analyzeDayReqSeq;
+    let didTimeout = false;
+    const timeoutId = _analyzeDayAbortCtrl
+        ? setTimeout(() => {
+            didTimeout = true;
+            try { _analyzeDayAbortCtrl.abort(); } catch (_) {}
+        }, _ANALYZE_DAY_TIMEOUT_MS)
+        : null;
+    try {
+        const fetchOpts = { cache: 'no-store' };
+        if (_analyzeDayAbortCtrl) fetchOpts.signal = _analyzeDayAbortCtrl.signal;
+        const res = await fetch(`/api/analyze-day?list_dates=1&_ts=${Date.now()}`, fetchOpts);
+        const payload = await res.json();
+        if (reqSeq !== _analyzeDayReqSeq) return;
+        if (res.ok && payload && payload.status === 'ok') {
+            _analyzeDayLastDates = Array.isArray(payload.available_dates) ? payload.available_dates : [];
+            if (payload.overall_date_bounds) _analyzeDayOverallBounds = payload.overall_date_bounds;
+            const fromInput = document.getElementById('analyzeDayFromInput');
+            const toInput = document.getElementById('analyzeDayToInput');
+            const todayIso = _analyzeDayTodayIso(0);
+            renderAnalyzeDayQuickDates(
+                _analyzeDayLastDates,
+                (fromInput && fromInput.value) || todayIso,
+                (toInput && toInput.value) || todayIso,
+                _analyzeDayOverallBounds
+            );
+            renderAnalyzeDailyPnlModal();
+        } else if (pane) {
+            pane.innerHTML = `<div class="text-xs text-rose-400 text-center py-12 mono">Analyze \u2013 daily P/L failed: ${escSvg((payload && payload.message) || 'Unknown error')}</div>`;
+        }
+    } catch (err) {
+        if (err && err.name === 'AbortError') {
+            if (didTimeout && reqSeq === _analyzeDayReqSeq && pane) {
+                pane.innerHTML = '<div class="text-xs text-rose-400 text-center py-12 mono">Analyze \u2013 daily P/L request timed out. Please retry.</div>';
+            }
+            return;
+        }
+        if (reqSeq === _analyzeDayReqSeq && pane) {
+            pane.innerHTML = `<div class="text-xs text-rose-400 text-center py-12 mono">Analyze \u2013 daily P/L error: ${escSvg((err && err.message) || String(err))}</div>`;
+        }
+    } finally {
+        if (timeoutId !== null) clearTimeout(timeoutId);
+        if (reqSeq === _analyzeDayReqSeq) {
+            _setAnalyzeDayActionsBusy(null);
+        }
+    }
+}
+
+function _dailyPnlNiceTickStep(span, targetTicks = 6) {
+    const raw = Math.max(1e-6, span) / Math.max(1, targetTicks);
+    const pow10 = Math.pow(10, Math.floor(Math.log10(raw)));
+    const frac = raw / pow10;
+    let nice = 1;
+    if (frac <= 1.2) nice = 1;
+    else if (frac <= 2.2) nice = 2;
+    else if (frac <= 2.7) nice = 2.5;
+    else if (frac <= 5.2) nice = 5;
+    else nice = 10;
+    return nice * pow10;
+}
+
+function renderDailyPnlChartSvg(series) {
+    const pts = Array.isArray(series) ? series : [];
+    const isCum = _dailyPnlSeriesMode === 'cumulative';
+    const valOf = (p) => Number(isCum ? p.cum_pnl_dollars : p.actual_pnl_dollars) || 0;
+
+    const W = 1120;
+    const H = 420;
+    const PX0 = 80;
+    const PX1 = 1094;
+    const PY_TOP = 32;
+    const PY_BOT = 356;
+    const PLOT_W = PX1 - PX0;
+    const PLOT_H = PY_BOT - PY_TOP;
+
+    const rawVals = pts.map(valOf);
+    const dataMin = Math.min(0, ...rawVals);
+    const dataMax = Math.max(0, ...rawVals);
+    const rawSpan = Math.max(20, dataMax - dataMin);
+    const yStep = _dailyPnlNiceTickStep(rawSpan, 6);
+    let minY = Math.floor((dataMin - rawSpan * 0.08) / yStep) * yStep;
+    let maxY = Math.ceil((dataMax + rawSpan * 0.08) / yStep) * yStep;
+    if (minY > 0) minY = 0;
+    if (maxY < 0) maxY = 0;
+    if (maxY - minY < yStep * 2) {
+        minY -= yStep;
+        maxY += yStep;
+    }
+
+    const ySpan = Math.max(1e-6, maxY - minY);
+    const yOf = (v) => PY_BOT - ((Math.max(minY, Math.min(maxY, v)) - minY) / ySpan) * PLOT_H;
+    const yZero = yOf(0);
+
+    const n = pts.length;
+    const xPad = n <= 1 ? PLOT_W * 0.5 : Math.min(48, Math.max(24, PLOT_W / (n * 2.2)));
+    const innerW = Math.max(1, PLOT_W - xPad * 2);
+    const xOfIdx = (i) => (n <= 1 ? (PX0 + PLOT_W * 0.5) : (PX0 + xPad + (i / (n - 1)) * innerW));
+
+    const fmtAxisDol = (v) => {
+        const av = Math.abs(v);
+        const s = Math.abs(v) < 1e-6 ? '$0' : `${v > 0 ? '+' : '-'}$${av >= 1000 ? av.toLocaleString(undefined, { maximumFractionDigits: 0 }) : (Number.isInteger(av) ? av : av.toFixed(0))}`;
+        return s;
+    };
+    const fmtTagDol = (v) => {
+        const av = Math.abs(v);
+        const body = Math.abs(av - Math.round(av)) < 0.01 ? Math.round(av).toLocaleString() : av.toFixed(2);
+        return `${v > 0 ? '+' : (v < 0 ? '-' : '')}$${body}`;
+    };
+
+    const els = [];
+    els.push(`<defs>
+        <clipPath id="dailyPnlPlotClip"><rect x="${PX0}" y="${PY_TOP}" width="${PLOT_W}" height="${PLOT_H}"/></clipPath>
+        <clipPath id="dailyPnlPosClip"><rect x="${PX0}" y="${PY_TOP}" width="${PLOT_W}" height="${Math.max(0, yZero - PY_TOP).toFixed(1)}"/></clipPath>
+        <clipPath id="dailyPnlNegClip"><rect x="${PX0}" y="${yZero.toFixed(1)}" width="${PLOT_W}" height="${Math.max(0, PY_BOT - yZero).toFixed(1)}"/></clipPath>
+    </defs>`);
+
+    els.push(`<rect x="0" y="0" width="${W}" height="${H}" rx="10" fill="#020617"/>`);
+    els.push(`<rect x="${PX0}" y="${PY_TOP}" width="${PLOT_W}" height="${PLOT_H}" fill="#0f172a" fill-opacity="0.38" stroke="#1e293b" stroke-width="1"/>`);
+
+    // Horizontal Y gridlines (P/L Amount on Left Axis)
+    const firstTickY = Math.ceil(minY / yStep) * yStep;
+    for (let yv = firstTickY; yv <= maxY + yStep * 0.001; yv += yStep) {
+        const yy = yOf(yv);
+        if (yy < PY_TOP - 2 || yy > PY_BOT + 2) continue;
+        const isZero = Math.abs(yv) < 1e-6;
+        els.push(`<line x1="${PX0}" y1="${yy.toFixed(1)}" x2="${PX1}" y2="${yy.toFixed(1)}" stroke="${isZero ? '#64748b' : '#1e293b'}" stroke-width="${isZero ? 1.5 : 0.9}" ${isZero ? '' : 'stroke-dasharray="3,3"'}/>`);
+        els.push(`<text x="${PX0 - 8}" y="${(yy + 3.5).toFixed(1)}" text-anchor="end" fill="${isZero ? '#f8fafc' : (yv > 0 ? '#6ee7b7' : '#fda4af')}" font-size="9.5" font-weight="${isZero ? '700' : '500'}" font-family="ui-monospace, monospace">${fmtAxisDol(yv)}</text>`);
+    }
+
+    // Vertical gridlines & Bottom Axis (Day)
+    const maxLabels = 12;
+    const labelStride = Math.max(1, Math.ceil(n / maxLabels));
+    const plotPts = [];
+    pts.forEach((p, idx) => {
+        const val = valOf(p);
+        const cx = xOfIdx(idx);
+        const cy = yOf(val);
+        plotPts.push({ ...p, value: val, svgX: cx, svgY: cy, idx });
+        els.push(`<line x1="${cx.toFixed(1)}" y1="${PY_TOP}" x2="${cx.toFixed(1)}" y2="${PY_BOT}" stroke="#1e293b" stroke-width="0.8"/>`);
+        const showLabel = (idx % labelStride === 0) || (idx === n - 1);
+        if (showLabel) {
+            const lbl = n <= 8 ? String(p.date || '') : String(p.date || '').slice(5);
+            els.push(`<text x="${cx.toFixed(1)}" y="${PY_BOT + 16}" text-anchor="middle" fill="#cbd5e1" font-size="9.5" font-weight="600" font-family="ui-monospace, monospace">${escSvg(lbl)}</text>`);
+            if (n <= 14) {
+                els.push(`<text x="${cx.toFixed(1)}" y="${PY_BOT + 28}" text-anchor="middle" fill="#64748b" font-size="8.4" font-family="ui-monospace, monospace">(${Number(p.trade_count || 0)})</text>`);
+            }
+        }
+    });
+
+    // Shaded areas above/below $0 & P/L line
+    if (plotPts.length >= 2) {
+        const lineCoords = plotPts.map((pt) => `${pt.svgX.toFixed(1)},${pt.svgY.toFixed(1)}`).join(' ');
+        const polyCoords = `${plotPts[0].svgX.toFixed(1)},${yZero.toFixed(1)} ${lineCoords} ${plotPts[plotPts.length - 1].svgX.toFixed(1)},${yZero.toFixed(1)}`;
+        els.push(`<polygon points="${polyCoords}" fill="#10b981" fill-opacity="0.24" clip-path="url(#dailyPnlPosClip)"/>`);
+        els.push(`<polygon points="${polyCoords}" fill="#f43f5e" fill-opacity="0.24" clip-path="url(#dailyPnlNegClip)"/>`);
+        els.push(`<polyline points="${lineCoords}" fill="none" stroke="#38bdf8" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round" clip-path="url(#dailyPnlPlotClip)"/>`);
+    } else if (plotPts.length === 1) {
+        const pt = plotPts[0];
+        const barW = 56;
+        const topY = Math.min(pt.svgY, yZero);
+        const hRect = Math.max(2, Math.abs(pt.svgY - yZero));
+        els.push(`<rect x="${(pt.svgX - barW / 2).toFixed(1)}" y="${topY.toFixed(1)}" width="${barW}" height="${hRect.toFixed(1)}" fill="${pt.value >= 0 ? '#10b981' : '#f43f5e'}" fill-opacity="0.24"/>`);
+        els.push(`<line x1="${(pt.svgX - barW / 2).toFixed(1)}" y1="${pt.svgY.toFixed(1)}" x2="${(pt.svgX + barW / 2).toFixed(1)}" y2="${pt.svgY.toFixed(1)}" stroke="#38bdf8" stroke-width="2.8"/>`);
+    }
+
+    // Data point dots + value tags
+    plotPts.forEach((pt) => {
+        const col = pt.value > 0 ? '#10b981' : (pt.value < 0 ? '#fb7185' : '#94a3b8');
+        els.push(`<circle cx="${pt.svgX.toFixed(1)}" cy="${pt.svgY.toFixed(1)}" r="5.5" fill="${col}" stroke="#020617" stroke-width="1.5"/>`);
+        if (plotPts.length <= 16) {
+            const above = pt.value >= 0;
+            const rawLblY = above ? (pt.svgY - 10) : (pt.svgY + 16);
+            const lblY = Math.max(PY_TOP + 12, Math.min(PY_BOT - 6, rawLblY));
+            els.push(`<text x="${pt.svgX.toFixed(1)}" y="${lblY.toFixed(1)}" text-anchor="middle" fill="${pt.value > 0 ? '#6ee7b7' : (pt.value < 0 ? '#fda4af' : '#cbd5e1')}" font-size="8.8" font-weight="700" font-family="ui-monospace, monospace">${fmtTagDol(pt.value)}</text>`);
+        }
+    });
+
+    // Axis titles
+    const yAxisLabel = isCum ? 'Cumulative P/L ($)' : 'Daily P/L ($)';
+    els.push(`<text x="${PX0 + 8}" y="${PY_TOP - 11}" fill="#94a3b8" font-size="9.5" font-weight="700" font-family="ui-monospace, monospace">${yAxisLabel}</text>`);
+    els.push(`<text x="${((PX0 + PX1) / 2).toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="#64748b" font-size="9.5" font-weight="600" font-family="ui-monospace, monospace">Trading Day (US/Eastern) &rarr;</text>`);
+
+    // Hover crosshair overlay
+    els.push(`<g id="dailyPnlCrosshair" style="display:none;pointer-events:none;">
+        <line id="dailyPnlCrossV" x1="0" y1="${PY_TOP}" x2="0" y2="${PY_BOT}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,3"/>
+        <line id="dailyPnlCrossH" x1="${PX0}" y1="0" x2="${PX1}" y2="0" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,3"/>
+        <circle id="dailyPnlCrossDot" cx="0" cy="0" r="8" fill="none" stroke="#f8fafc" stroke-width="1.7"/>
+    </g>`);
+
+    _dailyPnlHoverState = { W, H, PX0, PX1, points: plotPts };
+    const handlers = plotPts.length
+        ? ' onmousemove="onDailyPnlChartHover(event)" onmouseleave="onDailyPnlChartLeave()"'
+        : '';
+    return `<svg id="dailyPnlChartSvg" viewBox="0 0 ${W} ${H}" class="w-full h-auto block select-none"${handlers}>${els.join('')}</svg>`;
+}
+
+const _DAILY_PNL_READOUT_DEFAULT = '<span class="text-slate-400">Hover any point on the chart to inspect exact Trading Day, Closed Trades, Daily P/L ($), and Cumulative P/L ($).</span>';
+
+function onDailyPnlChartHover(evt) {
+    const st = _dailyPnlHoverState;
+    const svg = document.getElementById('dailyPnlChartSvg');
+    const grp = document.getElementById('dailyPnlCrosshair');
+    const readout = document.getElementById('dailyPnlHoverReadout');
+    if (!st || !svg || !grp || !st.points.length) return;
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const sx = ((evt.clientX - rect.left) / rect.width) * st.W;
+    if (sx < st.PX0 - 12 || sx > st.PX1 + 12) {
+        onDailyPnlChartLeave();
+        return;
+    }
+    let best = st.points[0];
+    let bestDx = Math.abs(sx - best.svgX);
+    for (let i = 1; i < st.points.length; i++) {
+        const dx = Math.abs(sx - st.points[i].svgX);
+        if (dx < bestDx) {
+            bestDx = dx;
+            best = st.points[i];
+        }
+    }
+    grp.style.display = '';
+    const vEl = document.getElementById('dailyPnlCrossV');
+    const hEl = document.getElementById('dailyPnlCrossH');
+    const dEl = document.getElementById('dailyPnlCrossDot');
+    if (vEl) { vEl.setAttribute('x1', best.svgX.toFixed(1)); vEl.setAttribute('x2', best.svgX.toFixed(1)); }
+    if (hEl) { hEl.setAttribute('y1', best.svgY.toFixed(1)); hEl.setAttribute('y2', best.svgY.toFixed(1)); }
+    if (dEl) {
+        dEl.setAttribute('cx', best.svgX.toFixed(1));
+        dEl.setAttribute('cy', best.svgY.toFixed(1));
+        dEl.setAttribute('stroke', best.value > 0 ? '#10b981' : (best.value < 0 ? '#fb7185' : '#f8fafc'));
+    }
+    if (readout) {
+        const dayVal = Number(best.actual_pnl_dollars || 0);
+        const cumVal = Number(best.cum_pnl_dollars || 0);
+        const fmtDol = (v) => `${v >= 0 ? '+' : '-'}$${Math.abs(v).toFixed(2)}`;
+        const dCls = dayVal > 0 ? 'text-emerald-400' : (dayVal < 0 ? 'text-rose-400' : 'text-slate-200');
+        const cCls = cumVal > 0 ? 'text-emerald-300' : (cumVal < 0 ? 'text-rose-300' : 'text-slate-200');
+        readout.innerHTML = `
+            <strong class="text-white">${escSvg(best.date)}</strong>
+            <span class="text-slate-500 mx-1">&middot;</span>
+            <span>Trades: <strong class="text-slate-200">${Number(best.trade_count || 0)}</strong></span>
+            <span class="text-slate-500 mx-1">&middot;</span>
+            <span>Daily P/L: <strong class="${dCls}">${fmtDol(dayVal)}</strong></span>
+            <span class="text-slate-500 mx-1">&middot;</span>
+            <span>Cumulative P/L: <strong class="${cCls}">${fmtDol(cumVal)}</strong></span>
+        `;
+    }
+}
+
+function onDailyPnlChartLeave() {
+    const grp = document.getElementById('dailyPnlCrosshair');
+    const readout = document.getElementById('dailyPnlHoverReadout');
+    if (grp) grp.style.display = 'none';
+    if (readout) readout.innerHTML = _DAILY_PNL_READOUT_DEFAULT;
+}
+
+function renderAnalyzeDailyPnlModal() {
+    const pane = document.getElementById('analyzeDayPane');
+    const badge = document.getElementById('analyzeDayDateBadge');
+    const sub = document.getElementById('analyzeDaySubtitle');
+    if (!pane) return;
+
+    const allDatesDesc = Array.isArray(_analyzeDayLastDates) ? _analyzeDayLastDates : [];
+    const fromInput = document.getElementById('analyzeDayFromInput');
+    const toInput = document.getElementById('analyzeDayToInput');
+    const todayIso = _analyzeDayTodayIso(0);
+    let fDate = String((fromInput && fromInput.value) || todayIso).trim();
+    let tDate = String((toInput && toInput.value) || fDate).trim();
+    if (fDate > tDate) {
+        const tmp = fDate;
+        fDate = tDate;
+        tDate = tmp;
+    }
+
+    let filteredDesc = allDatesDesc.slice();
+    if (_dailyPnlWindow === 'last10') {
+        filteredDesc = allDatesDesc.slice(0, 10);
+    } else if (_dailyPnlWindow === 'range') {
+        filteredDesc = allDatesDesc.filter((item) => item && item.date >= fDate && item.date <= tDate);
+    }
+
+    const chronological = filteredDesc
+        .slice()
+        .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+
+    let runCum = 0;
+    const series = chronological.map((item) => {
+        const pnl = Number(item.actual_pnl_dollars || 0);
+        runCum = Math.round((runCum + pnl) * 100) / 100;
+        return {
+            date: String(item.date || ''),
+            trade_count: Number(item.trade_count || 0),
+            actual_pnl_dollars: pnl,
+            cum_pnl_dollars: runCum,
+        };
+    });
+
+    const totalTrades = series.reduce((acc, s) => acc + s.trade_count, 0);
+    if (badge) {
+        const spanText = series.length > 0
+            ? (series[0].date === series[series.length - 1].date ? series[0].date : `${series[0].date} \u2192 ${series[series.length - 1].date}`)
+            : 'No Single Days';
+        badge.textContent = `${spanText} \u00b7 ${series.length} day${series.length === 1 ? '' : 's'} \u00b7 ${totalTrades} trade${totalTrades === 1 ? '' : 's'}`;
+    }
+    if (sub) {
+        sub.textContent = `Analyze \u2013 Daily P/L \u00b7 Closed same-day trade P/L across ${series.length} trading day${series.length === 1 ? '' : 's'} (Single Days dataset).`;
+    }
+
+    if (series.length === 0) {
+        const resetHint = allDatesDesc.length > 0
+            ? '<button type="button" onclick="setDailyPnlWindow(\'all\')" class="mt-2 px-3 py-1 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-400/50 text-cyan-200 text-xs mono cursor-pointer">Show All Single Days (' + allDatesDesc.length + ')</button>'
+            : '';
+        pane.innerHTML = `
+            <div class="rounded-xl bg-slate-950/70 border border-slate-800 p-8 text-center mono space-y-2">
+                <div class="text-sm font-bold text-slate-200">No Single-Day Closed Trades Found</div>
+                <div class="text-xs text-slate-400">${_dailyPnlWindow === 'range' ? `No single-day closed trades match ${escSvg(fDate)} \u2192 ${escSvg(tDate)}.` : 'No closed same-day trades are currently recorded in option_history.'}</div>
+                ${resetHint}
+            </div>
+        `;
+        return;
+    }
+
+    const fmtDol = (v) => v == null ? '--' : `${v >= 0 ? '+' : '-'}$${Math.abs(Number(v)).toFixed(2)}`;
+    const valCls = (v) => v == null ? 'text-slate-300' : (Number(v) > 0 ? 'text-emerald-400' : (Number(v) < 0 ? 'text-rose-400' : 'text-slate-200'));
+
+    const totalPnl = series.reduce((acc, s) => acc + s.actual_pnl_dollars, 0);
+    const avgPnl = totalPnl / series.length;
+    const greenDays = series.filter((s) => s.actual_pnl_dollars > 0).length;
+    const redDays = series.filter((s) => s.actual_pnl_dollars < 0).length;
+    const dayWinPct = (greenDays / series.length) * 100;
+    let bestDay = series[0];
+    let worstDay = series[0];
+    series.forEach((s) => {
+        if (s.actual_pnl_dollars > bestDay.actual_pnl_dollars) bestDay = s;
+        if (s.actual_pnl_dollars < worstDay.actual_pnl_dollars) worstDay = s;
+    });
+
+    const toggleBtn = (active, onClickJs, label) => {
+        const cls = active
+            ? 'bg-cyan-600/30 border-cyan-400 text-white font-semibold'
+            : 'bg-slate-900 border-slate-700/80 text-cyan-200 hover:border-cyan-400/60 hover:text-white';
+        return `<button type="button" onclick="${onClickJs}" class="px-2 py-0.5 rounded border text-[10px] mono transition whitespace-nowrap cursor-pointer ${cls}">${label}</button>`;
+    };
+
+    const kpiHtml = `
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mono">
+            <div class="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
+                <div class="text-[10px] uppercase text-slate-400 font-bold">Total Single-Day P/L</div>
+                <div class="text-2xl font-extrabold mt-1 ${valCls(totalPnl)}">${fmtDol(totalPnl)}</div>
+                <div class="text-[11px] mt-0.5 flex items-center justify-between text-slate-400">
+                    <span>${totalTrades} closed trade${totalTrades === 1 ? '' : 's'}</span>
+                    <span>${greenDays}G / ${redDays}R (${dayWinPct.toFixed(0)}%)</span>
+                </div>
+            </div>
+            <div class="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
+                <div class="text-[10px] uppercase text-slate-400 font-bold">Average Daily P/L</div>
+                <div class="text-2xl font-extrabold mt-1 ${valCls(avgPnl)}">${fmtDol(avgPnl)}</div>
+                <div class="text-[11px] mt-0.5 flex items-center justify-between text-slate-400">
+                    <span>Across ${series.length} trading day${series.length === 1 ? '' : 's'}</span>
+                    <span>${(totalTrades / series.length).toFixed(1)} trades/day</span>
+                </div>
+            </div>
+            <div class="rounded-xl bg-slate-950/70 border border-emerald-500/30 p-3.5">
+                <div class="text-[10px] uppercase text-emerald-300 font-bold">Best Trading Day</div>
+                <div class="text-2xl font-extrabold mt-1 ${valCls(bestDay.actual_pnl_dollars)}">${fmtDol(bestDay.actual_pnl_dollars)}</div>
+                <div class="text-[11px] mt-0.5 flex items-center justify-between text-slate-400">
+                    <span class="text-slate-200 font-semibold">${escSvg(bestDay.date)}</span>
+                    <span>${bestDay.trade_count} trade${bestDay.trade_count === 1 ? '' : 's'}</span>
+                </div>
+            </div>
+            <div class="rounded-xl bg-slate-950/70 border border-rose-500/30 p-3.5">
+                <div class="text-[10px] uppercase text-rose-300 font-bold">Worst Trading Day</div>
+                <div class="text-2xl font-extrabold mt-1 ${valCls(worstDay.actual_pnl_dollars)}">${fmtDol(worstDay.actual_pnl_dollars)}</div>
+                <div class="text-[11px] mt-0.5 flex items-center justify-between text-slate-400">
+                    <span class="text-slate-200 font-semibold">${escSvg(worstDay.date)}</span>
+                    <span>${worstDay.trade_count} trade${worstDay.trade_count === 1 ? '' : 's'}</span>
+                </div>
+            </div>
+        </div>
+    `;
+
+    const chartSvgHtml = renderDailyPnlChartSvg(series);
+    const chartCardHtml = `
+        <div class="rounded-xl bg-slate-950/75 border border-slate-800 p-3.5 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2 mono">
+                    <span class="text-xs font-bold text-white uppercase tracking-wider">Daily Closed-Trade P/L Chart</span>
+                    <span class="text-[10px] px-2 py-0.5 rounded bg-slate-900/90 text-amber-200 border border-dashed border-amber-500/50">${series.length} Single Day${series.length === 1 ? '' : 's'}</span>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="text-[9.5px] uppercase text-slate-500 mono font-bold">Metric:</span>
+                    ${toggleBtn(_dailyPnlSeriesMode === 'daily', "setDailyPnlSeriesMode('daily')", 'Daily P/L ($)')}
+                    ${toggleBtn(_dailyPnlSeriesMode === 'cumulative', "setDailyPnlSeriesMode('cumulative')", 'Cumulative P/L ($)')}
+                    <span class="text-slate-700 mx-0.5">|</span>
+                    <span class="text-[9.5px] uppercase text-slate-500 mono font-bold">Days:</span>
+                    ${toggleBtn(_dailyPnlWindow === 'all', "setDailyPnlWindow('all')", `All (${allDatesDesc.length})`)}
+                    ${toggleBtn(_dailyPnlWindow === 'last10', "setDailyPnlWindow('last10')", 'Last 10')}
+                    ${toggleBtn(_dailyPnlWindow === 'range', "setDailyPnlWindow('range')", 'From\u2013To')}
+                </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-3 text-[10.5px] mono text-slate-300 px-1">
+                <span class="inline-flex items-center gap-1.5"><span class="w-3 h-0.5 bg-sky-400 inline-block"></span>P/L Line</span>
+                <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span>Profit Day (&gt;$0)</span>
+                <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-rose-400 inline-block"></span>Loss Day (&lt;$0)</span>
+            </div>
+            <div id="dailyPnlHoverReadout" class="px-3 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800 text-[11px] mono text-slate-300 min-h-[28px] flex flex-wrap items-center">
+                ${_DAILY_PNL_READOUT_DEFAULT}
+            </div>
+            <div class="overflow-x-auto">${chartSvgHtml}</div>
+        </div>
+    `;
+
+    const tableRowsHtml = series.slice().reverse().map((s) => `
+        <tr class="border-b border-slate-800/50 hover:bg-slate-900/60">
+            <td class="px-3 py-2 font-bold text-white whitespace-nowrap">${escSvg(s.date)}</td>
+            <td class="px-3 py-2 text-right text-slate-300 whitespace-nowrap">${s.trade_count}</td>
+            <td class="px-3 py-2 text-right font-bold ${valCls(s.actual_pnl_dollars)} whitespace-nowrap">${fmtDol(s.actual_pnl_dollars)}</td>
+            <td class="px-3 py-2 text-right font-semibold ${valCls(s.cum_pnl_dollars)} whitespace-nowrap">${fmtDol(s.cum_pnl_dollars)}</td>
+            <td class="px-3 py-2 text-right whitespace-nowrap">
+                <div class="inline-flex items-center gap-1.5">
+                    <button type="button" onclick="selectAnalyzeDayRange('${escSvg(s.date)}','${escSvg(s.date)}'); runAnalyzeDay('${escSvg(s.date)}','${escSvg(s.date)}');" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition cursor-pointer">Overall &rarr;</button>
+                    <button type="button" onclick="selectAnalyzeDayRange('${escSvg(s.date)}','${escSvg(s.date)}'); runAnalyzeRatchet('${escSvg(s.date)}','${escSvg(s.date)}', _analyzeRatchetScope);" class="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/35 text-[10px] font-semibold mono transition cursor-pointer">Ratchet &rarr;</button>
+                </div>
+            </td>
+        </tr>
+    `).join('');
+
+    const tableHtml = `
+        <div class="rounded-xl bg-slate-950/60 border border-slate-800 overflow-hidden mono text-[11px]">
+            <div class="px-3.5 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2">
+                <span class="text-[10.5px] font-bold uppercase text-slate-300">Single-Day Closed Trade P/L Breakdown (${series.length} Days)</span>
+                <span class="text-[10px] text-slate-500">Same-day closed US/Eastern trades</span>
+            </div>
+            <div class="overflow-x-auto max-h-72 overflow-y-auto">
+                <table class="w-full text-left border-collapse">
+                    <thead class="bg-slate-950/80 text-[9.5px] uppercase text-slate-400 border-b border-slate-800 sticky top-0">
+                        <tr>
+                            <th class="px-3 py-2">Trading Day</th>
+                            <th class="px-3 py-2 text-right">Closed Trades</th>
+                            <th class="px-3 py-2 text-right">Daily P/L</th>
+                            <th class="px-3 py-2 text-right">Cumulative P/L</th>
+                            <th class="px-3 py-2 text-right">Inspect Day</th>
+                        </tr>
+                    </thead>
+                    <tbody>${tableRowsHtml}</tbody>
+                </table>
+            </div>
+        </div>
+    `;
+
+    pane.innerHTML = kpiHtml + chartCardHtml + tableHtml;
 }
 
 let latestStrikeAnalysis = null;
@@ -2354,6 +4383,11 @@ document.addEventListener('keydown', (e) => {
         }
     }
     if (e.key === 'Escape') {
+        const ratchetCtxMenu = document.getElementById('ratchetScatterContextMenu');
+        if (ratchetCtxMenu && !ratchetCtxMenu.classList.contains('hidden')) {
+            closeRatchetScatterContextMenu();
+            return;
+        }
         const docsModal = document.getElementById('docsModal');
         if (docsModal && !docsModal.classList.contains('hidden')) {
             closeDocsModal();
@@ -2361,26 +4395,6 @@ document.addEventListener('keydown', (e) => {
         const strikeModal = document.getElementById('strikeAnalysisModal');
         if (strikeModal && !strikeModal.classList.contains('hidden')) {
             closeStrikeAnalysisModal();
-        }
-        const findBestModal = document.getElementById('findBestModal');
-        if (findBestModal && !findBestModal.classList.contains('hidden')) {
-            closeFindBestModal();
-            return;
-        }
-        const analyzeDayModal = document.getElementById('analyzeDayModal');
-        if (analyzeDayModal && !analyzeDayModal.classList.contains('hidden')) {
-            closeAnalyzeDayModal();
-            return;
-        }
-        const logsModal = document.getElementById('optionLogsModal');
-        if (logsModal && !logsModal.classList.contains('hidden')) {
-            closeOptionLogsModal();
-            return;
-        }
-        const logDetailsModal = document.getElementById('optionLogDetailsModal');
-        if (logDetailsModal && !logDetailsModal.classList.contains('hidden')) {
-            closeOptionLogDetailsModal();
-            return;
         }
         const buyNowModal = document.getElementById('buyNowConfirmModal');
         if (buyNowModal && !buyNowModal.classList.contains('hidden')) {
@@ -2397,9 +4411,34 @@ document.addEventListener('keydown', (e) => {
             if (typeof closeClosingRulePopup === 'function') closeClosingRulePopup();
             return;
         }
+        const logsModal = document.getElementById('optionLogsModal');
+        if (logsModal && !logsModal.classList.contains('hidden')) {
+            closeOptionLogsModal();
+            return;
+        }
         const dynExitModal = document.getElementById('dynamicExitRulesModal');
         if (dynExitModal && !dynExitModal.classList.contains('hidden')) {
             if (typeof closeDynamicExitRulesModal === 'function') closeDynamicExitRulesModal();
+            return;
+        }
+        const ratchetScopeModal = document.getElementById('analyzeRatchetScopeModal');
+        if (ratchetScopeModal && !ratchetScopeModal.classList.contains('hidden')) {
+            closeAnalyzeRatchetScopeModal();
+            return;
+        }
+        const findBestModal = document.getElementById('findBestModal');
+        if (findBestModal && !findBestModal.classList.contains('hidden')) {
+            closeFindBestModal();
+            return;
+        }
+        const logDetailsModal = document.getElementById('optionLogDetailsModal');
+        if (logDetailsModal && !logDetailsModal.classList.contains('hidden')) {
+            closeOptionLogDetailsModal();
+            return;
+        }
+        const analyzeDayModal = document.getElementById('analyzeDayModal');
+        if (analyzeDayModal && !analyzeDayModal.classList.contains('hidden')) {
+            closeAnalyzeDayModal();
             return;
         }
         const modal = document.getElementById('optionDrilldownModal');
