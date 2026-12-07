@@ -9,11 +9,66 @@
 
 </div>
 
-**Navigation:** [Overview (`README.md`)](../README.md) · **Changelog (`docs/CHANGELOG.md`)** · [Trading Algorithms & Risk](./TRADING_ALGORITHMS_AND_RISK.md) · [Option Buyer Guide](./OPTION_BUYER_GUIDE.md) · [Option Seller & Stop-Loss Guide](./OPTION_SELLER_AND_STOP_LOSS_GUIDE.md) · [Frontend Dashboard](./FRONTEND_DASHBOARD.md) · [Deployment & Operations](./DEPLOYMENT_AND_OPERATIONS.md) · [Configuration & API Reference](./CONFIGURATION_AND_API_REFERENCE.md)
+**Navigation:** [Overview (`README.md`)](../README.md) · **Changelog (`docs/CHANGELOG.md`)** · [Trading Algorithms & Risk](./TRADING_ALGORITHMS_AND_RISK.md) · [Option Buyer Guide](./OPTION_BUYER_GUIDE.md) · [Option Seller & Stop-Loss Guide](./OPTION_SELLER_AND_STOP_LOSS_GUIDE.md) · [Frontend Dashboard](./FRONTEND_DASHBOARD.md) · [UI Style Guide](./UI_STYLE_GUIDE.md) · [Deployment & Operations](./DEPLOYMENT_AND_OPERATIONS.md) · [Configuration & API Reference](./CONFIGURATION_AND_API_REFERENCE.md)
 
 ---
 
 > **Append Policy (`AGENTS.md` Rule 8):** Every time `APP_VERSION` in `multiStreamRSI.py` is incremented, append a dated entry tied to the new version number below so operators can inspect the full release history directly inside the live dashboard **Docs** viewer (or by clicking the **`vX.Y.Z`** version badge in the header).
+
+---
+
+## `v0.1.143` — 2026-12-07
+
+- **Add Dedicated Illustrated UI Style Guide (`docs/UI_STYLE_GUIDE.md`, `lib/multistream/web/admin_server.py`, `README.md`, `docs/FRONTEND_DASHBOARD.md`):**
+  - Created standalone **`docs/UI_STYLE_GUIDE.md`** (`JBOA-RSI-DOC-06`) documenting every UI style across the Port `5001` Live Operational Dashboard and Port `3000` Pine Script Companion Studio with interactive dark-theme Mermaid visual specimens, ASCII layout diagrams, verbatim Tailwind/CSS token tables, Cyan Interactive Invariant rules, 6-theme owner hash branding, Hub Cards vs. Display Panels, `TZ: PST` data chips, Push Buttons / Toggles / Urgency controls, `Actions ▾` menus, Runtime Status Pills vs. Dashed Startup Config Tags, 4-Quadrant & Log Decision badges, Modal z-index stacking, and SVG chart palettes.
+  - Registered `docs/UI_STYLE_GUIDE.md` in `_DOCS_PREFERRED_ORDER` inside `lib/multistream/web/admin_server.py` so it renders directly in the `#docsModal` **Docs** viewer, and linked it from `README.md`, `docs/FRONTEND_DASHBOARD.md`, and `docs/CHANGELOG.md`. Zero changes to live trading/risk logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.142` — 2026-12-07
+
+- **Update Analytics Picker Heading (`multiStreamRSI.py`, `lib/multistream/templates/static/analytics_modals.js`):**
+  - Changed the `#analyzeDayModal` landing heading (`renderTradeAnalyzerLanding()`) from **`Choose an Analysis Action`** to **`Choose an Analyzer`**. Zero changes to live trading/risk logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.141` — 2026-12-07
+
+- **Rename `Trade Analyzer` to `Analytics` Across Dashboard UI (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - Updated the Main Hub top-row card (`#hubTradeAnalyzerCard`), Contract Actions dropdown menu item (`#wsContractBtnAnalyzeDay`), `#analyzeDayModal` header/title/loading state/tooltips, `analytics_modals.js` landing title, and **`← Back to Analytics`** navigation button labels across `#analyzeDayModal` and `#dynamicExitRulesModal` (`Visualize Trades`). Zero changes to live trading/risk logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.140` — 2026-12-07
+
+- **Eliminate Startup Warmup/Seeding Delays & Prevent Prolonged RTH Missing-Bar Outages (`multiStreamRSI.py`, `lib/multistream/engine/providers.py`, `lib/multistream/trackers/market_trackers.py`, `docs/TRADING_ALGORITHMS_AND_RISK.md`):**
+  - **Batched 30-Day Daily RSI Seeding (`market_trackers.py`):** Added `_fetch_daily_bars_batch_sync()` and `_store_seed_baseline()` so `DailyRsi30Tracker.seed_all()` fetches completed daily closes across all configured symbols in 50-symbol Alpaca `StockBarsRequest` chunks (falling back to IEX and per-symbol `yfinance` only for symbols with fewer than `31` prior closes), replacing 28 sequential startup HTTP calls (~4s) with a single batch request while keeping identical Wilder(30) state and logging.
+  - **Single-Pass Concurrent Warmup & Same-Day Recovery Clamp (`providers.py`):** Replaced `_run()`'s `t.average_gain is None` check with `_initial_warmup_done` so thinly-traded symbols with `<15` warmup bars (e.g., `SURE` returning 1 bar) no longer trigger a second full 28-symbol DXLink warmup (~7.3s) immediately before live streaming; pre-fetched `_tastytrade_get_quote_token()` once and ran 10-symbol `TASTYTRADE` warmup chunks concurrently via `asyncio.gather()`; yielded between `seed_history()` calls; and unified `_recover_bounds()` to clamp `start` to `last_timestamp + 1m` in both `regular` and `extended` modes plus drained `TASTYTRADE` recovery requests in `consume()` via `_recover_tastytrade_batch()` (14-symbol concurrent DXLink chunks instead of 28 sequential sockets).
+  - **DXLink Handshake/Idle/RTH-Stall Watchdogs & Disconnected RTH Catch-Up (`providers.py`):** Bounded `_dxlink_fetch_candles_batch()` with a `12s` `CHANNEL_OPENED` handshake timeout and `UNAUTHORIZED` double-rejection cache invalidation, and replaced `run_tastytrade()`'s unbounded `async for message in ws:` loop with a `15s` poll enforcing a `15s` pre-`CHANNEL_OPENED` timeout, `70s` frame read/keepalive timeout, `90s` RTH `FEED_DATA` stall detection (`TASTYTRADE_RTH_FEED_STALL`), `19h` proactive token rotation even while idle overnight, and `_tt_quote_cache` clearing on premature close/handshake failures—mirroring critical disconnect/auth/recovery warnings to root `logging` (`today.log`). Added `_tastytrade_rth_catchup_loop()` to batch-fetch missed closed RTH minutes via historical DXLink WS #1 (`REST_BACKFILL`) whenever `TASTYTRADE` WS #2 remains disconnected during RTH. Zero changes to live trading/risk filters or `lib/parms.ini`.
+
+---
+
+## `v0.1.139` — 2026-12-07
+
+- **Recover Older Multi-Day & Expired Contracts via Paginated Orders & Alpaca `FILL` / `OPEXP` Activities (`multiStreamRSI.py`, `lib/multistream/trackers/history_backfill.py`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Paginated Broker Orders (`history_backfill.py`):** Updated `startup_backfill()` to paginate Alpaca `GetOrdersRequest` (`until` cursor across up to 10 pages / 5,000 orders) instead of stopping after a single 500-order page where older buy fills (such as multi-week contracts that expired worthless via `OPEXP`) could be truncated by newer canceled/filled orders.
+  - **Alpaca `/account/activities/FILL` Backfill & Hardened `OPEXP` Recovery (`history_backfill.py`):** Added `_alpaca_activities_get()` (supporting list/dict payloads and `/account/activities?activity_types=*` fallback with `WARNING`-level API error logging) and `_fetch_broker_fill_activities()` to pull permanent Alpaca `FILL` ledger records (with partial-fill aggregation by `order_id` and timestamp/qty deduplication) into `filled_orders` before FIFO/OPEXP matching. Updated `per_symbol_lookup_syms` to check `seen_filled_buy_syms` (actual filled buy orders rather than any order status, so canceled orders no longer mask missing buy fills) using `QueryOrderStatus.ALL`, and added OCC regex extraction from `OPEXP` descriptions plus `OPTION_HISTORY_OPEXP_UNMATCHED` warnings and `orders` / `opexp_activities` / `fill_activities` / `expired_closed` counts in `OPTION_HISTORY_BACKFILL` startup logs. Zero changes to live trading/risk logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.138` — 2026-12-07
+
+- **Compact `Decision` Column & Remove Blank Space Before `Reason / Details` (`multiStreamRSI.py`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - Updated both **Buy / Sell Decision & Execution Logs** (`#optionLogsModal`) and **Trade-Scoped Buy / Sell Log Details** (`#optionLogDetailsModal`) tables so the numeric/metadata columns and `Decision` use shrink-fit `w-px` sizing, `Decision` badges are bounded to `max-w-[130px]` with clean line wrapping (`<wbr>` at `(` plus `break-words`) so long `ORDER_SUBMITTED(...)` / `DRY_RUN_ORDER(...)` tags never stretch short `REJECTED` rows horizontally, and `Reason / Details` expands cleanly (`w-full min-w-[260px]`) directly adjacent to `Decision`. Zero changes to live trading/risk logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.137` — 2026-12-07
+
+- **Count Worthless Option Expirations (`OPEXP`) in Closed Trades & Realized P/L (`multiStreamRSI.py`, `lib/multistream/trackers/history_backfill.py`, `lib/multistream/trackers/history_tracker.py`, `lib/multistream/analytics/ratchet_analysis.py`, `lib/multistream/analytics/day_analysis.py`, `lib/multistream/analytics/buy_analysis.py`, `lib/multistream/analytics/strike_analysis.py`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Broker `OPEXP` & OCC Expiry Backfill (`history_backfill.py`):** Added `_fetch_broker_opexp_activities()` (querying Alpaca `/account/activities/OPEXP` and Tastytrade Expiration transactions) and `_resolve_option_expiry_close_dt()` in `startup_backfill()`. Unmatched long option lots with a matching `OPEXP` activity—or whose OCC expiration date has passed while absent from open broker positions—are now recorded into `closed_contracts` at `$0.00` exit proceeds (`reason="option_expired_worthless"`, `is_expired=True`, deterministic `OPEXP:*` trade ID), capturing the full `-100%` lost cost basis in `Closed Trades`, `Realized P/L`, `Loss` count, and Trade Analyzer metrics without inflating sell-order counts.
+  - **Live Missing-Open Expiry Reconciliation & `$0.00` Exit-Price Guards (`history_tracker.py`, `ratchet_analysis.py`, `day_analysis.py`, `buy_analysis.py`, `strike_analysis.py`):** Updated `_reconcile_missing_open_contract()` to close expired open contracts on broker `OPEXP` or passed OCC expiry, and fixed `$0.00` falsy fallbacks in `record_sell()`, `_fill_minute_gaps()`, `_enrich_closed_trade_worker()`, and the analyzer modules so `$0.00` exit prices are never replaced by `entry_price` (`$0` P/L) or dropped from historical trajectories.
+  - **Contract Details & Drilldown Display (`trade_modals.js`):** Added `c.reason` closing-reason fallback in the Contract Details quick ledger and `Expired:` / **`EXPIRED WORTHLESS`** labels in Option Seller Drilldown. Zero changes to live trading/risk logic or `lib/parms.ini`.
 
 ---
 

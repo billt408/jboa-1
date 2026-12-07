@@ -757,7 +757,7 @@ function _syncTradeAnalyzerActionUi(fromDate, toDate) {
     const runBtn = document.getElementById('btnRunTradeAnalyzerAction');
 
     if (!act) {
-        if (titleEl) titleEl.textContent = 'Trade Analyzer';
+        if (titleEl) titleEl.textContent = 'Analytics';
         if (backBtn) backBtn.classList.add('hidden');
         if (paramsBar) paramsBar.classList.add('hidden');
         if (ratchetWrap) ratchetWrap.classList.add('hidden');
@@ -848,7 +848,7 @@ function renderTradeAnalyzerLanding() {
         <div class="max-w-5xl mx-auto py-4 sm:py-8 space-y-5">
             <div class="text-center space-y-1.5">
                 <div class="text-[10.5px] mono uppercase tracking-wider text-slate-400 font-bold">Select Action</div>
-                <h4 class="text-base sm:text-lg font-bold text-white">Choose an Analysis Action</h4>
+                <h4 class="text-base sm:text-lg font-bold text-white">Choose an Analyzer</h4>
                 <p class="text-xs text-slate-400 mono max-w-2xl mx-auto">Select an action below to display only the parameters applicable to that action.</p>
             </div>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
@@ -1030,7 +1030,7 @@ function selectTradeAnalyzerAction(actionName, opts = null) {
         if (typeof openDynamicExitRulesModal === 'function') {
             openDynamicExitRulesModal(null, {
                 returnToModalId: 'analyzeDayModal',
-                returnLabel: 'Back to Trade Analyzer',
+                returnLabel: 'Back to Analytics',
             });
         }
         return;

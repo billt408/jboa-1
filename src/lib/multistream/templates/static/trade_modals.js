@@ -754,10 +754,10 @@ function _renderOptionLogDetailRow(e) {
             <td class="px-2 py-2 text-right text-slate-300 whitespace-nowrap">${escSvg(aVal)}</td>
             <td class="px-2 py-2 text-right text-slate-300 whitespace-nowrap">${escSvg(pdVal)}</td>
             <td class="px-2 py-2 text-right font-semibold ${pnlCls} whitespace-nowrap">${escSvg(pnlVal)}</td>
-            <td class="px-2 py-2 whitespace-nowrap">
-                <span class="inline-block px-1.5 py-0.5 rounded border text-[9.5px] font-semibold ${decCls}">${escSvg(dec)}</span>
+            <td class="px-2 py-2 w-px max-w-[130px]">
+                <span class="inline-block max-w-[122px] whitespace-normal break-words leading-tight px-1.5 py-0.5 rounded border text-[9.5px] font-semibold ${decCls}" title="${escSvg(dec)}">${escSvg(dec).replace(/\(/g, '<wbr>(')}</span>
             </td>
-            <td class="px-2.5 py-2 text-slate-300 break-words min-w-[240px]"${reasonTitleAttr}>${escSvg(reasonText)}</td>
+            <td class="px-2.5 py-2 w-full text-slate-300 break-words min-w-[260px]"${reasonTitleAttr}>${escSvg(reasonText)}</td>
         </tr>
     `;
 }
@@ -843,18 +843,18 @@ function renderOptionLogDetailsPanel() {
             <table class="w-full text-left text-[11px] mono border-collapse">
                 <thead class="sticky top-0 z-10 bg-slate-950 text-slate-400 border-b border-slate-800 text-[10px] uppercase">
                     <tr>
-                        <th class="px-2.5 py-2 whitespace-nowrap" title="Timestamps displayed in browser timezone (${escSvg(browserTzName)})">Time (${escSvg(browserTzAbbr)})</th>
-                        <th class="px-2 py-2">Side</th>
-                        <th class="px-2.5 py-2">Symbol / Contract</th>
-                        <th class="px-2 py-2">Provider</th>
-                        <th class="px-2 py-2 text-right">RSI</th>
-                        <th class="px-2 py-2 text-right">30D RSI</th>
-                        <th class="px-2 py-2 text-right">v</th>
-                        <th class="px-2 py-2 text-right">a</th>
-                        <th class="px-2 py-2 text-right">&Delta;P&#770;</th>
-                        <th class="px-2 py-2 text-right">P/L %</th>
-                        <th class="px-2 py-2">Decision</th>
-                        <th class="px-2.5 py-2">Reason / Details</th>
+                        <th class="px-2.5 py-2 w-px whitespace-nowrap" title="Timestamps displayed in browser timezone (${escSvg(browserTzName)})">Time (${escSvg(browserTzAbbr)})</th>
+                        <th class="px-2 py-2 w-px whitespace-nowrap">Side</th>
+                        <th class="px-2.5 py-2 w-px whitespace-nowrap">Symbol / Contract</th>
+                        <th class="px-2 py-2 w-px whitespace-nowrap">Provider</th>
+                        <th class="px-2 py-2 w-px text-right whitespace-nowrap">RSI</th>
+                        <th class="px-2 py-2 w-px text-right whitespace-nowrap">30D RSI</th>
+                        <th class="px-2 py-2 w-px text-right whitespace-nowrap">v</th>
+                        <th class="px-2 py-2 w-px text-right whitespace-nowrap">a</th>
+                        <th class="px-2 py-2 w-px text-right whitespace-nowrap">&Delta;P&#770;</th>
+                        <th class="px-2 py-2 w-px text-right whitespace-nowrap">P/L %</th>
+                        <th class="px-2 py-2 w-px max-w-[130px] whitespace-nowrap">Decision</th>
+                        <th class="px-2.5 py-2 w-full min-w-[260px]">Reason / Details</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -1372,10 +1372,10 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
                 <td class="px-2 py-2 text-right text-slate-300 whitespace-nowrap">${escSvg(aVal)}</td>
                 <td class="px-2 py-2 text-right text-slate-300 whitespace-nowrap">${escSvg(pdVal)}</td>
                 <td class="px-2 py-2 text-right font-semibold ${pnlCls} whitespace-nowrap">${escSvg(pnlVal)}</td>
-                <td class="px-2 py-2 whitespace-nowrap">
-                    <span class="inline-block px-1.5 py-0.5 rounded border text-[9.5px] font-semibold ${decCls}">${escSvg(dec)}</span>
+                <td class="px-2 py-2 w-px max-w-[130px]">
+                    <span class="inline-block max-w-[122px] whitespace-normal break-words leading-tight px-1.5 py-0.5 rounded border text-[9.5px] font-semibold ${decCls}" title="${escSvg(dec)}">${escSvg(dec).replace(/\(/g, '<wbr>(')}</span>
                 </td>
-                <td class="px-2.5 py-2 text-slate-300 break-words min-w-[240px]"${reasonTitleAttr}>${escSvg(reasonText)}</td>
+                <td class="px-2.5 py-2 w-full text-slate-300 break-words min-w-[260px]"${reasonTitleAttr}>${escSvg(reasonText)}</td>
             </tr>
         `;
     }).join('');
@@ -1593,18 +1593,18 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
                 <table class="w-full text-left text-[11px] mono border-collapse">
                     <thead class="sticky top-0 z-10 bg-slate-950 text-slate-400 border-b border-slate-800 text-[10px] uppercase">
                         <tr>
-                            <th class="px-2.5 py-2 whitespace-nowrap" title="Timestamps displayed in browser timezone (${escSvg(browserTzName)})">Time (${escSvg(browserTzAbbr)})</th>
-                            <th class="px-2 py-2">Side</th>
-                            <th class="px-2.5 py-2">Symbol / Contract</th>
-                            <th class="px-2 py-2">Provider</th>
-                            <th class="px-2 py-2 text-right">RSI</th>
-                            <th id="optLogsThRsi30" class="px-2 py-2 text-right">30D RSI</th>
-                            <th class="px-2 py-2 text-right">v</th>
-                            <th class="px-2 py-2 text-right">a</th>
-                            <th class="px-2 py-2 text-right">&Delta;P&#770;</th>
-                            <th class="px-2 py-2 text-right">P/L %</th>
-                            <th class="px-2 py-2">Decision</th>
-                            <th class="px-2.5 py-2">Reason / Details</th>
+                            <th class="px-2.5 py-2 w-px whitespace-nowrap" title="Timestamps displayed in browser timezone (${escSvg(browserTzName)})">Time (${escSvg(browserTzAbbr)})</th>
+                            <th class="px-2 py-2 w-px whitespace-nowrap">Side</th>
+                            <th class="px-2.5 py-2 w-px whitespace-nowrap">Symbol / Contract</th>
+                            <th class="px-2 py-2 w-px whitespace-nowrap">Provider</th>
+                            <th class="px-2 py-2 w-px text-right whitespace-nowrap">RSI</th>
+                            <th id="optLogsThRsi30" class="px-2 py-2 w-px text-right whitespace-nowrap">30D RSI</th>
+                            <th class="px-2 py-2 w-px text-right whitespace-nowrap">v</th>
+                            <th class="px-2 py-2 w-px text-right whitespace-nowrap">a</th>
+                            <th class="px-2 py-2 w-px text-right whitespace-nowrap">&Delta;P&#770;</th>
+                            <th class="px-2 py-2 w-px text-right whitespace-nowrap">P/L %</th>
+                            <th class="px-2 py-2 w-px max-w-[130px] whitespace-nowrap">Decision</th>
+                            <th class="px-2.5 py-2 w-full min-w-[260px]">Reason / Details</th>
                         </tr>
                     </thead>
                     <tbody id="optLogsTableBody">
@@ -1724,7 +1724,7 @@ function renderContractWorkspaceLedger() {
         const pos = pnlD >= 0;
         const buyTime = c.purchased_at_utc || c.purchased_minute_utc || '';
         const sellTime = !isOpenTab ? (c.sold_at_utc || c.closed_at_utc || '') : '';
-        const reason = isOpenTab ? (c.buy_reason || 'Entry recorded') : (c.sell_reason || 'Closed');
+        const reason = isOpenTab ? (c.buy_reason || 'Entry recorded') : (c.sell_reason || c.reason || 'Closed');
         const spec = c.strike ? `${c.underlying || ''} $${Number(c.strike).toFixed(c.strike % 1 === 0 ? 0 : 2)} ${c.right || ''}` : (c.underlying || '--');
 
         return `
@@ -2028,7 +2028,7 @@ function renderOptionDrilldown() {
                     <span class="font-bold ${pos ? 'text-emerald-400' : 'text-rose-400'}">${fmtSignedDollars(pnlD)} (${pnlP >= 0 ? '+' : ''}${pnlP.toFixed(2)}%)</span>
                 </div>
                 <div class="flex items-center justify-between text-[9.5px] text-slate-500 mono pt-0.5">
-                    <span>${isBuyer ? 'Bought' : 'Sold'}: ${escSvg(fmtShortLocalTs(isBuyer ? c.purchased_at_utc : c.sold_at_utc))}</span>
+                    <span>${isBuyer ? 'Bought' : ((c.is_expired || c.reason === 'option_expired_worthless') ? 'Expired' : 'Sold')}: ${escSvg(fmtShortLocalTs(isBuyer ? c.purchased_at_utc : c.sold_at_utc))}</span>
                     <span>${pts.length}m tracked</span>
                 </div>
             </div>
@@ -2083,16 +2083,18 @@ function renderOptionDrilldown() {
         ? `${allChartPts.length}m (${prePts.length}m pre + ${pts.length}m hold)`
         : `${pts.length}m hold`;
 
+    const isExpiredTrade = !isBuyer && Boolean(selectedItem.is_expired || selectedItem.reason === 'option_expired_worthless');
+
     detailEl.innerHTML = `
         <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800/80">
             <div>
                 <div class="flex items-center gap-2">
                     <span class="mono text-base font-extrabold text-white">${escSvg(selectedItem.contract)}</span>
-                    <span class="text-[10px] px-2 py-0.5 rounded-full font-semibold border ${isBuyer ? 'bg-indigo-500/10 text-indigo-300 border-indigo-500/30' : 'bg-amber-500/10 text-amber-300 border-amber-500/30'}">${isBuyer ? 'OPEN POSITION' : 'CLOSED TRADE'}</span>
+                    <span class="text-[10px] px-2 py-0.5 rounded-full font-semibold border ${isBuyer ? 'bg-indigo-500/10 text-indigo-300 border-indigo-500/30' : (isExpiredTrade ? 'bg-rose-500/10 text-rose-300 border-rose-500/30' : 'bg-amber-500/10 text-amber-300 border-amber-500/30')}">${isBuyer ? 'OPEN POSITION' : (isExpiredTrade ? 'EXPIRED WORTHLESS' : 'CLOSED TRADE')}</span>
                 </div>
                 <div class="text-[11px] text-slate-400 mono mt-0.5">
                     ${escSvg(detailHeaderMeta)} · Bought ${escSvg(fmtShortLocalTs(selectedItem.purchased_at_utc))}
-                    ${isBuyer ? `· Holding ${fmtDurationMin(holdMins)}` : ` &rarr; Sold ${escSvg(fmtShortLocalTs(selectedItem.sold_at_utc))} (${fmtDurationMin(holdMins)})`}
+                    ${isBuyer ? `· Holding ${fmtDurationMin(holdMins)}` : ` &rarr; ${isExpiredTrade ? 'Expired' : 'Sold'} ${escSvg(fmtShortLocalTs(selectedItem.sold_at_utc))} (${fmtDurationMin(holdMins)})`}
                 </div>
             </div>
             <div class="text-right mono text-[10px] text-slate-400">

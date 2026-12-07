@@ -8,8 +8,11 @@ and disk cache.
 
 from __future__ import annotations
 
+import json
 import logging
-from datetime import datetime, timedelta
+import re
+import urllib.parse
+from datetime import date, datetime, time as clock_time, timedelta
 
 import pandas as pd
 import yfinance as yf
@@ -28,17 +31,21 @@ from lib.multistream.config import (
     _provider_priority_order,
     _resolve_parms_snapshot_for_timestamp,
 )
+from lib.multistream.http_pool import http_request_bytes
 from lib.multistream.occ_utils import (
     _is_option_contract_symbol,
     _opt_safe_float,
     _parse_occ_contract,
 )
 from lib.multistream.time_utils import (
+    CLOSE_TIME,
+    MARKET_TZ,
     MINUTE,
     UTC,
     _opt_parse_utc,
     as_utc,
     minute_utc,
+    session_bounds,
 )
 
 __all__ = [
@@ -66,6 +73,363 @@ def _hist_minute_utc(hist_entry):
 
 class OptionHistoryBackfillMixin:
     """Broker historical 1m bar fetching, pre-entry history synthesis, and startup backfill."""
+
+    @staticmethod
+    def _resolve_option_expiry_close_dt(
+        contract_sym: str,
+        act_date_str: str = None,
+        tx_time_raw=None,
+        purchased_dt: datetime = None,
+    ):
+        """Return (expiry_close_utc, expiry_date_iso) anchored to session close on expiration day."""
+        _, _, _, _, occ_expiry = _parse_occ_contract(str(contract_sym or "").strip().upper())
+        exp_date_str = str(occ_expiry or act_date_str or "").strip()[:10]
+        exp_d = None
+        if exp_date_str:
+            try:
+                exp_d = date.fromisoformat(exp_date_str)
+            except ValueError:
+                exp_d = None
+        if exp_d is None and act_date_str:
+            try:
+                exp_d = date.fromisoformat(str(act_date_str).strip()[:10])
+                exp_date_str = exp_d.isoformat()
+            except ValueError:
+                exp_d = None
+        tx_dt = _opt_parse_utc(tx_time_raw) if tx_time_raw is not None else None
+        if exp_d is not None:
+            bounds = None
+            try:
+                bounds = session_bounds(exp_d)
+            except Exception:
+                bounds = None
+            if bounds is not None and bounds[1] is not None:
+                close_utc = as_utc(bounds[1])
+            else:
+                close_utc = datetime.combine(exp_d, CLOSE_TIME, tzinfo=MARKET_TZ).astimezone(UTC)
+            if tx_dt is not None and tx_dt.astimezone(MARKET_TZ).date() == exp_d:
+                close_utc = max(close_utc, tx_dt)
+        elif tx_dt is not None:
+            close_utc = tx_dt
+            exp_date_str = tx_dt.astimezone(MARKET_TZ).date().isoformat()
+        else:
+            close_utc = datetime.now(UTC)
+            exp_date_str = close_utc.astimezone(MARKET_TZ).date().isoformat()
+
+        if purchased_dt is not None and close_utc < purchased_dt:
+            close_utc = purchased_dt
+        return close_utc, exp_date_str
+
+    def _alpaca_activities_get(self, client, path, params=None):
+        """Fetch an Alpaca /v2/account/activities* payload via TradingClient.get or REST fallback."""
+        c = client or self._trading_client
+        if c is None:
+            return None
+        query = dict(params or {})
+
+        def _unwrap_payload(obj):
+            if isinstance(obj, list):
+                return obj
+            if isinstance(obj, dict):
+                for k in ("activities", "items", "data"):
+                    val = obj.get(k)
+                    if isinstance(val, list):
+                        return val
+                if "message" in obj or "code" in obj:
+                    logging.warning(
+                        "OPTION_HISTORY_ALPACA_ACTIVITIES_API_ERR path=%s code=%s detail=%s",
+                        path,
+                        obj.get("code"),
+                        obj.get("message"),
+                    )
+                    return None
+            return None
+
+        batch = None
+        if hasattr(c, "get") and callable(c.get):
+            try:
+                raw_resp = c.get(path, query)
+                batch = _unwrap_payload(raw_resp)
+            except Exception as exc:
+                logging.warning(
+                    "OPTION_HISTORY_ALPACA_CLIENT_ACTIVITIES_FAILED path=%s error_type=%s detail=%s",
+                    path,
+                    type(exc).__name__,
+                    exc,
+                )
+                batch = None
+
+        if batch is None:
+            try:
+                api_key = (
+                    getattr(c, "_api_key", None)
+                    or (self._credentials or {}).get("alpaca_key")
+                    or ""
+                )
+                api_secret = (
+                    getattr(c, "_secret_key", None)
+                    or (self._credentials or {}).get("alpaca_secret")
+                    or ""
+                )
+                if api_key and api_secret:
+                    is_paper = getattr(c, "_sandbox", None)
+                    if is_paper is None:
+                        is_paper = bool(_cfg.ALPACA_PAPER)
+                    base_url = getattr(c, "_base_url", None) or (
+                        "https://paper-api.alpaca.markets"
+                        if is_paper
+                        else "https://api.alpaca.markets"
+                    )
+                    base_url = str(base_url).rstrip("/")
+                    if not base_url.endswith("/v2"):
+                        base_url = f"{base_url}/v2"
+                    clean_path = "/" + str(path or "").lstrip("/")
+                    qs = urllib.parse.urlencode(query)
+                    full_url = f"{base_url}{clean_path}?{qs}" if qs else f"{base_url}{clean_path}"
+                    _, raw_bytes, _ = http_request_bytes(
+                        "GET",
+                        full_url,
+                        headers={
+                            "APCA-API-KEY-ID": api_key,
+                            "APCA-API-SECRET-KEY": api_secret,
+                            "Accept": "application/json",
+                            "User-Agent": "JBOA-RSI/1.0",
+                        },
+                        timeout=10.0,
+                    )
+                    parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+                    batch = _unwrap_payload(parsed)
+            except Exception as exc:
+                logging.warning(
+                    "OPTION_HISTORY_ALPACA_REST_ACTIVITIES_FAILED path=%s error_type=%s detail=%s",
+                    path,
+                    type(exc).__name__,
+                    exc,
+                )
+                batch = None
+        return batch
+
+    def _fetch_broker_opexp_activities(self, client=None, symbols=None, limit=200):
+        """Fetch broker option expiration activities (Alpaca OPEXP / Tastytrade Expiration)."""
+        c = client or self._trading_client
+        if c is None:
+            return []
+        want_syms = {str(s or "").strip().upper() for s in (symbols or []) if str(s or "").strip()}
+        out = []
+
+        if isinstance(c, TastytradeClient):
+            try:
+                acct = c.get_account_number()
+                encoded_acct = urllib.parse.quote(acct, safe="")
+                resp = c._request_json(
+                    "GET",
+                    f"/accounts/{encoded_acct}/transactions",
+                    env=c.transaction_env,
+                    query={"per-page": min(250, max(50, int(limit or 200)))},
+                )
+                items = c._extract_items(resp) if hasattr(c, "_extract_items") else []
+                for item in items or []:
+                    if not isinstance(item, dict):
+                        continue
+                    sub_type = str(item.get("transaction-sub-type") or item.get("transaction_sub_type") or "").strip().lower()
+                    tx_type = str(item.get("transaction-type") or item.get("transaction_type") or "").strip().lower()
+                    if "expir" not in sub_type and "expir" not in tx_type:
+                        continue
+                    raw_sym = str(item.get("symbol") or "").strip().upper()
+                    if not raw_sym:
+                        continue
+                    try:
+                        from lib.multistream.brokers.tastytrade import _from_tastytrade_occ
+                        sym = _from_tastytrade_occ(raw_sym).upper()
+                    except Exception:
+                        sym = raw_sym
+                    if not _is_option_contract_symbol(sym):
+                        continue
+                    if want_syms and sym not in want_syms:
+                        continue
+                    qty_raw = _opt_safe_float(item.get("quantity"), None)
+                    if qty_raw is None or abs(qty_raw) <= 1e-9:
+                        continue
+                    act_str = str(item.get("action") or "").strip().lower()
+                    # Only treat removals / long expirations
+                    if qty_raw > 0 and "sell" not in act_str and "remov" not in act_str and "expir" not in sub_type:
+                        continue
+                    net_val = _opt_safe_float(item.get("net-value") if "net-value" in item else item.get("value"), 0.0) or 0.0
+                    tx_time = item.get("executed-at") or item.get("transaction-date")
+                    date_str = str(tx_time or "")[:10] if tx_time else None
+                    out.append(
+                        {
+                            "activity_id": str(item.get("id") or "") or None,
+                            "activity_type": "OPEXP",
+                            "symbol": sym,
+                            "qty": abs(float(qty_raw)),
+                            "raw_qty": float(qty_raw),
+                            "net_amount": float(net_val),
+                            "date": date_str,
+                            "transaction_time": tx_time,
+                            "description": str(item.get("description") or sub_type or "Option Expiration"),
+                        }
+                    )
+            except Exception as exc:
+                logging.warning(
+                    "OPTION_HISTORY_TASTYTRADE_OPEXP_FETCH_FAILED error_type=%s detail=%s",
+                    type(exc).__name__,
+                    exc,
+                )
+            return out
+
+        def _act_get(obj, attr, default=None):
+            return obj.get(attr, default) if isinstance(obj, dict) else getattr(obj, attr, default)
+
+        # Alpaca OPEXP activities: try /account/activities/OPEXP first, fallback to /account/activities?activity_types=OPEXP
+        raw_items = []
+        max_items = max(1, int(limit or 200))
+        for endpoint, base_params in (
+            ("/account/activities/OPEXP", {"direction": "desc"}),
+            ("/account/activities", {"activity_types": "OPEXP", "direction": "desc"}),
+        ):
+            page_token = None
+            endpoint_items = []
+            for _page in range(3):
+                page_sz = min(100, max_items - len(endpoint_items))
+                if page_sz <= 0:
+                    break
+                params = {**base_params, "page_size": page_sz}
+                if page_token:
+                    params["page_token"] = page_token
+                batch = self._alpaca_activities_get(c, endpoint, params)
+                if not isinstance(batch, list) or not batch:
+                    break
+                endpoint_items.extend(batch)
+                if len(batch) < page_sz:
+                    break
+                last_obj = batch[-1]
+                last_id = _act_get(last_obj, "id", None)
+                if not last_id or str(last_id) == str(page_token):
+                    break
+                page_token = str(last_id)
+            if endpoint_items:
+                raw_items = endpoint_items
+                break
+
+        for item in raw_items:
+            act_type = str(_act_get(item, "activity_type", "OPEXP") or "OPEXP").strip().upper()
+            if act_type != "OPEXP":
+                continue
+            desc = str(_act_get(item, "description", "") or "").strip()
+            sym = str(_act_get(item, "symbol", "") or "").strip().upper()
+            if not sym and desc:
+                m_occ = re.search(r"\b([A-Z]{1,6}\d{6}[CP]\d{8})\b", desc.upper())
+                if m_occ:
+                    sym = m_occ.group(1)
+            if not sym or not _is_option_contract_symbol(sym):
+                continue
+            if want_syms and sym not in want_syms:
+                continue
+            qty_raw = _opt_safe_float(_act_get(item, "qty", None), None)
+            if qty_raw is None or abs(qty_raw) <= 1e-9:
+                continue
+            net_amt = _opt_safe_float(_act_get(item, "net_amount", None), 0.0) or 0.0
+            act_id = str(_act_get(item, "id", "") or "").strip() or None
+            date_str = str(_act_get(item, "date", "") or "").strip()[:10] or None
+            tx_time = _act_get(item, "transaction_time", None)
+            out.append(
+                {
+                    "activity_id": act_id,
+                    "activity_type": "OPEXP",
+                    "symbol": sym,
+                    "qty": abs(float(qty_raw)),
+                    "raw_qty": float(qty_raw),
+                    "net_amount": float(net_amt),
+                    "date": date_str,
+                    "transaction_time": tx_time,
+                    "description": desc or f"Option Expiry: {sym}",
+                }
+            )
+        return out
+
+    def _fetch_broker_fill_activities(self, client=None, symbols=None, limit=1500):
+        """Fetch Alpaca option FILL activities to recover fills older than the 500-order window."""
+        c = client or self._trading_client
+        if c is None or isinstance(c, TastytradeClient):
+            return [], False
+        want_syms = {str(s or "").strip().upper() for s in (symbols or []) if str(s or "").strip()}
+
+        def _act_get(obj, attr, default=None):
+            return obj.get(attr, default) if isinstance(obj, dict) else getattr(obj, attr, default)
+
+        raw_items = []
+        fetch_ok = False
+        max_items = max(1, int(limit or 1500))
+        for endpoint, base_params in (
+            ("/account/activities/FILL", {"direction": "desc"}),
+            ("/account/activities", {"activity_types": "FILL", "direction": "desc"}),
+        ):
+            page_token = None
+            endpoint_items = []
+            endpoint_ok = False
+            for _page in range(20):
+                page_sz = min(100, max_items - len(endpoint_items))
+                if page_sz <= 0:
+                    break
+                params = {**base_params, "page_size": page_sz}
+                if page_token:
+                    params["page_token"] = page_token
+                batch = self._alpaca_activities_get(c, endpoint, params)
+                if not isinstance(batch, list):
+                    break
+                endpoint_ok = True
+                if not batch:
+                    break
+                endpoint_items.extend(batch)
+                if len(batch) < page_sz:
+                    break
+                last_obj = batch[-1]
+                last_id = _act_get(last_obj, "id", None)
+                if not last_id or str(last_id) == str(page_token):
+                    break
+                page_token = str(last_id)
+            if endpoint_ok:
+                raw_items = endpoint_items
+                fetch_ok = True
+                break
+
+        out = []
+        for item in raw_items:
+            act_type = str(_act_get(item, "activity_type", "FILL") or "FILL").strip().upper()
+            if act_type != "FILL":
+                continue
+            sym = str(_act_get(item, "symbol", "") or "").strip().upper()
+            if not sym or not _is_option_contract_symbol(sym):
+                continue
+            if want_syms and sym not in want_syms:
+                continue
+            side_val = str(_act_get(item, "side", "") or "").strip().lower()
+            if side_val not in {"buy", "sell"}:
+                continue
+            qty_val = _opt_safe_float(_act_get(item, "qty", None), None)
+            px_val = _opt_safe_float(_act_get(item, "price", None), None)
+            if qty_val is None or qty_val <= 0 or px_val is None or px_val <= 0:
+                continue
+            tx_dt = _opt_parse_utc(
+                _act_get(item, "transaction_time", None) or _act_get(item, "date", None)
+            )
+            if tx_dt is None:
+                continue
+            oid = str(_act_get(item, "order_id", "") or "").strip() or None
+            act_id = str(_act_get(item, "id", "") or "").strip() or None
+            out.append(
+                {
+                    "activity_id": act_id,
+                    "order_id": oid,
+                    "symbol": sym,
+                    "side": side_val,
+                    "qty": float(qty_val),
+                    "price": float(px_val),
+                    "filled_at": tx_dt,
+                }
+            )
+        return out, fetch_ok
 
     def _fetch_option_bars_map(self, symbol_ranges):
         """Fetch 1-minute option bars for {sym: (start_dt, end_dt)} -> {sym: {min_dt: close}}."""
@@ -502,7 +866,11 @@ class OptionHistoryBackfillMixin:
                 if qty > 0 and side != "short":
                     open_pos_by_sym[sym] = pos
 
+            def _ord_get(obj, attr, default=None):
+                return obj.get(attr, default) if isinstance(obj, dict) else getattr(obj, attr, default)
+
             orders = []
+            orders_fetch_ok = False
             try:
                 if isinstance(client, TastytradeClient):
                     orders = list(client.get_orders(status="all", limit=200) or [])
@@ -510,29 +878,107 @@ class OptionHistoryBackfillMixin:
                     from alpaca.trading.requests import GetOrdersRequest
                     from alpaca.trading.enums import QueryOrderStatus
 
-                    try:
-                        req = GetOrdersRequest(
-                            status=QueryOrderStatus.ALL, limit=500, direction=Sort.DESC
-                        )
-                    except Exception:
-                        req = GetOrdersRequest(status=QueryOrderStatus.ALL, limit=500)
-                    orders = list(client.get_orders(filter=req) or [])
+                    seen_page_oids = set()
+                    until_dt = None
+                    for _ord_page in range(10):
+                        req_kwargs = {
+                            "status": QueryOrderStatus.ALL,
+                            "limit": 500,
+                        }
+                        if until_dt is not None:
+                            req_kwargs["until"] = until_dt
+                        try:
+                            req = GetOrdersRequest(direction=Sort.DESC, **req_kwargs)
+                        except Exception:
+                            req = GetOrdersRequest(**req_kwargs)
+                        page_orders = list(client.get_orders(filter=req) or [])
+                        if not page_orders:
+                            break
+                        added_on_page = 0
+                        oldest_page_ts = None
+                        for o in page_orders:
+                            oid = str(_ord_get(o, "id", "") or "")
+                            if oid and oid in seen_page_oids:
+                                continue
+                            if oid:
+                                seen_page_oids.add(oid)
+                            orders.append(o)
+                            added_on_page += 1
+                            ots = (
+                                _opt_parse_utc(_ord_get(o, "submitted_at", None))
+                                or _opt_parse_utc(_ord_get(o, "created_at", None))
+                                or _opt_parse_utc(_ord_get(o, "updated_at", None))
+                            )
+                            if ots is not None and (oldest_page_ts is None or ots < oldest_page_ts):
+                                oldest_page_ts = ots
+                        if len(page_orders) < 450 or added_on_page == 0 or oldest_page_ts is None:
+                            break
+                        next_until = oldest_page_ts - timedelta(microseconds=1)
+                        if until_dt is not None and next_until >= until_dt:
+                            break
+                        until_dt = next_until
+                orders_fetch_ok = True
             except Exception as exc:
                 logging.warning("OPTION_HISTORY_GET_ORDERS_FAILED detail=%s", exc)
 
-            def _ord_get(obj, attr, default=None):
-                return obj.get(attr, default) if isinstance(obj, dict) else getattr(obj, attr, default)
+            opexp_activities = []
+            try:
+                opexp_activities = self._fetch_broker_opexp_activities(client, limit=200) or []
+            except Exception as exc:
+                logging.warning(
+                    "OPTION_HISTORY_OPEXP_FETCH_WARN error_type=%s detail=%s",
+                    type(exc).__name__,
+                    exc,
+                )
 
-            seen_order_syms = {
-                str(_ord_get(o, "symbol", "") or "").strip().upper() for o in orders
+            fill_activities = []
+            fill_activities_ok = False
+            if not isinstance(client, TastytradeClient):
+                try:
+                    fill_activities, fill_activities_ok = self._fetch_broker_fill_activities(
+                        client, limit=1500
+                    )
+                except Exception as exc:
+                    logging.warning(
+                        "OPTION_HISTORY_FILL_ACTIVITIES_WARN error_type=%s detail=%s",
+                        type(exc).__name__,
+                        exc,
+                    )
+
+            seen_filled_buy_syms = set()
+            for o in orders:
+                osym_u = str(_ord_get(o, "symbol", "") or "").strip().upper()
+                if not osym_u:
+                    continue
+                oside_raw = _ord_get(o, "side", "")
+                oside = str(getattr(oside_raw, "value", oside_raw) or "").strip().lower()
+                ofq = _opt_safe_float(_ord_get(o, "filled_qty", None), 0.0) or 0.0
+                ofp = _opt_safe_float(_ord_get(o, "filled_avg_price", None), 0.0) or 0.0
+                if oside == "buy" and ofq > 0 and ofp > 0:
+                    seen_filled_buy_syms.add(osym_u)
+            fill_act_buy_syms = {
+                fa["symbol"] for fa in fill_activities if fa.get("side") == "buy"
             }
             missing_open_syms = [
-                s for s in open_pos_by_sym.keys() if s not in seen_order_syms
+                s
+                for s in open_pos_by_sym.keys()
+                if s not in seen_filled_buy_syms and s not in fill_act_buy_syms
             ]
-            if missing_open_syms:
+            opexp_missing_syms = [
+                s
+                for s in dict.fromkeys(
+                    str(a.get("symbol") or "").strip().upper() for a in opexp_activities
+                )
+                if s
+                and s not in seen_filled_buy_syms
+                and s not in fill_act_buy_syms
+                and s not in missing_open_syms
+            ]
+            per_symbol_lookup_syms = missing_open_syms + opexp_missing_syms
+            if per_symbol_lookup_syms:
                 try:
                     if isinstance(client, TastytradeClient):
-                        for osym in missing_open_syms:
+                        for osym in per_symbol_lookup_syms:
                             try:
                                 orders.extend(
                                     list(
@@ -542,26 +988,41 @@ class OptionHistoryBackfillMixin:
                                         or []
                                     )
                                 )
-                            except Exception:
+                            except Exception as exc:
+                                logging.debug(
+                                    "OPTION_HISTORY_TASTYTRADE_SYM_ORDERS_FAILED sym=%s detail=%s",
+                                    osym,
+                                    exc,
+                                )
                                 continue
                     else:
                         from alpaca.trading.requests import GetOrdersRequest
                         from alpaca.trading.enums import QueryOrderStatus
 
-                        for osym in missing_open_syms:
+                        for osym in per_symbol_lookup_syms:
                             try:
                                 treq = GetOrdersRequest(
-                                    status=QueryOrderStatus.CLOSED,
+                                    status=QueryOrderStatus.ALL,
                                     symbols=[osym],
                                     limit=50,
                                 )
                                 orders.extend(
                                     list(client.get_orders(filter=treq) or [])
                                 )
-                            except Exception:
+                            except Exception as exc:
+                                logging.warning(
+                                    "OPTION_HISTORY_PER_SYM_ORDERS_FAILED sym=%s error_type=%s detail=%s",
+                                    osym,
+                                    type(exc).__name__,
+                                    exc,
+                                )
                                 continue
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logging.warning(
+                        "OPTION_HISTORY_PER_SYM_LOOKUP_FAILED error_type=%s detail=%s",
+                        type(exc).__name__,
+                        exc,
+                    )
 
             filled_orders = []
             canceled_orders = []
@@ -650,28 +1111,117 @@ class OptionHistoryBackfillMixin:
                     }
                 )
 
+            # Supplement any missing broker fills from Alpaca /account/activities/FILL
+            # (catches buy/sell fills older than order pagination or missing from /v2/orders).
+            if fill_activities:
+                filled_oid_set = {
+                    str(fo["order_id"]) for fo in filled_orders if fo.get("order_id")
+                }
+                by_missing_oid = {}
+                unkeyed_fills = []
+                for fa in fill_activities:
+                    oid = fa.get("order_id")
+                    if oid and oid in filled_oid_set:
+                        continue
+                    if oid:
+                        by_missing_oid.setdefault(oid, []).append(fa)
+                    else:
+                        unkeyed_fills.append(fa)
+
+                def _has_matching_fill(sym_u, side_u, qty_f, dt_u):
+                    for ex in filled_orders:
+                        if ex["symbol"] != sym_u or ex["side"] != side_u:
+                            continue
+                        if abs(float(ex["qty"]) - float(qty_f)) > 1e-4:
+                            continue
+                        if abs((dt_u - ex["filled_at"]).total_seconds()) <= 2.0:
+                            return True
+                    return False
+
+                for oid, parts in by_missing_oid.items():
+                    sym_u = parts[0]["symbol"]
+                    side_u = parts[0]["side"]
+                    tot_q = sum(float(p["qty"]) for p in parts)
+                    if tot_q <= 0:
+                        continue
+                    tot_cost = sum(float(p["qty"]) * float(p["price"]) for p in parts)
+                    avg_p = tot_cost / tot_q
+                    last_dt = max(p["filled_at"] for p in parts)
+                    if _has_matching_fill(sym_u, side_u, tot_q, last_dt):
+                        continue
+                    filled_orders.append(
+                        {
+                            "order_id": oid,
+                            "symbol": sym_u,
+                            "side": side_u,
+                            "qty": tot_q,
+                            "price": avg_p,
+                            "filled_at": last_dt,
+                        }
+                    )
+                    filled_oid_set.add(oid)
+
+                for fa in unkeyed_fills:
+                    if _has_matching_fill(fa["symbol"], fa["side"], fa["qty"], fa["filled_at"]):
+                        continue
+                    filled_orders.append(
+                        {
+                            "order_id": fa.get("activity_id"),
+                            "symbol": fa["symbol"],
+                            "side": fa["side"],
+                            "qty": fa["qty"],
+                            "price": fa["price"],
+                            "filled_at": fa["filled_at"],
+                        }
+                    )
+
             filled_orders.sort(key=lambda item: item["filled_at"])
             canceled_orders.sort(key=lambda item: str(item.get("canceled_at_utc") or ""))
 
             with self._lock:
-                self.filled_orders_history = [
-                    {
-                        "order_id": fo.get("order_id"),
-                        "symbol": _parse_occ_contract(fo["symbol"])[1] or fo["symbol"],
-                        "contract": fo["symbol"],
-                        "side": fo["side"],
-                        "qty": (
-                            int(round(fo["qty"]))
-                            if abs(fo["qty"] - round(fo["qty"])) < 1e-6
-                            else round(fo["qty"], 4)
-                        ),
-                        "price": round(fo["price"], 4),
-                        "executed_at_utc": fo["filled_at"].isoformat(),
-                        "minute_utc": minute_utc(fo["filled_at"]).isoformat(),
-                        "dry_run": False,
-                    }
-                    for fo in filled_orders
-                ]
+                if orders_fetch_ok or fill_activities_ok:
+                    fetched_filled = [
+                        {
+                            "order_id": fo.get("order_id"),
+                            "symbol": _parse_occ_contract(fo["symbol"])[1] or fo["symbol"],
+                            "contract": fo["symbol"],
+                            "side": fo["side"],
+                            "qty": (
+                                int(round(fo["qty"]))
+                                if abs(fo["qty"] - round(fo["qty"])) < 1e-6
+                                else round(fo["qty"], 4)
+                            ),
+                            "price": round(fo["price"], 4),
+                            "executed_at_utc": fo["filled_at"].isoformat(),
+                            "minute_utc": minute_utc(fo["filled_at"]).isoformat(),
+                            "dry_run": False,
+                        }
+                        for fo in filled_orders
+                    ]
+                    if len(orders) >= 490 and self.filled_orders_history:
+                        merged_orders = {}
+                        for prev_fo in self.filled_orders_history:
+                            if not isinstance(prev_fo, dict):
+                                continue
+                            fk = str(
+                                prev_fo.get("order_id")
+                                or f"{prev_fo.get('contract')}:{prev_fo.get('side')}:{prev_fo.get('executed_at_utc')}"
+                            )
+                            merged_orders[fk] = prev_fo
+                        for cur_fo in fetched_filled:
+                            fk = str(
+                                cur_fo.get("order_id")
+                                or f"{cur_fo.get('contract')}:{cur_fo.get('side')}:{cur_fo.get('executed_at_utc')}"
+                            )
+                            merged_orders[fk] = cur_fo
+                        self.filled_orders_history = sorted(
+                            merged_orders.values(),
+                            key=lambda item: str(
+                                item.get("executed_at_utc") or item.get("minute_utc") or ""
+                            ),
+                        )[-500:]
+                    else:
+                        self.filled_orders_history = fetched_filled
                 merged_cancels = {}
                 for prev_c in getattr(self, "canceled_orders_history", []) or []:
                     if not isinstance(prev_c, dict):
@@ -737,6 +1287,138 @@ class OptionHistoryBackfillMixin:
                             }
                         )
 
+            # Pair any broker OPEXP activities (worthless option expirations) against remaining long buy lots
+            opexp_sorted = sorted(
+                opexp_activities,
+                key=lambda a: str(a.get("transaction_time") or a.get("date") or ""),
+            )
+            opexp_unmatched_syms = []
+            for act in opexp_sorted:
+                sym = str(act.get("symbol") or "").strip().upper()
+                if not sym:
+                    continue
+                sym_lots = lots_by_sym.get(sym, [])
+                if not sym_lots:
+                    opexp_unmatched_syms.append(
+                        f"{sym}({act.get('date') or 'na'}:{act.get('qty')})"
+                    )
+                    continue
+                rem = float(act.get("qty") or 0.0)
+                if rem <= 1e-6:
+                    continue
+                # Note: OPEXP removes long contracts (raw_qty < 0); only match if net lot remains
+                act_exp_dt_cand, exp_date_str = self._resolve_option_expiry_close_dt(
+                    sym,
+                    act_date_str=act.get("date"),
+                    tx_time_raw=act.get("transaction_time"),
+                )
+                matched_qty = 0.0
+                matched_cost = 0.0
+                earliest_buy_dt = None
+                first_buy_oid = None
+                while rem > 1e-6 and sym_lots:
+                    lot = sym_lots[0]
+                    # Only expire lots purchased on or before the expiration date/close
+                    if lot["filled_at"] > act_exp_dt_cand + timedelta(hours=12):
+                        break
+                    take = min(rem, lot["qty"])
+                    matched_qty += take
+                    matched_cost += take * lot["price"]
+                    if earliest_buy_dt is None:
+                        earliest_buy_dt = lot["filled_at"]
+                        first_buy_oid = lot["order_id"]
+                    lot["qty"] -= take
+                    rem -= take
+                    if lot["qty"] <= 1e-6:
+                        sym_lots.pop(0)
+                if matched_qty > 0 and earliest_buy_dt is not None:
+                    avg_entry = matched_cost / matched_qty
+                    net_amt = _opt_safe_float(act.get("net_amount"), 0.0) or 0.0
+                    eff_exit_px = round(max(0.0, net_amt / (matched_qty * 100.0)), 4) if net_amt > 0 else 0.0
+                    exp_dt, exp_date_str = self._resolve_option_expiry_close_dt(
+                        sym,
+                        act_date_str=act.get("date"),
+                        tx_time_raw=act.get("transaction_time"),
+                        purchased_dt=earliest_buy_dt,
+                    )
+                    act_id = str(act.get("activity_id") or "").strip() or None
+                    tid = f"OPEXP:{act_id}" if act_id else f"OPEXP:{sym}:{exp_date_str}:{first_buy_oid or int(earliest_buy_dt.timestamp())}"
+                    closed_matches.append(
+                        {
+                            "contract": sym,
+                            "qty": matched_qty,
+                            "entry_price": avg_entry,
+                            "exit_price": eff_exit_px,
+                            "purchased_at": earliest_buy_dt,
+                            "sold_at": exp_dt,
+                            "buy_order_id": first_buy_oid,
+                            "sell_order_id": None,
+                            "trade_id_override": tid,
+                            "expiry_activity_id": act_id,
+                            "reason": "option_expired_worthless",
+                            "is_expired": True,
+                        }
+                    )
+
+            # Fallback: any remaining unmatched long option lots NOT currently in open_pos_by_sym
+            # whose OCC contract expiry date has already passed also expired worthless ($0 proceeds).
+            now_et = now_dt.astimezone(MARKET_TZ)
+            for sym, sym_lots in lots_by_sym.items():
+                if not sym_lots or sym in open_pos_by_sym:
+                    continue
+                is_opt, _, _, _, occ_exp = _parse_occ_contract(sym)
+                if not is_opt or not occ_exp:
+                    continue
+                try:
+                    exp_d = date.fromisoformat(occ_exp)
+                except ValueError:
+                    continue
+                if not (
+                    now_et.date() > exp_d
+                    or (now_et.date() == exp_d and now_et.time() >= clock_time(17, 30))
+                ):
+                    continue
+                rem_lots = [l for l in sym_lots if l["qty"] > 1e-6]
+                if not rem_lots:
+                    continue
+                matched_qty = sum(l["qty"] for l in rem_lots)
+                matched_cost = sum(l["qty"] * l["price"] for l in rem_lots)
+                earliest_buy_dt = rem_lots[0]["filled_at"]
+                first_buy_oid = rem_lots[0]["order_id"]
+                if matched_qty > 0:
+                    avg_entry = matched_cost / matched_qty
+                    exp_dt, exp_date_str = self._resolve_option_expiry_close_dt(
+                        sym,
+                        act_date_str=occ_exp,
+                        purchased_dt=earliest_buy_dt,
+                    )
+                    tid = f"OPEXP:{sym}:{exp_date_str}:{first_buy_oid or int(earliest_buy_dt.timestamp())}"
+                    closed_matches.append(
+                        {
+                            "contract": sym,
+                            "qty": matched_qty,
+                            "entry_price": avg_entry,
+                            "exit_price": 0.0,
+                            "purchased_at": earliest_buy_dt,
+                            "sold_at": exp_dt,
+                            "buy_order_id": first_buy_oid,
+                            "sell_order_id": None,
+                            "trade_id_override": tid,
+                            "expiry_activity_id": None,
+                            "reason": "option_expired_worthless",
+                            "is_expired": True,
+                        }
+                    )
+                    sym_lots.clear()
+
+            if opexp_unmatched_syms:
+                logging.warning(
+                    "OPTION_HISTORY_OPEXP_UNMATCHED count=%d symbols=%s",
+                    len(opexp_unmatched_syms),
+                    ",".join(opexp_unmatched_syms[:12]),
+                )
+
+            expired_closed_count = sum(1 for cm in closed_matches if cm.get("is_expired"))
             closed_matches.sort(key=lambda c: c["sold_at"], reverse=True)
             closed_matches = closed_matches[: self.MAX_CLOSED_TRADES]
 
@@ -998,6 +1680,11 @@ class OptionHistoryBackfillMixin:
                             if isinstance(rec_buy_snap, dict):
                                 prev_snap = rec_buy_snap
                                 prev_snap_id = rec_buy_snap.get("parms_snapshot_id")
+                        existing_fast = (
+                            list(prev_entry.get("fast_history") or [])
+                            if prev_entry
+                            else []
+                        )
                         self.open_contracts[sym] = {
                             "contract": sym,
                             "underlying": und,
@@ -1033,13 +1720,194 @@ class OptionHistoryBackfillMixin:
                             "parms_snapshot": prev_snap,
                             "pre_entry_history": pre_hist,
                             "history": hist,
+                            "fast_history": existing_fast,
                         }
 
                     for sym in list(self.open_contracts.keys()):
                         if sym not in open_pos_by_sym:
                             self.open_contracts.pop(sym, None)
 
+            active_provider_name = self._active_scope()[0]
+
+            def _publish_closed_contracts(opt_bars_map, marks_map_all, stk_bars_map, mark_completed=False):
+                with self._lock:
+                    existing_by_tid = {
+                        str(x.get("trade_id") or ""): x
+                        for x in self.closed_contracts
+                        if x.get("trade_id")
+                    }
+                    rebuilt_closed = []
+                    rebuilt_ids = set()
+                    if (orders_fetch_ok or fill_activities_ok) and closed_matches:
+                        for cm in closed_matches:
+                            sym = cm["contract"]
+                            _, und, right, strike, expiry = _parse_occ_contract(sym)
+                            mult = 100.0
+                            q = cm["qty"]
+                            ep = cm["entry_price"]
+                            xp = cm["exit_price"]
+                            p_dt = cm["purchased_at"]
+                            s_dt = cm["sold_at"]
+                            trade_id = (
+                                str(cm["trade_id_override"])
+                                if cm.get("trade_id_override")
+                                else (
+                                    str(cm["sell_order_id"])
+                                    if cm["sell_order_id"]
+                                    else f"{sym}@{s_dt.isoformat()}"
+                                )
+                            )
+                            existing_closed = existing_by_tid.get(trade_id)
+                            existing_hist = (
+                                existing_closed.get("history") if existing_closed else []
+                            )
+                            existing_fast = (
+                                list(existing_closed.get("fast_history") or [])
+                                if existing_closed
+                                else []
+                            )
+                            opt_map = opt_bars_map.get(sym, {})
+                            c_marks_map = marks_map_all.get(sym, {})
+                            stk_map = stk_bars_map.get(und, {})
+                            hist = self._fill_minute_gaps(
+                                existing_hist,
+                                p_dt,
+                                s_dt,
+                                ep,
+                                xp,
+                                q,
+                                mult,
+                                bar_prices_by_min=opt_map,
+                                stock_prices_by_min=stk_map,
+                                is_closed=True,
+                                live_marks_by_min=c_marks_map,
+                            )
+                            pre_hist = self._build_pre_entry_history(
+                                p_dt,
+                                ep,
+                                q,
+                                mult,
+                                opt_bars_by_min=opt_map,
+                                stk_bars_by_min=stk_map,
+                            ) or list((existing_closed or {}).get("pre_entry_history") or [])
+                            cost_b = round(ep * q * mult, 2)
+                            proceeds = round(xp * q * mult, 2)
+                            pnl_d = round(proceeds - cost_b, 2)
+                            pnl_p = round((pnl_d / cost_b) * 100.0, 2) if cost_b > 0 else 0.0
+                            ex_sell_snap = (
+                                dict(existing_closed.get("parms_snapshot"))
+                                if (existing_closed and isinstance(existing_closed.get("parms_snapshot"), dict))
+                                else None
+                            )
+                            ex_sell_snap_id = (
+                                (existing_closed.get("parms_snapshot_id") if existing_closed else None)
+                                or (ex_sell_snap.get("parms_snapshot_id") if ex_sell_snap else None)
+                            )
+                            ex_buy_snap = (
+                                dict(existing_closed.get("parms_snapshot_buy"))
+                                if (existing_closed and isinstance(existing_closed.get("parms_snapshot_buy"), dict))
+                                else None
+                            )
+                            ex_buy_snap_id = (
+                                (existing_closed.get("parms_snapshot_buy_id") if existing_closed else None)
+                                or (ex_buy_snap.get("parms_snapshot_id") if ex_buy_snap else None)
+                            )
+                            if ex_sell_snap is None and not ex_sell_snap_id:
+                                rec_sell_snap = _resolve_parms_snapshot_for_timestamp(s_dt)
+                                if isinstance(rec_sell_snap, dict):
+                                    ex_sell_snap = rec_sell_snap
+                                    ex_sell_snap_id = rec_sell_snap.get("parms_snapshot_id")
+                            if ex_buy_snap is None and not ex_buy_snap_id:
+                                rec_buy_snap = _resolve_parms_snapshot_for_timestamp(p_dt)
+                                if isinstance(rec_buy_snap, dict):
+                                    ex_buy_snap = rec_buy_snap
+                                    ex_buy_snap_id = rec_buy_snap.get("parms_snapshot_id")
+                            rec = {
+                                "trade_id": trade_id,
+                                "contract": sym,
+                                "underlying": und,
+                                "is_option": True,
+                                "right": right,
+                                "strike": strike,
+                                "expiry": expiry,
+                                "qty": (
+                                    int(round(q)) if abs(q - round(q)) < 1e-6 else round(q, 4)
+                                ),
+                                "multiplier": mult,
+                                "entry_price": round(ep, 4),
+                                "exit_price": round(xp, 4),
+                                "cost_basis": cost_b,
+                                "proceeds": proceeds,
+                                "total_pnl_dollars": pnl_d,
+                                "total_pnl_pct": pnl_p,
+                                "purchased_at_utc": p_dt.isoformat(),
+                                "sold_at_utc": s_dt.isoformat(),
+                                "hold_minutes": round(
+                                    max(0.0, (s_dt - p_dt).total_seconds() / 60.0), 2
+                                ),
+                                "buy_order_id": (
+                                    str(cm["buy_order_id"]) if cm["buy_order_id"] else None
+                                ),
+                                "sell_order_id": (
+                                    str(cm["sell_order_id"]) if cm["sell_order_id"] else None
+                                ),
+                                "reason": (
+                                    cm.get("reason")
+                                    if cm.get("is_expired")
+                                    else (existing_closed.get("reason") if existing_closed else None)
+                                )
+                                or cm.get("reason")
+                                or f"{active_provider_name}_closed_order",
+                                "is_expired": bool(cm.get("is_expired")),
+                                "expiry_activity_id": cm.get("expiry_activity_id"),
+                                "dry_run": False,
+                                "history_source": (
+                                    existing_closed.get("history_source")
+                                    if (existing_closed and not (opt_map or c_marks_map) and existing_closed.get("history_source"))
+                                    else ("backfilled" if (opt_map or c_marks_map) else "order_fills")
+                                ),
+                                "parms_snapshot_buy_id": ex_buy_snap_id,
+                                "parms_snapshot_buy": ex_buy_snap,
+                                "parms_snapshot_id": ex_sell_snap_id,
+                                "parms_snapshot": ex_sell_snap,
+                                "pre_entry_history": pre_hist,
+                                "history": hist,
+                                "fast_history": existing_fast,
+                            }
+                            if trade_id not in rebuilt_ids:
+                                rebuilt_ids.add(trade_id)
+                                rebuilt_closed.append(rec)
+
+                        # Preserve restored/live closed trades not present in the latest broker order page
+                        run_start = self._run_start_dt()
+                        preserve_older = len(orders) >= 490
+                        for prev_closed in self.closed_contracts:
+                            prev_tid = str(prev_closed.get("trade_id") or "")
+                            if not prev_tid or prev_tid in rebuilt_ids:
+                                continue
+                            prev_sold_dt = _opt_parse_utc(prev_closed.get("sold_at_utc"))
+                            if preserve_older or (prev_sold_dt is not None and prev_sold_dt >= run_start):
+                                rebuilt_ids.add(prev_tid)
+                                rebuilt_closed.append(prev_closed)
+
+                        rebuilt_closed.sort(
+                            key=lambda r: str(r.get("sold_at_utc") or ""), reverse=True
+                        )
+                        if len(rebuilt_closed) > self.MAX_CLOSED_TRADES:
+                            rebuilt_closed = rebuilt_closed[: self.MAX_CLOSED_TRADES]
+                        self.closed_contracts = rebuilt_closed
+                        self._closed_ids = {
+                            str(r.get("trade_id"))
+                            for r in self.closed_contracts
+                            if r.get("trade_id")
+                        }
+                    if mark_completed:
+                        self.backfill_status = "completed"
+                        self.backfill_last_utc = datetime.now(UTC).isoformat()
+                    return len(self.open_contracts), len(self.closed_contracts)
+
             # Publish Phase 0 immediately using local state + position/seller logs + in-memory stock history
+            # (both open contracts AND matched closed trades so counts/P&L are accurate within <1s of startup)
             in_mem_stock = {}
             coord = self._coordinator
             if coord is not None:
@@ -1055,6 +1923,7 @@ class OptionHistoryBackfillMixin:
                             if hm is not None and hc is not None and hc > 0 and s_min <= hm <= e_min:
                                 per_min.setdefault(hm, float(hc))
             _publish_open_contracts({}, open_marks_by_sym, in_mem_stock)
+            _publish_closed_contracts({}, open_marks_by_sym, in_mem_stock, mark_completed=False)
 
             # Phase 1: Fetch tight per-contract option bars + stock bars for open contracts
             open_bars_by_sym = self._fetch_option_bars_map(open_bar_ranges)
@@ -1101,172 +1970,21 @@ class OptionHistoryBackfillMixin:
             for und, per_min in closed_stock_bars_by_und.items():
                 stock_bars_by_und.setdefault(und, {}).update(per_min)
 
-            active_provider_name = self._active_scope()[0]
-            with self._lock:
-                existing_by_tid = {
-                    str(x.get("trade_id") or ""): x
-                    for x in self.closed_contracts
-                    if x.get("trade_id")
-                }
-                rebuilt_closed = []
-                rebuilt_ids = set()
-                for cm in closed_matches:
-                    sym = cm["contract"]
-                    _, und, right, strike, expiry = _parse_occ_contract(sym)
-                    mult = 100.0
-                    q = cm["qty"]
-                    ep = cm["entry_price"]
-                    xp = cm["exit_price"]
-                    p_dt = cm["purchased_at"]
-                    s_dt = cm["sold_at"]
-                    trade_id = (
-                        str(cm["sell_order_id"])
-                        if cm["sell_order_id"]
-                        else f"{sym}@{s_dt.isoformat()}"
-                    )
-                    existing_closed = existing_by_tid.get(trade_id)
-                    existing_hist = (
-                        existing_closed.get("history") if existing_closed else []
-                    )
-                    opt_map = bars_by_sym.get(sym, {})
-                    c_marks_map = marks_by_sym.get(sym, {})
-                    stk_map = stock_bars_by_und.get(und, {})
-                    hist = self._fill_minute_gaps(
-                        existing_hist,
-                        p_dt,
-                        s_dt,
-                        ep,
-                        xp,
-                        q,
-                        mult,
-                        bar_prices_by_min=opt_map,
-                        stock_prices_by_min=stk_map,
-                        is_closed=True,
-                        live_marks_by_min=c_marks_map,
-                    )
-                    pre_hist = self._build_pre_entry_history(
-                        p_dt,
-                        ep,
-                        q,
-                        mult,
-                        opt_bars_by_min=opt_map,
-                        stk_bars_by_min=stk_map,
-                    ) or list((existing_closed or {}).get("pre_entry_history") or [])
-                    cost_b = round(ep * q * mult, 2)
-                    proceeds = round(xp * q * mult, 2)
-                    pnl_d = round(proceeds - cost_b, 2)
-                    pnl_p = round((pnl_d / cost_b) * 100.0, 2) if cost_b > 0 else 0.0
-                    ex_sell_snap = (
-                        dict(existing_closed.get("parms_snapshot"))
-                        if (existing_closed and isinstance(existing_closed.get("parms_snapshot"), dict))
-                        else None
-                    )
-                    ex_sell_snap_id = (
-                        (existing_closed.get("parms_snapshot_id") if existing_closed else None)
-                        or (ex_sell_snap.get("parms_snapshot_id") if ex_sell_snap else None)
-                    )
-                    ex_buy_snap = (
-                        dict(existing_closed.get("parms_snapshot_buy"))
-                        if (existing_closed and isinstance(existing_closed.get("parms_snapshot_buy"), dict))
-                        else None
-                    )
-                    ex_buy_snap_id = (
-                        (existing_closed.get("parms_snapshot_buy_id") if existing_closed else None)
-                        or (ex_buy_snap.get("parms_snapshot_id") if ex_buy_snap else None)
-                    )
-                    if ex_sell_snap is None and not ex_sell_snap_id:
-                        rec_sell_snap = _resolve_parms_snapshot_for_timestamp(s_dt)
-                        if isinstance(rec_sell_snap, dict):
-                            ex_sell_snap = rec_sell_snap
-                            ex_sell_snap_id = rec_sell_snap.get("parms_snapshot_id")
-                    if ex_buy_snap is None and not ex_buy_snap_id:
-                        rec_buy_snap = _resolve_parms_snapshot_for_timestamp(p_dt)
-                        if isinstance(rec_buy_snap, dict):
-                            ex_buy_snap = rec_buy_snap
-                            ex_buy_snap_id = rec_buy_snap.get("parms_snapshot_id")
-                    rec = {
-                        "trade_id": trade_id,
-                        "contract": sym,
-                        "underlying": und,
-                        "is_option": True,
-                        "right": right,
-                        "strike": strike,
-                        "expiry": expiry,
-                        "qty": (
-                            int(round(q)) if abs(q - round(q)) < 1e-6 else round(q, 4)
-                        ),
-                        "multiplier": mult,
-                        "entry_price": round(ep, 4),
-                        "exit_price": round(xp, 4),
-                        "cost_basis": cost_b,
-                        "proceeds": proceeds,
-                        "total_pnl_dollars": pnl_d,
-                        "total_pnl_pct": pnl_p,
-                        "purchased_at_utc": p_dt.isoformat(),
-                        "sold_at_utc": s_dt.isoformat(),
-                        "hold_minutes": round(
-                            max(0.0, (s_dt - p_dt).total_seconds() / 60.0), 2
-                        ),
-                        "buy_order_id": (
-                            str(cm["buy_order_id"]) if cm["buy_order_id"] else None
-                        ),
-                        "sell_order_id": (
-                            str(cm["sell_order_id"]) if cm["sell_order_id"] else None
-                        ),
-                        "reason": (
-                            existing_closed.get("reason") if existing_closed else None
-                        )
-                        or f"{active_provider_name}_closed_order",
-                        "dry_run": False,
-                        "history_source": (
-                            "backfilled" if (opt_map or c_marks_map) else "order_fills"
-                        ),
-                        "parms_snapshot_buy_id": ex_buy_snap_id,
-                        "parms_snapshot_buy": ex_buy_snap,
-                        "parms_snapshot_id": ex_sell_snap_id,
-                        "parms_snapshot": ex_sell_snap,
-                        "pre_entry_history": pre_hist,
-                        "history": hist,
-                    }
-                    if trade_id not in rebuilt_ids:
-                        rebuilt_ids.add(trade_id)
-                        rebuilt_closed.append(rec)
-
-                # Preserve any closed trades recorded live during this run that haven't appeared in broker orders yet
-                run_start = self._run_start_dt()
-                for prev_closed in self.closed_contracts:
-                    prev_tid = str(prev_closed.get("trade_id") or "")
-                    if not prev_tid or prev_tid in rebuilt_ids:
-                        continue
-                    prev_sold_dt = _opt_parse_utc(prev_closed.get("sold_at_utc"))
-                    if prev_sold_dt is not None and prev_sold_dt >= run_start:
-                        rebuilt_ids.add(prev_tid)
-                        rebuilt_closed.append(prev_closed)
-
-                rebuilt_closed.sort(
-                    key=lambda r: str(r.get("sold_at_utc") or ""), reverse=True
-                )
-                if len(rebuilt_closed) > self.MAX_CLOSED_TRADES:
-                    rebuilt_closed = rebuilt_closed[: self.MAX_CLOSED_TRADES]
-                self.closed_contracts = rebuilt_closed
-                self._closed_ids = {
-                    str(r.get("trade_id"))
-                    for r in self.closed_contracts
-                    if r.get("trade_id")
-                }
-
-                self.backfill_status = "completed"
-                self.backfill_last_utc = datetime.now(UTC).isoformat()
-                open_cnt = len(self.open_contracts)
-                closed_cnt = len(self.closed_contracts)
-
+            open_cnt, closed_cnt = _publish_closed_contracts(
+                bars_by_sym, marks_by_sym, stock_bars_by_und, mark_completed=True
+            )
             self._persist_option_prices_cache(force=True)
             logging.info(
                 "OPTION_HISTORY_BACKFILL status=completed open_contracts=%d closed_contracts=%d "
+                "orders=%d opexp_activities=%d fill_activities=%d expired_closed=%d "
                 "bar_symbols=%d mark_symbols=%d stock_symbols=%d "
                 "open_pos_files=%d open_pos_marks=%d open_seller_marks=%d open_cache_marks=%d",
                 open_cnt,
                 closed_cnt,
+                len(orders),
+                len(opexp_activities),
+                len(fill_activities),
+                expired_closed_count,
                 len(bars_by_sym),
                 len(marks_by_sym),
                 len(stock_bars_by_und),

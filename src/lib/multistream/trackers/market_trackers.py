@@ -247,13 +247,86 @@ class DailyRsi30Tracker:
 
         return [], None, "unavailable"
 
-    def seed_symbol_sync(self, symbol, ref_dt=None):
-        """Seed or refresh prior-day Wilder(30) baseline for one symbol."""
-        sym = str(symbol or "").strip().upper()
-        if not sym:
-            return None
-        today_ny = as_utc(ref_dt or datetime.now(UTC)).astimezone(MARKET_TZ).date()
-        closes, last_prior_date, source = self._fetch_daily_bars_sync(sym, today_ny)
+    def _fetch_daily_bars_batch_sync(self, symbols, today_ny):
+        """Batch-fetch completed daily closes strictly before today_ny (Alpaca batch primary, single/yfinance fallback)."""
+        target_syms = list(
+            dict.fromkeys(str(s or "").strip().upper() for s in (symbols or []) if str(s or "").strip())
+        )
+        results = {}
+        remaining = list(target_syms)
+        client = self._get_alpaca_stock_client()
+        if client is not None and remaining:
+            feed_candidates = (
+                [_cfg.FEED] if _cfg.FEED == DataFeed.IEX else [_cfg.FEED, DataFeed.IEX]
+            )
+            now_utc = datetime.now(UTC)
+            start_dt = now_utc - timedelta(days=450)
+            for feed_cand in feed_candidates:
+                if not remaining:
+                    break
+                for idx in range(0, len(remaining), 50):
+                    chunk = remaining[idx : idx + 50]
+                    try:
+                        req = StockBarsRequest(
+                            symbol_or_symbols=chunk,
+                            timeframe=TimeFrame.Day,
+                            start=start_dt,
+                            end=now_utc,
+                            feed=feed_cand,
+                        )
+                        bars_resp = client.get_stock_bars(req)
+                        data_map = getattr(bars_resp, "data", None)
+                        for sym in chunk:
+                            bar_list = []
+                            if isinstance(data_map, dict):
+                                bar_list = list(data_map.get(sym) or [])
+                            elif isinstance(bars_resp, dict):
+                                bar_list = list(bars_resp.get(sym) or [])
+                            else:
+                                try:
+                                    bar_list = list(bars_resp[sym] or [])
+                                except Exception:
+                                    bar_list = []
+                            closes = []
+                            last_prior_date = None
+                            for b in sorted(
+                                bar_list, key=lambda x: getattr(x, "timestamp", now_utc)
+                            ):
+                                ts = getattr(b, "timestamp", None)
+                                c_val = getattr(b, "close", None)
+                                if ts is None or c_val is None:
+                                    continue
+                                b_date = as_utc(ts).astimezone(MARKET_TZ).date()
+                                if b_date < today_ny:
+                                    closes.append(float(c_val))
+                                    last_prior_date = b_date
+                            if len(closes) >= self.PERIOD + 1:
+                                results[sym] = (closes, last_prior_date, "alpaca_1d")
+                    except Exception as exc:
+                        logging.warning(
+                            "RSI_30D_ALPACA_BATCH_FAILED symbols=%s feed=%s error_type=%s detail=%s",
+                            ",".join(chunk),
+                            getattr(feed_cand, "value", feed_cand),
+                            type(exc).__name__,
+                            exc,
+                        )
+                remaining = [s for s in remaining if s not in results]
+
+        for sym in remaining:
+            try:
+                results[sym] = self._fetch_daily_bars_sync(sym, today_ny)
+            except Exception as exc:
+                logging.warning(
+                    "RSI_30D_SEED_ERROR symbol=%s error_type=%s detail=%s",
+                    sym,
+                    type(exc).__name__,
+                    exc,
+                )
+                results[sym] = ([], None, "unavailable")
+        return results
+
+    def _store_seed_baseline(self, sym, today_ny, closes, last_prior_date, source):
+        """Compute Wilder(30) baseline from closes and persist thread-safe state."""
         baseline = self.compute_wilder_baseline(closes, period=self.PERIOD)
         with self._lock:
             self._last_seed_attempt[sym] = (today_ny, datetime.now(UTC))
@@ -290,6 +363,15 @@ class DailyRsi30Tracker:
         )
         return state
 
+    def seed_symbol_sync(self, symbol, ref_dt=None):
+        """Seed or refresh prior-day Wilder(30) baseline for one symbol."""
+        sym = str(symbol or "").strip().upper()
+        if not sym:
+            return None
+        today_ny = as_utc(ref_dt or datetime.now(UTC)).astimezone(MARKET_TZ).date()
+        closes, last_prior_date, source = self._fetch_daily_bars_sync(sym, today_ny)
+        return self._store_seed_baseline(sym, today_ny, closes, last_prior_date, source)
+
     async def seed_all(self, symbols):
         """Always pre-seed 30-day daily Wilder baselines for all configured symbols."""
         unique_syms = list(dict.fromkeys(str(s or "").strip().upper() for s in (symbols or []) if s))
@@ -303,10 +385,20 @@ class DailyRsi30Tracker:
         )
 
         def _seed_batch():
+            today_ny = datetime.now(UTC).astimezone(MARKET_TZ).date()
+            batch_data = self._fetch_daily_bars_batch_sync(unique_syms, today_ny)
             ok = 0
             for sym in unique_syms:
                 try:
-                    if self.seed_symbol_sync(sym) is not None:
+                    closes, last_prior_date, source = batch_data.get(
+                        sym, ([], None, "unavailable")
+                    )
+                    if (
+                        self._store_seed_baseline(
+                            sym, today_ny, closes, last_prior_date, source
+                        )
+                        is not None
+                    ):
                         ok += 1
                 except Exception as exc:
                     logging.warning(

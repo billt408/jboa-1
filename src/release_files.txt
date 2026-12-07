@@ -7,6 +7,57 @@
 #   [vX.Y.Z] YYYY-MM-DD
 #   relative/path/to/file
 
+[v0.1.143] 2026-12-07
+multiStreamRSI.py
+lib/multistream/web/admin_server.py
+docs/UI_STYLE_GUIDE.md
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+README.md
+
+[v0.1.142] 2026-12-07
+multiStreamRSI.py
+lib/multistream/templates/static/analytics_modals.js
+docs/CHANGELOG.md
+
+[v0.1.141] 2026-12-07
+multiStreamRSI.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/analytics_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.140] 2026-12-07
+multiStreamRSI.py
+lib/multistream/engine/providers.py
+lib/multistream/trackers/market_trackers.py
+docs/TRADING_ALGORITHMS_AND_RISK.md
+docs/CHANGELOG.md
+
+[v0.1.139] 2026-12-07
+multiStreamRSI.py
+lib/multistream/trackers/history_backfill.py
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.138] 2026-12-07
+multiStreamRSI.py
+lib/multistream/templates/static/trade_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.137] 2026-12-07
+multiStreamRSI.py
+lib/multistream/trackers/history_backfill.py
+lib/multistream/trackers/history_tracker.py
+lib/multistream/analytics/ratchet_analysis.py
+lib/multistream/analytics/day_analysis.py
+lib/multistream/analytics/buy_analysis.py
+lib/multistream/analytics/strike_analysis.py
+lib/multistream/templates/static/trade_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
 [v0.1.136] 2026-12-07
 multiStreamRSI.py
 lib/multistream/analytics/option_logs.py

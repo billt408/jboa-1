@@ -203,6 +203,7 @@ class ProviderRouter:
         self._tt_token_lock = asyncio.Lock()
         self.session = None
         self._initial_warmup_done = False
+        self._started_at_mono = time.monotonic()
         if provider == "ALPACA":
             self.historical = StockHistoricalDataClient(
                 credentials["alpaca_key"], credentials["alpaca_secret"]
@@ -269,11 +270,10 @@ class ProviderRouter:
         timeout = aiohttp.ClientTimeout(total=30, connect=10)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             self.session = session
-            # Ensure RSI state is warmed up before live streaming starts (skips if
-            # main() already warmed this router and trackers are converged).
-            needs_warmup = (not self._initial_warmup_done) or any(
-                t.average_gain is None for t in self.trackers.values()
-            )
+            # Ensure RSI state is warmed up before live streaming starts; do not
+            # re-run full 28-symbol warmup if startup warmup already ran once
+            # (e.g., when a thinly-traded symbol returned < 15 warmup bars).
+            needs_warmup = not self._initial_warmup_done
             if needs_warmup and _cfg.RSI_WARMUP_SESSIONS > 0:
                 await self.warmup()
             collector = {
@@ -287,6 +287,8 @@ class ProviderRouter:
                 asyncio.create_task(self.consume()),
                 asyncio.create_task(collector()),
             ]
+            if self.provider == "TASTYTRADE":
+                tasks.append(asyncio.create_task(self._tastytrade_rth_catchup_loop()))
             try:
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
@@ -620,20 +622,31 @@ class ProviderRouter:
                 grouped = {}
                 sym_list = list(self.symbols)
                 chunk_size = 10
-                for start_idx in range(0, len(sym_list), chunk_size):
-                    chunk = sym_list[start_idx : start_idx + chunk_size]
-                    chunk_res = None
+                chunks = [
+                    sym_list[start_idx : start_idx + chunk_size]
+                    for start_idx in range(0, len(sym_list), chunk_size)
+                ]
+                try:
+                    await self._tastytrade_get_quote_token()
+                except FatalProviderError:
+                    raise
+                except Exception as exc:
+                    self.logger.warning(
+                        "RSI_WARMUP_TOKEN_WARN provider=%s error_type=%s",
+                        self.provider,
+                        type(exc).__name__,
+                    )
+
+                async def _fetch_warmup_chunk(chunk):
                     for attempt in range(2):
                         try:
-                            async with self.history_lock:
-                                chunk_res = await self._dxlink_fetch_candles_batch(
-                                    chunk,
-                                    fetch_start,
-                                    seed_end,
-                                    idle_timeout=4.0,
-                                    overall_timeout=max(30.0, len(chunk) * 3.5),
-                                )
-                            break
+                            return await self._dxlink_fetch_candles_batch(
+                                chunk,
+                                fetch_start,
+                                seed_end,
+                                idle_timeout=4.0,
+                                overall_timeout=max(30.0, len(chunk) * 3.5),
+                            )
                         except FatalProviderError:
                             raise
                         except Exception as exc:
@@ -646,6 +659,22 @@ class ProviderRouter:
                                 ",".join(chunk),
                                 type(exc).__name__,
                             )
+                            logging.warning(
+                                "RSI_WARMUP_SKIP provider=%s symbols=%s error_type=%s",
+                                self.provider,
+                                ",".join(chunk),
+                                type(exc).__name__,
+                            )
+                    return {}
+
+                async with self.history_lock:
+                    chunk_results = await asyncio.gather(
+                        *(_fetch_warmup_chunk(ch) for ch in chunks),
+                        return_exceptions=True,
+                    )
+                for chunk_res in chunk_results:
+                    if isinstance(chunk_res, FatalProviderError):
+                        raise chunk_res
                     if isinstance(chunk_res, dict):
                         grouped.update(chunk_res)
                 for symbol in self.symbols:
@@ -674,6 +703,7 @@ class ProviderRouter:
                         applied_total,
                         last_bar_str,
                     )
+                    await asyncio.sleep(0)
                 self._initial_warmup_done = True
                 return
 
@@ -695,6 +725,12 @@ class ProviderRouter:
                             await asyncio.sleep(1.0)
                             continue
                         self.logger.warning(
+                            "RSI_WARMUP_SKIP provider=%s symbol=%s error_type=%s",
+                            self.provider,
+                            symbol,
+                            type(exc).__name__,
+                        )
+                        logging.warning(
                             "RSI_WARMUP_SKIP provider=%s symbol=%s error_type=%s",
                             self.provider,
                             symbol,
@@ -733,41 +769,49 @@ class ProviderRouter:
                     applied_total,
                     last_bar_str,
                 )
+                await asyncio.sleep(0)
             self._initial_warmup_done = True
         finally:
             if temp_session is not None:
                 self.session = None
                 await temp_session.close()
 
-    async def recover(self, symbol, through):
+    def _recover_bounds(self, symbol, through):
+        """Return (start_utc, end_utc) needed to recover missing same-day bars, or None."""
         through = minute_utc(through)
         day = through.astimezone(MARKET_TZ).date()
         bounds = session_bounds(day)
         if bounds is None:
-            return
+            return None
         rth_open, closing = bounds
         if _tu.RSI_SESSION_MODE == "extended":
             ext = extended_bounds(day)
             session_start = ext[0] if ext is not None else rth_open
-            tracker = self.trackers.get(symbol)
-            last_ts = (
-                as_utc(tracker.last_timestamp)
-                if (tracker and tracker.last_timestamp)
-                else None
-            )
-            start = (
-                max(session_start, last_ts + MINUTE)
-                if (last_ts is not None and last_ts.astimezone(MARKET_TZ).date() == day)
-                else session_start
-            )
-            end = min(through, closing, minute_utc(datetime.now(UTC)))
         else:
-            start = rth_open
-            end = min(through, closing, minute_utc(datetime.now(UTC)))
+            session_start = rth_open
+        tracker = self.trackers.get(symbol)
+        last_ts = (
+            as_utc(tracker.last_timestamp)
+            if (tracker and tracker.last_timestamp)
+            else None
+        )
+        start = (
+            max(session_start, last_ts + MINUTE)
+            if (last_ts is not None and last_ts.astimezone(MARKET_TZ).date() == day)
+            else session_start
+        )
+        end = min(through, closing, minute_utc(datetime.now(UTC)))
         if self.coordinator.last_finalized is not None:
             start = max(start, self.coordinator.last_finalized + MINUTE)
         if start >= end:
+            return None
+        return start, end
+
+    async def recover(self, symbol, through):
+        bounds = self._recover_bounds(symbol, through)
+        if bounds is None:
             return
+        start, end = bounds
         async with self.history_lock:
             bars = await self.fetch_history(symbol, start, end)
         accepted = 0
@@ -786,15 +830,116 @@ class ProviderRouter:
             end.isoformat(),
         )
 
+    async def _recover_tastytrade_batch(self, items):
+        """Batch-recover all pending Tastytrade symbol requests in minimal DXLink sockets."""
+        per_symbol = {}
+        for symbol, through in items:
+            bounds = self._recover_bounds(symbol, through)
+            if bounds is None:
+                continue
+            start, end = bounds
+            prev = per_symbol.get(symbol)
+            if prev is None:
+                per_symbol[symbol] = (start, end)
+            else:
+                per_symbol[symbol] = (min(prev[0], start), max(prev[1], end))
+        if not per_symbol:
+            return
+
+        sym_list = list(per_symbol.keys())
+        min_start = min(b[0] for b in per_symbol.values())
+        max_end = max(b[1] for b in per_symbol.values())
+        if min_start >= max_end:
+            return
+
+        chunk_size = 14
+        chunks = [sym_list[i : i + chunk_size] for i in range(0, len(sym_list), chunk_size)]
+        grouped = {}
+        async with self.history_lock:
+            chunk_results = await asyncio.gather(
+                *(
+                    self._dxlink_fetch_candles_batch(
+                        ch,
+                        min_start,
+                        max_end,
+                        idle_timeout=2.5,
+                        overall_timeout=max(20.0, len(ch) * 2.0),
+                    )
+                    for ch in chunks
+                ),
+                return_exceptions=True,
+            )
+        first_err = None
+        for res in chunk_results:
+            if isinstance(res, FatalProviderError):
+                raise res
+            if isinstance(res, Exception):
+                if first_err is None:
+                    first_err = res
+            elif isinstance(res, dict):
+                grouped.update(res)
+
+        total_accepted = 0
+        total_received = 0
+        for symbol, (start, end) in per_symbol.items():
+            bars = grouped.get(symbol, [])
+            total_received += len(bars)
+            for bar in sorted(bars, key=lambda item: item.timestamp):
+                timestamp = as_utc(bar.timestamp)
+                if start <= timestamp < end and session_allowed(timestamp):
+                    total_accepted += self.coordinator.submit(
+                        self.provider, symbol, timestamp, bar.close, source="REST_BACKFILL"
+                    )
+        self.logger.info(
+            "BACKFILL_BATCH provider=%s symbols=%d received=%d accepted=%d start=%s end=%s",
+            self.provider,
+            len(per_symbol),
+            total_received,
+            total_accepted,
+            min_start.isoformat(),
+            max_end.isoformat(),
+        )
+        if first_err is not None and total_received == 0:
+            raise first_err
+
     async def consume(self):
-        """Serialized recovery worker; streaming events bypass this queue."""
+        """Recovery worker; batches Tastytrade DXLink recovery and serializes HTTP providers."""
         while True:
-            symbol, through = await self.history_requests.get()
+            first = await self.history_requests.get()
+            if self.provider == "TASTYTRADE":
+                batch = [first]
+                while len(batch) < 100:
+                    try:
+                        batch.append(self.history_requests.get_nowait())
+                    except asyncio.QueueEmpty:
+                        break
+                try:
+                    await self._recover_tastytrade_batch(batch)
+                except (FatalProviderError, asyncio.CancelledError):
+                    raise
+                except Exception as exc:
+                    syms_preview = ",".join(dict.fromkeys(sym for sym, _ in batch))[:80]
+                    self.logger.warning(
+                        "RECOVERY_FAILED symbols=%s error_type=%s",
+                        syms_preview,
+                        type(exc).__name__,
+                    )
+                    logging.warning(
+                        "RECOVERY_FAILED provider=%s symbols=%s error_type=%s",
+                        self.provider,
+                        syms_preview,
+                        type(exc).__name__,
+                    )
+                finally:
+                    for key in batch:
+                        self.recovery_pending.discard(key)
+                        self.history_requests.task_done()
+                continue
+
+            symbol, through = first
             try:
                 await self.recover(symbol, through)
-            except FatalProviderError:
-                raise
-            except asyncio.CancelledError:
+            except (FatalProviderError, asyncio.CancelledError):
                 raise
             except Exception as exc:
                 self.logger.warning(
@@ -1347,8 +1492,10 @@ class ProviderRouter:
         field_order = ["eventSymbol", "time", "close", "eventFlags"]
         completed_syms = set()
         target_set = set(target_syms)
-        deadline = time.monotonic() + float(overall_timeout)
-        last_activity = time.monotonic()
+        start_mono = time.monotonic()
+        deadline = start_mono + float(overall_timeout)
+        last_activity = start_mono
+        auth_attempts = 0
 
         async with self.session.ws_connect(
             dxlink_url, heartbeat=20, max_msg_size=16 * 1024 * 1024
@@ -1366,15 +1513,23 @@ class ProviderRouter:
             subscribed = False
 
             while time.monotonic() < deadline:
+                now_mono = time.monotonic()
+                if not channel_opened and (now_mono - start_mono) >= 12.0:
+                    self._tt_quote_cache = None
+                    raise asyncio.TimeoutError("DXLink history channel open timeout")
                 wait_for = min(
-                    float(idle_timeout), max(0.05, deadline - time.monotonic())
+                    float(idle_timeout), max(0.05, deadline - now_mono)
                 )
                 try:
                     msg = await ws.receive(timeout=wait_for)
                 except asyncio.TimeoutError:
+                    now_mono = time.monotonic()
+                    if not channel_opened and (now_mono - start_mono) >= 12.0:
+                        self._tt_quote_cache = None
+                        raise asyncio.TimeoutError("DXLink history channel open timeout") from None
                     if (
                         subscribed
-                        and (time.monotonic() - last_activity) >= idle_timeout
+                        and (now_mono - last_activity) >= idle_timeout
                     ):
                         break
                     continue
@@ -1399,6 +1554,15 @@ class ProviderRouter:
                 if ftype == "AUTH_STATE":
                     state = str(frame.get("state") or "").upper()
                     if state == "UNAUTHORIZED":
+                        if auth_attempts >= 2:
+                            self._tt_quote_cache = None
+                            raise ConnectionError("DXLink history auth rejected")
+                        if auth_attempts == 1:
+                            self._tt_quote_cache = None
+                            _, quote_token = await self._tastytrade_get_quote_token(
+                                force_refresh=True
+                            )
+                        auth_attempts += 1
                         await ws.send_json(
                             {"type": "AUTH", "channel": 0, "token": quote_token}
                         )
@@ -1489,13 +1653,109 @@ class ProviderRouter:
             for sym, candles in out.items()
         }
 
+    async def _tastytrade_rth_catchup_loop(self):
+        """Fetch missed closed RTH minutes via historical DXLink WS #1 if streaming WS #2 is disconnected."""
+        last_attempt_mono = 0.0
+        last_recovered_min = None
+        while True:
+            try:
+                await asyncio.sleep(5.0)
+                if self.session is None or self.provider != "TASTYTRADE":
+                    continue
+                if self.coordinator.connected.get(self.provider):
+                    continue
+                if (time.monotonic() - self._started_at_mono) < 8.0:
+                    continue
+                now_utc = datetime.now(UTC)
+                now_min = minute_utc(now_utc)
+                if not regular_session(now_min):
+                    continue
+                pending_min = self.coordinator.next_minute
+                if not regular_session(pending_min):
+                    continue
+                # Wait past normal settling floor so any imminent live tick arrives first,
+                # yet act BEFORE the finalization deadline if connected stays False.
+                early_grace = min(2.5, max(0.5, float(self.coordinator.delay) * 0.25))
+                if now_utc < pending_min + MINUTE + timedelta(seconds=early_grace):
+                    continue
+                now_mono = time.monotonic()
+                if last_recovered_min == pending_min and (now_mono - last_attempt_mono) < 20.0:
+                    continue
+                if (now_mono - last_attempt_mono) < 12.0:
+                    continue
+
+                last_attempt_mono = now_mono
+                last_recovered_min = pending_min
+                end_utc = now_min + MINUTE
+                if end_utc <= pending_min:
+                    end_utc = pending_min + MINUTE
+
+                chunk_size = 14
+                sym_list = list(self.symbols)
+                chunks = [sym_list[i : i + chunk_size] for i in range(0, len(sym_list), chunk_size)]
+                grouped = {}
+                async with self.history_lock:
+                    results = await asyncio.gather(
+                        *(
+                            self._dxlink_fetch_candles_batch(
+                                ch,
+                                pending_min,
+                                end_utc,
+                                idle_timeout=2.0,
+                                overall_timeout=10.0,
+                            )
+                            for ch in chunks
+                        ),
+                        return_exceptions=True,
+                    )
+                for res in results:
+                    if isinstance(res, dict):
+                        grouped.update(res)
+                accepted = 0
+                for sym in sym_list:
+                    for bar in sorted(grouped.get(sym, []), key=lambda b: b.timestamp):
+                        ts = as_utc(bar.timestamp)
+                        if pending_min <= ts < end_utc and session_allowed(ts):
+                            accepted += self.coordinator.submit(
+                                self.provider, sym, ts, bar.close, source="REST_BACKFILL"
+                            )
+                logging.warning(
+                    "TASTYTRADE_RTH_CATCHUP minute=%s symbols=%d accepted=%d",
+                    pending_min.isoformat(),
+                    len(sym_list),
+                    accepted,
+                )
+            except asyncio.CancelledError:
+                raise
+            except FatalProviderError as exc:
+                logging.warning(
+                    "TASTYTRADE_RTH_CATCHUP_AUTH_WARN detail=%s",
+                    str(exc)[:120],
+                )
+                await asyncio.sleep(30.0)
+            except Exception as exc:
+                logging.warning(
+                    "TASTYTRADE_RTH_CATCHUP_ERROR error_type=%s detail=%s",
+                    type(exc).__name__,
+                    str(exc)[:120],
+                )
+                await asyncio.sleep(15.0)
+
     async def run_tastytrade(self):
         """Dedicated aiohttp DXLink #2 persistent client streaming live Candle{=1m} closes."""
         delay = 1
         force_quote_refresh = False
+        consecutive_failures = 0
+
+        async def _recv_next(ws, iter_obj, timeout_s):
+            if hasattr(ws, "receive") and callable(ws.receive):
+                return await ws.receive(timeout=timeout_s)
+            return await asyncio.wait_for(iter_obj.__anext__(), timeout=timeout_s)
 
         while True:
             keepalive_task = None
+            channel_opened = False
+            saw_live_feed = False
             try:
                 dxlink_url, quote_token = await self._tastytrade_get_quote_token(
                     force_refresh=force_quote_refresh
@@ -1517,16 +1777,63 @@ class ProviderRouter:
                         }
                     )
                     keepalive_task = asyncio.create_task(self._dxlink_keepalive(ws))
-                    channel_opened = False
+                    connect_started_at = time.monotonic()
+                    last_frame_at = connect_started_at
+                    last_rth_feed_at = connect_started_at
+                    channel_opened_at = None
+                    auth_attempts = 0
+                    ws_iter = None if (hasattr(ws, "receive") and callable(ws.receive)) else ws.__aiter__()
 
-                    async for message in ws:
+                    while True:
+                        now_mono = time.monotonic()
+                        if now_mono - token_started_at >= 19 * 3600.0:
+                            force_quote_refresh = True
+                            self._tt_quote_cache = None
+                            self.logger.info("TASTYTRADE_WS_ROTATE age_hours>=19")
+                            logging.info("TASTYTRADE_WS_ROTATE provider=%s age_hours>=19", self.provider)
+                            break
+                        if not channel_opened and (now_mono - connect_started_at) >= 15.0:
+                            force_quote_refresh = True
+                            self._tt_quote_cache = None
+                            raise asyncio.TimeoutError("DXLink channel open timed out")
+                        if (now_mono - last_frame_at) >= 70.0:
+                            raise ConnectionError("DXLink read/keepalive timeout")
+                        if channel_opened and channel_opened_at is not None and (now_mono - channel_opened_at) >= 90.0:
+                            now_utc_chk = datetime.now(UTC)
+                            now_min_chk = minute_utc(now_utc_chk)
+                            if regular_session(now_min_chk):
+                                day_bounds = session_bounds(now_utc_chk.astimezone(MARKET_TZ).date())
+                                if (
+                                    day_bounds is not None
+                                    and now_utc_chk >= day_bounds[0] + timedelta(seconds=90)
+                                    and (now_mono - last_rth_feed_at) >= 90.0
+                                ):
+                                    force_quote_refresh = True
+                                    self._tt_quote_cache = None
+                                    self.logger.warning("TASTYTRADE_RTH_FEED_STALL idle_s>=90")
+                                    logging.warning(
+                                        "TASTYTRADE_RTH_FEED_STALL provider=%s idle_s>=90 reconnecting",
+                                        self.provider,
+                                    )
+                                    raise ConnectionError("DXLink RTH FEED_DATA stalled")
+
+                        try:
+                            message = await _recv_next(ws, ws_iter, 15.0)
+                        except StopAsyncIteration:
+                            break
+                        except asyncio.TimeoutError:
+                            continue
+
                         if message.type == aiohttp.WSMsgType.ERROR:
                             raise ConnectionError(
                                 "Tastytrade DXLink WebSocket transport failed"
                             )
+                        if message.type in {aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED}:
+                            break
                         if message.type != aiohttp.WSMsgType.TEXT:
                             continue
 
+                        last_frame_at = time.monotonic()
                         for line in message.data.splitlines():
                             if not line.strip():
                                 continue
@@ -1542,6 +1849,16 @@ class ProviderRouter:
                             if ftype == "AUTH_STATE":
                                 state = str(frame.get("state") or "").upper()
                                 if state == "UNAUTHORIZED":
+                                    if auth_attempts >= 2:
+                                        force_quote_refresh = True
+                                        self._tt_quote_cache = None
+                                        raise ConnectionError("DXLink quote token rejected")
+                                    if auth_attempts == 1:
+                                        self._tt_quote_cache = None
+                                        _, quote_token = await self._tastytrade_get_quote_token(
+                                            force_refresh=True
+                                        )
+                                    auth_attempts += 1
                                     await ws.send_json(
                                         {
                                             "type": "AUTH",
@@ -1562,6 +1879,8 @@ class ProviderRouter:
                                 ftype == "CHANNEL_OPENED" and frame.get("channel") == 1
                             ):
                                 channel_opened = True
+                                channel_opened_at = time.monotonic()
+                                last_rth_feed_at = channel_opened_at
                                 self.coordinator.set_connected(self.provider, True)
                                 now_utc = datetime.now(UTC)
                                 for symbol in self.symbols:
@@ -1579,7 +1898,7 @@ class ProviderRouter:
                                     {
                                         "type": "FEED_SETUP",
                                         "channel": 1,
-                                        "acceptAggregationPeriod": 1.0,
+                                        "acceptAggregationPeriod": 0.0,
                                         "acceptDataFormat": "COMPACT",
                                         "acceptEventFields": {
                                             "Candle": [
@@ -1605,10 +1924,18 @@ class ProviderRouter:
                                         ],
                                     }
                                 )
+                                delay = 1
+                                consecutive_failures = 0
                                 self.logger.info(
                                     "CONNECTED provider=%s env=prod symbols=%s from_utc=%s",
                                     self.provider,
                                     self.symbols,
+                                    recent_floor.isoformat(),
+                                )
+                                logging.info(
+                                    "CONNECTED provider=%s env=prod symbols=%d from_utc=%s",
+                                    self.provider,
+                                    len(self.symbols),
                                     recent_floor.isoformat(),
                                 )
                             elif ftype == "FEED_CONFIG" and frame.get("channel") == 1:
@@ -1618,6 +1945,7 @@ class ProviderRouter:
                                 ):
                                     field_order = list(ev_fields["Candle"])
                             elif ftype == "FEED_DATA" and frame.get("channel") == 1:
+                                last_rth_feed_at = time.monotonic()
                                 events = self._dxlink_parse_candle_data(
                                     frame.get("data"), field_order
                                 )
@@ -1638,6 +1966,7 @@ class ProviderRouter:
                                         and dt <= self.coordinator.last_finalized
                                     ):
                                         continue
+                                    saw_live_feed = True
                                     now_bar_utc = datetime.now(UTC)
                                     if now_bar_utc < dt + MINUTE:
                                         # Developing intra-minute candle: submit as 'tick' so the
@@ -1654,6 +1983,7 @@ class ProviderRouter:
                                     else:
                                         self.enqueue(base_sym, "bar", Bar(dt, price))
                                 delay = 1
+                                consecutive_failures = 0
                             elif ftype == "ERROR":
                                 safe = sanitize_provider_event(
                                     frame, secrets=tuple(self.credentials.values())
@@ -1666,6 +1996,11 @@ class ProviderRouter:
                                     self.provider,
                                     details,
                                 )
+                                logging.warning(
+                                    "WS_CONTROL provider=%s payload=%s",
+                                    self.provider,
+                                    details,
+                                )
                                 err_lower = str(
                                     frame.get("message") or frame.get("error") or ""
                                 ).lower()
@@ -1673,6 +2008,7 @@ class ProviderRouter:
                                     "token" in err_lower
                                     or "auth" in err_lower
                                     or "unauth" in err_lower
+                                    or not channel_opened
                                 ):
                                     force_quote_refresh = True
                                     self._tt_quote_cache = None
@@ -1680,20 +2016,34 @@ class ProviderRouter:
                             elif ftype == "KEEPALIVE":
                                 continue
 
-                        # Rotate DXLink session cleanly before the 24h quote token expires
-                        if time.monotonic() - token_started_at >= 19 * 3600.0:
-                            force_quote_refresh = True
-                            break
-
+                    if not channel_opened:
+                        force_quote_refresh = True
+                        self._tt_quote_cache = None
+                        consecutive_failures += 1
+                    else:
+                        if not saw_live_feed and regular_session(minute_utc(datetime.now(UTC))):
+                            consecutive_failures += 1
                     self.logger.warning("DISCONNECTED; recovering on reconnect")
+                    logging.warning(
+                        "DISCONNECTED provider=%s channel_opened=%s; recovering on reconnect",
+                        self.provider,
+                        channel_opened,
+                    )
             except asyncio.CancelledError:
                 raise
             except aiohttp.WSServerHandshakeError as exc:
-                if exc.status in {401, 403}:
+                consecutive_failures += 1
+                if exc.status in {401, 403} or consecutive_failures >= 2:
                     force_quote_refresh = True
                     self._tt_quote_cache = None
+                if exc.status in {401, 403}:
                     self.logger.warning(
                         "TASTYTRADE_WS_AUTH_RETRY status=%s", exc.status
+                    )
+                    logging.warning(
+                        "TASTYTRADE_WS_AUTH_RETRY provider=%s status=%s",
+                        self.provider,
+                        exc.status,
                     )
                 else:
                     self.logger.warning(
@@ -1701,18 +2051,38 @@ class ProviderRouter:
                         type(exc).__name__,
                         exc.status,
                     )
+                    if consecutive_failures == 1 or consecutive_failures % 5 == 0:
+                        logging.warning(
+                            "WS_RETRY provider=%s error_type=%s status=%s attempt=%d",
+                            self.provider,
+                            type(exc).__name__,
+                            exc.status,
+                            consecutive_failures,
+                        )
             except (
                 aiohttp.ClientError,
                 asyncio.TimeoutError,
                 ConnectionError,
                 RuntimeError,
             ) as exc:
+                consecutive_failures += 1
+                if (not channel_opened) or consecutive_failures >= 2:
+                    force_quote_refresh = True
+                    self._tt_quote_cache = None
                 self.logger.warning(
                     "WS_RETRY provider=%s error_type=%s detail=%s",
                     self.provider,
                     type(exc).__name__,
                     str(exc)[:120],
                 )
+                if consecutive_failures == 1 or consecutive_failures % 5 == 0:
+                    logging.warning(
+                        "WS_RETRY provider=%s error_type=%s detail=%s attempt=%d",
+                        self.provider,
+                        type(exc).__name__,
+                        str(exc)[:120],
+                        consecutive_failures,
+                    )
             finally:
                 self.coordinator.set_connected(self.provider, False)
                 if keepalive_task is not None:

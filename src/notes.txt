@@ -294,6 +294,8 @@ any sections and/or keys in that are in the lib/parms.ini.redacted.jboa but not 
 the goal is to have the lib/parms.ini.combined.jboa file look identical to the lib/parms.ini file while using key values from the lib/parms.ini.redacted.jboa file
 I have redacted the sensitive data with a value like **** in parms.ini
 
+
+=====================
 gemma3:4b
 ollama pull gemma3:4b
 python3 -m venv ~/.aider-venv
@@ -331,3 +333,19 @@ EOF
 
 sudo systemctl daemon-reload
 sudo systemctl restart ollama
+
+12/7/2026
+We have 64GB on the homelab NUC machine
+To allow Ollama to hold up to 3 models in memory simultaneously without unloading them when chaining prompts:bash
+sudo systemctl edit ollama
+
+Add under [Service]:ini
+[Service]
+Environment="OLLAMA_MAX_LOADED_MODELS=3"
+Environment="OLLAMA_KEEP_ALIVE=24h"
+
+
+Then apply:bash
+sudo systemctl daemon-reload && sudo systemctl restart ollama
+
+=======================
