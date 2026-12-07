@@ -724,6 +724,12 @@ except ValueError:
 OPTIONS_ONLY = os.getenv(
     "OPTIONS_ONLY", os.getenv("OPTION_SELL_OPTIONS_ONLY", "true")
 ).strip().lower() in {"1", "true", "yes"}
+_env_hide_legacy_main_pnl = os.getenv("HIDE_LEGACY_MAIN_PNL", "").strip().lower()
+HIDE_LEGACY_MAIN_PNL = (
+    _env_hide_legacy_main_pnl in {"1", "true", "yes"}
+    if _env_hide_legacy_main_pnl != ""
+    else True
+)
 
 DASHBOARD_HOST = os.getenv("DASHBOARD_HOST", os.getenv("ADMIN_HOST", "0.0.0.0"))
 DASHBOARD_PORT = int(os.getenv("DASHBOARD_PORT", os.getenv("ADMIN_PORT", "5001")))
@@ -894,7 +900,7 @@ def _apply_ini_feature_settings(cfg):
     """Load [general], [market_signal_providers], [kinematics], [option_trading], [option_buyer], [option_seller], [chart_capture], [dashboard], [webhook], and [tastytrade_api] overrides from lib/parms.ini."""
     global DISPLAY_TIMEZONE_SETTING, DISPLAY_TZ, DISPLAY_TZ_IANA, INSTANCE_OWNER
     global NASDAQ_MUST_BE_POSITIVE, NASDAQ_SYMBOL
-    global RSI_30D_ENABLED, RSI_30D_MIN, OPTIONS_ONLY
+    global RSI_30D_ENABLED, RSI_30D_MIN, OPTIONS_ONLY, HIDE_LEGACY_MAIN_PNL
     global PROVIDER_PRIORITY
     global OPTION_CHAIN_PROVIDER, OPTION_TRANSACTION_PROVIDER
     global OPTION_CHAIN_RSI_COOLDOWN_SECONDS, OPTION_CHAIN_PACING_SECONDS
@@ -1003,6 +1009,9 @@ def _apply_ini_feature_settings(cfg):
             else True
         )
     OPTION_SELL_OPTIONS_ONLY = OPTIONS_ONLY
+    HIDE_LEGACY_MAIN_PNL = _ini_bool(
+        cfg, "general", "hide_legacy_main_pnl", "HIDE_LEGACY_MAIN_PNL", True
+    )
 
     if cfg.has_option("general", "history_max_bars"):
         HISTORY_MAX_BARS = _ini_int(
@@ -2367,7 +2376,7 @@ def _apply_ini_feature_settings(cfg):
         "sl_enabled=%s sl_pct=%.2f%% sl_mins=%d sl_hard=%.2f%% open_capture=%s dyn_rules=%s dyn_tiers=%s dyn_be=%.1f%% dyn_vol=%s "
         "eod_flatten=%s(%s,mkt=%s,hold>=%.1f%%) sell_lmt_cancel=%ds fast_pnl_exit=%s stagnant=%s(%dm,[%.1f%%..%.1f%%],vel<=0=%s) "
         "chart_capture=%s chart_dir=%s chart_bars=%d chart_size=%dx%d chart_stale=%ds "
-        "ssl_enabled=%s ssl_mode=%s auth_active=%s auth_ttl=%dh idle_timeout=%dm strike_analyzer=%s findbest=%s analyze_day=%s",
+        "ssl_enabled=%s ssl_mode=%s auth_active=%s auth_ttl=%dh idle_timeout=%dm strike_analyzer=%s findbest=%s analyze_day=%s hide_legacy_main_pnl=%s",
         INSTANCE_OWNER or "unset",
         DISPLAY_TIMEZONE_SETTING,
         DISPLAY_TZ_IANA,
@@ -2472,6 +2481,7 @@ def _apply_ini_feature_settings(cfg):
         STRIKE_ANALYZER_ENABLED,
         FINDBEST_ENABLED,
         ANALYZE_DAY_ENABLED,
+        HIDE_LEGACY_MAIN_PNL,
     )
     sync_config_mirrors()
     _persist_full_parms_snapshot(cfg=cfg)
@@ -2828,6 +2838,7 @@ _SYNCED_CONFIG_NAMES: tuple[str, ...] = (
     "EARLY_FINALIZE_QUORUM_PCT",
     "FEED",
     "FINDBEST_ENABLED",
+    "HIDE_LEGACY_MAIN_PNL",
     "HISTORY_MAX_BARS",
     "INSTANCE_OWNER",
     "KINEMATICS_HISTORY_MAX_BARS",

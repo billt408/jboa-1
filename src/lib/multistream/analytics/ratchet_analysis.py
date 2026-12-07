@@ -489,6 +489,7 @@ def _simulate_ratchet_trajectory(
 
         if collect_cloud and idx > 0 and running_peak > 0.0:
             cloud_samples.append({
+                "traj_id": traj.get("id"),
                 "contract": traj.get("contract"),
                 "underlying": traj.get("underlying"),
                 "source_kind": traj.get("source_kind"),
@@ -845,12 +846,8 @@ def _collect_trades_and_all_contract_trajectories(
         })
 
     overall_date_bounds = {
-        "min_date": (min_summary_day if scope == "all_contract_data" else min_buy_day).isoformat()
-        if (min_summary_day if scope == "all_contract_data" else min_buy_day) is not None
-        else None,
-        "max_date": (max_summary_day if scope == "all_contract_data" else max_sell_day).isoformat()
-        if (max_summary_day if scope == "all_contract_data" else max_sell_day) is not None
-        else None,
+        "min_date": min_buy_day.isoformat() if min_buy_day is not None else None,
+        "max_date": max_sell_day.isoformat() if max_sell_day is not None else None,
         "total_closed_trades": len(closed_with_days),
     }
 
@@ -986,7 +983,9 @@ def _collect_trades_and_all_contract_trajectories(
 
     if scope == "all_contract_data":
         now_utc = datetime.now(UTC)
-        # 2. Open positions entered in [start_d, end_d]
+        end_utc_bound = datetime.combine(end_d, datetime.max.time(), tzinfo=MARKET_TZ).astimezone(UTC)
+        eval_end_utc = min(now_utc, end_utc_bound)
+        # 2. Open positions entered in [start_d, end_d] (marks strictly bounded to <= eval_end_utc)
         for rec, b_day in range_open:
             con_u = str(rec.get("contract") or "").strip().upper()
             und_u = str(rec.get("underlying") or "").strip().upper()
@@ -998,19 +997,25 @@ def _collect_trades_and_all_contract_trajectories(
             if not con_u or b_dt is None or ep is None or ep <= 0:
                 continue
             b_dt = as_utc(b_dt)
+            if b_dt > eval_end_utc:
+                continue
             pts = _build_trade_points_fast(
                 rec=rec,
                 con_u=con_u,
                 und_u=und_u,
                 entry_price=float(ep),
                 buy_dt=b_dt,
-                sell_dt=now_utc,
+                sell_dt=eval_end_utc,
                 chain_snaps=con_snapshots.get(con_u) or [],
                 kin_index=kin_index,
             )
             if len(pts) < 2:
                 continue
-            xp = _opt_safe_float(rec.get("current_price"), None) or pts[-1]["price"]
+            use_live_mark = end_utc_bound >= now_utc
+            xp = (
+                (_opt_safe_float(rec.get("current_price"), None) if use_live_mark else None)
+                or pts[-1]["price"]
+            )
             q = max(1, int(_opt_safe_float(rec.get("qty"), 1.0) or 1))
             cost_basis = round(float(ep) * q * 100.0, 2)
             act_d = round((float(xp) - float(ep)) * q * 100.0, 2)
@@ -1026,9 +1031,9 @@ def _collect_trades_and_all_contract_trajectories(
                 "source_label": "Open Position",
                 "qty": q,
                 "buy_utc": b_dt.isoformat(),
-                "sell_utc": now_utc.isoformat(),
+                "sell_utc": eval_end_utc.isoformat(),
                 "trade_date": b_day.isoformat(),
-                "hold_minutes": round(max(0.0, (now_utc - b_dt).total_seconds() / 60.0), 2),
+                "hold_minutes": round(max(0.0, (eval_end_utc - b_dt).total_seconds() / 60.0), 2),
                 "entry_price": round(float(ep), 4),
                 "actual_exit_price": round(float(xp), 4),
                 "cost_basis": cost_basis,
@@ -1145,7 +1150,7 @@ def _collect_trades_and_all_contract_trajectories(
                 ask_v = _opt_safe_float(r.get("ask"), None) or _opt_safe_float(r.get("mid"), None) or _opt_safe_float(r.get("bid"), None)
                 if not ask_v or ask_v <= 0:
                     continue
-                end_w = minute_utc(dt_u) + timedelta(minutes=60)
+                end_w = min(minute_utc(dt_u) + timedelta(minutes=60), end_utc_bound)
                 bar_reqs[con_u] = (minute_utc(dt_u), end_w)
                 chosen_cands.append((con_u, sym_u, dt_u, float(ask_v), _opt_safe_float(r.get("spread_pct"), None), d_iso))
                 if len(bar_reqs) >= 8:
@@ -1168,13 +1173,16 @@ def _collect_trades_and_all_contract_trajectories(
             con_bars = bars_map.get(con_u) or {}
             snaps = con_snapshots.get(con_u) or []
             pts_by_min = {}
+            max_bar_dt = min(entry_dt + timedelta(minutes=90), end_utc_bound)
             for bm, bval in con_bars.items():
-                if entry_dt <= bm <= entry_dt + timedelta(minutes=90):
+                bm_utc = as_utc(bm)
+                bm_day = bm_utc.astimezone(MARKET_TZ).date()
+                if entry_dt <= bm_utc <= max_bar_dt and start_d <= bm_day <= end_d:
                     px = _opt_safe_float(bval.get("c"), None)
                     if px and px > 0:
-                        pts_by_min[minute_utc(bm)] = (bm, px, spr_entry)
+                        pts_by_min[minute_utc(bm_utc)] = (bm_utc, px, spr_entry)
             for s_dt, s_px, s_spr, _, s_diso in snaps:
-                if s_diso == d_iso and entry_dt <= s_dt <= entry_dt + timedelta(minutes=90):
+                if s_diso == d_iso and entry_dt <= s_dt <= max_bar_dt:
                     pts_by_min[minute_utc(s_dt)] = (s_dt, s_px, s_spr)
             if len(pts_by_min) < 3:
                 continue
@@ -1855,6 +1863,30 @@ def analyze_day_ratchet(
             "base_exit_price": bsim.get("exit_price"),
             "base_exit_minutes": bsim.get("minutes_after_buy"),
         })
+        raw_pts = trj.get("points") or []
+        hist_pts = []
+        run_pk = None
+        for pt in raw_pts:
+            p_pnl = pt.get("pnl_pct")
+            if p_pnl is None:
+                continue
+            p_pnl_f = float(p_pnl)
+            run_pk = p_pnl_f if run_pk is None else max(run_pk, p_pnl_f)
+            dd_f = _compound_drawdown_pct(run_pk, p_pnl_f)
+            hist_pts.append({
+                "timestamp": pt.get("timestamp_utc"),
+                "pnl_pct": round(p_pnl_f, 2),
+                "price": pt.get("price"),
+                "peak_pnl_pct": round(run_pk, 2),
+                "dd_pct": round(dd_f, 2),
+            })
+        if len(hist_pts) > 240:
+            step_h = max(1, len(hist_pts) // 238)
+            sampled_h = hist_pts[::step_h]
+            if sampled_h[-1] is not hist_pts[-1]:
+                sampled_h.append(hist_pts[-1])
+            hist_pts = sampled_h
+
         rows_out.append({
             **scatter_points[-1],
             "cost_basis": trj["cost_basis"],
@@ -1865,14 +1897,7 @@ def analyze_day_ratchet(
             "opt_exit_minutes": sim.get("minutes_after_buy"),
             "bars_count": len(trj["points"]),
             "parms_snapshot_id": trj.get("parms_snapshot_id"),
-            "history": [
-                {
-                    "timestamp": pt.get("timestamp_utc"),
-                    "pnl_pct": pt.get("pnl_pct"),
-                    "price": pt.get("price"),
-                }
-                for pt in (trj.get("points") or [])[-180:]
-            ],
+            "history": hist_pts,
         })
 
     n_tot = len(trajectories)

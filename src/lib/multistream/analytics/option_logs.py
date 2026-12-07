@@ -14,7 +14,7 @@ from lib.multistream import config as _cfg
 
 _OPTION_LOG_FILE_CACHE_LOCK = threading.Lock()
 _OPTION_LOG_FILE_CACHE: "OrderedDict[tuple, tuple]" = OrderedDict()
-_OPTION_LOG_FILE_CACHE_MAX_ENTRIES = 128
+_OPTION_LOG_FILE_CACHE_MAX_ENTRIES = 512
 
 __all__ = [
     "_OPTION_BUY_ANALYSIS_RE",
@@ -59,8 +59,8 @@ def _resolve_latest_option_log_file(subdir: str, preferred_name: str):
     return candidates[0][3]
 
 
-def _list_provider_option_log_files(subdir: str, prefix: str):
-    """Return all *.log files in LOG_ROOT/subdir matching prefix (newest first).
+def _list_provider_option_log_files_with_mtime(subdir: str, prefix: str):
+    """Return ``[(Path, st_mtime), ...]`` for ``*.log`` files in LOG_ROOT/subdir matching prefix (newest first).
 
     Does not filter on st_size > 0 because open, actively-appended log files on
     Windows NTFS can report stale st_size == 0 in directory metadata until flushed.
@@ -77,11 +77,16 @@ def _list_provider_option_log_files(subdir: str, prefix: str):
             if prefix_upper and not p.name.upper().startswith(prefix_upper):
                 continue
             st = p.stat()
-            candidates.append((st.st_mtime, p.name, p))
+            candidates.append((float(st.st_mtime), p.name, p))
         except OSError:
             continue
     candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    return [item[2] for item in candidates]
+    return [(item[2], item[0]) for item in candidates]
+
+
+def _list_provider_option_log_files(subdir: str, prefix: str):
+    """Return all *.log files in LOG_ROOT/subdir matching prefix (newest first)."""
+    return [p for p, _mtime in _list_provider_option_log_files_with_mtime(subdir, prefix)]
 
 
 _OPTION_LOG_HEADER_RE = re.compile(
@@ -535,10 +540,10 @@ def read_option_analysis_logs(
 ):
     """Read, filter, merge, and paginate Option Buyer & Option Seller log files (newest first)."""
     tx_tag = str(_cfg.OPTION_TRANSACTION_PROVIDER or "alpaca").strip().upper() or "ALPACA"
-    buyer_candidates = _list_provider_option_log_files(
+    buyer_candidates = _list_provider_option_log_files_with_mtime(
         "option_buyer", f"{tx_tag}-OPTION_BUYER-"
     )
-    seller_candidates = _list_provider_option_log_files(
+    seller_candidates = _list_provider_option_log_files_with_mtime(
         "option_seller", f"{tx_tag}-OPTION_SELLER-"
     )
 
@@ -564,6 +569,8 @@ def read_option_analysis_logs(
 
     q_upper = str(search_query or "").strip().upper()
     exact_sym_upper = str(exact_symbol or "").strip().upper()
+    # Skip opening/parsing log files last modified strictly before start_epoch (with 60s flush/skew slack)
+    mtime_cutoff = (float(start_epoch) - 60.0) if start_epoch is not None else None
 
     def _matches_exact_symbol(rec_dict: dict, target_sym: str) -> bool:
         rec_sym = str(rec_dict.get("symbol") or "").strip().upper()
@@ -590,10 +597,12 @@ def read_option_analysis_logs(
     by_stream = {"BUY": [], "SELL": []}
     active_files = {"BUY": [], "SELL": []}
 
-    for stream, paths in (("BUY", buyer_candidates), ("SELL", seller_candidates)):
+    for stream, paths_with_mtime in (("BUY", buyer_candidates), ("SELL", seller_candidates)):
         file_has_records = set()
         # Iterate oldest -> newest so file_idx preserves chronological order across files
-        for file_idx, path in enumerate(reversed(paths)):
+        for file_idx, (path, file_mtime) in enumerate(reversed(paths_with_mtime)):
+            if mtime_cutoff is not None and file_mtime < mtime_cutoff:
+                continue
             records = _load_cached_option_log_file(path, stream, per_file_cap)
             if not records:
                 continue
@@ -612,7 +621,7 @@ def read_option_analysis_logs(
                     continue
                 dest.append((row_epoch, file_idx, rec["_line_seq"], rec))
 
-        active_files[stream] = [p for p in paths if p in file_has_records]
+        active_files[stream] = [p for p, _mtime in paths_with_mtime if p in file_has_records]
 
     # Tallies across ALL matching files before paginating
     count_buy_side = 0

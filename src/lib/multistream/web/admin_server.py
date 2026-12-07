@@ -32,6 +32,7 @@ from pathlib import Path
 from lib.multistream import config as _cfg
 from lib.multistream.analytics import (
     _parse_option_log_bound_epoch,
+    analyze_buy_side,
     analyze_day_ratchet,
     analyze_day_trades,
     analyze_findbest_contract,
@@ -619,6 +620,10 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     "true" if _cfg.ANALYZE_DAY_ENABLED else "false",
                 )
                 .replace(
+                    "__HIDE_LEGACY_MAIN_PNL__",
+                    "true" if _cfg.HIDE_LEGACY_MAIN_PNL else "false",
+                )
+                .replace(
                     "__RSI_30D_ENABLED__",
                     "true" if _cfg.RSI_30D_ENABLED else "false",
                 )
@@ -969,6 +974,36 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     from_date_str=raw_from,
                     to_date_str=raw_to,
                     scope=raw_scope,
+                )
+                return jsonify(status="ok", run_id=_get_run_id(), **result), 200
+            except ValueError as exc:
+                return jsonify(status="error", message=str(exc)), 400
+            except Exception as exc:
+                return jsonify(status="error", message=str(exc)), 500
+
+        @app.get("/api/analyze-buy")
+        def get_analyze_buy():
+            if not _cfg.ANALYZE_DAY_ENABLED:
+                return (
+                    jsonify(
+                        status="error",
+                        message="Analyze Day is disabled ([dashboard] analyze_day=false)",
+                    ),
+                    403,
+                )
+            try:
+                raw_date = str(request.args.get("date") or "").strip()
+                raw_from = str(
+                    request.args.get("from") or request.args.get("from_date") or ""
+                ).strip()
+                raw_to = str(
+                    request.args.get("to") or request.args.get("to_date") or ""
+                ).strip()
+                result = analyze_buy_side(
+                    coordinator=self.coordinator,
+                    date_str=raw_date,
+                    from_date_str=raw_from,
+                    to_date_str=raw_to,
                 )
                 return jsonify(status="ok", run_id=_get_run_id(), **result), 200
             except ValueError as exc:
@@ -1739,6 +1774,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     "host": self.host,
                     "port": int(self.port),
                     "analyze_day_enabled": bool(_cfg.ANALYZE_DAY_ENABLED),
+                    "hide_legacy_main_pnl": bool(_cfg.HIDE_LEGACY_MAIN_PNL),
                 },
                 "webhook_server": {
                     "host": _cfg.WEBHOOK_HOST,

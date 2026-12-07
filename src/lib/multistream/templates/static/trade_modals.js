@@ -502,6 +502,19 @@ function _formatEpochMsToLocalDateTimeInput(epochMs) {
     return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
+function _getTodayStartLocalInput() {
+    const d0 = new Date();
+    d0.setHours(0, 0, 0, 0);
+    return _formatEpochMsToLocalDateTimeInput(d0.getTime());
+}
+
+function _formatLogReasonInBrowserTz(reasonText, epochMs = null, browserTzAbbr = null) {
+    if (typeof _formatReasonInBrowserTz === 'function') {
+        return _formatReasonInBrowserTz(reasonText, epochMs, browserTzAbbr || _getBrowserTzInfo().tzAbbr);
+    }
+    return String(reasonText || '');
+}
+
 function _formatLogTimeInBrowserTz(entry, cachedTzAbbr = null) {
     const epMs = entry && typeof entry.timestamp_epoch_ms === 'number' && Number.isFinite(entry.timestamp_epoch_ms) && entry.timestamp_epoch_ms > 0
         ? entry.timestamp_epoch_ms
@@ -709,7 +722,9 @@ function _renderOptionLogDetailRow(e) {
     const pdVal = e.projected_delta && e.projected_delta !== 'n/a' ? String(e.projected_delta) : '--';
     const symLabel = e.symbol && e.symbol !== 'none' ? e.symbol : '--';
     const contractLabel = e.contract && e.contract !== 'n/a' && e.contract !== 'none' && e.contract !== symLabel ? e.contract : '';
-    const reasonText = e.reason || e.raw_message || e.event || '';
+    const rawReasonText = e.reason || e.raw_message || e.event || '';
+    const reasonText = _formatLogReasonInBrowserTz(rawReasonText, e.timestamp_epoch_ms);
+    const reasonTitleAttr = reasonText !== rawReasonText ? ` title="Raw log: ${escSvg(rawReasonText)}"` : '';
     const timeFmt = _formatLogTimeInBrowserTz(e);
 
     const offsetBadge = isTrigger
@@ -742,7 +757,7 @@ function _renderOptionLogDetailRow(e) {
             <td class="px-2 py-2 whitespace-nowrap">
                 <span class="inline-block px-1.5 py-0.5 rounded border text-[9.5px] font-semibold ${decCls}">${escSvg(dec)}</span>
             </td>
-            <td class="px-2.5 py-2 text-slate-300 break-words min-w-[240px]">${escSvg(reasonText)}</td>
+            <td class="px-2.5 py-2 text-slate-300 break-words min-w-[240px]"${reasonTitleAttr}>${escSvg(reasonText)}</td>
         </tr>
     `;
 }
@@ -902,9 +917,11 @@ async function openOptionLogsPanel(symbolFilter = '', opts = null) {
     } else {
         optionLogFocusEpochMs = null;
         if (_optionLogTimeFromDrilldown) {
-            optionLogStartFilter = '';
+            optionLogStartFilter = _getTodayStartLocalInput();
             optionLogStopFilter = '';
             _optionLogTimeFromDrilldown = false;
+        } else if (!optionLogStartFilter && !optionLogStopFilter) {
+            optionLogStartFilter = _getTodayStartLocalInput();
         }
     }
     if (_optionLogTimeDebounce) {
@@ -1163,6 +1180,24 @@ function clearOptionLogTimeFilters() {
     fetchOptionLogs(true);
 }
 
+function setOptionLogTodayFilter() {
+    optionLogStartFilter = _getTodayStartLocalInput();
+    optionLogStopFilter = '';
+    optionLogFocusEpochMs = null;
+    _optionLogTimeFromDrilldown = false;
+    optionLogDisplayLimit = OPTION_LOGS_PAGE_SIZE;
+    const startInp = document.getElementById('optLogStartInput');
+    const stopInp = document.getElementById('optLogStopInput');
+    if (startInp) startInp.value = optionLogStartFilter;
+    if (stopInp) stopInp.value = '';
+    if (_optionLogTimeDebounce) {
+        clearTimeout(_optionLogTimeDebounce);
+        _optionLogTimeDebounce = null;
+    }
+    renderOptionLogsPanel(false, true);
+    fetchOptionLogs(true);
+}
+
 function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) {
     const logsEl = document.getElementById('optLogsPane');
     if (!logsEl) return;
@@ -1314,7 +1349,9 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
         const pdVal = e.projected_delta && e.projected_delta !== 'n/a' ? String(e.projected_delta) : '--';
         const symLabel = e.symbol && e.symbol !== 'none' ? e.symbol : '--';
         const contractLabel = e.contract && e.contract !== 'n/a' && e.contract !== 'none' && e.contract !== symLabel ? e.contract : '';
-        const reasonText = e.reason || e.raw_message || e.event || '';
+        const rawReasonText = e.reason || e.raw_message || e.event || '';
+        const reasonText = _formatLogReasonInBrowserTz(rawReasonText, e.timestamp_epoch_ms, browserTzAbbr);
+        const reasonTitleAttr = reasonText !== rawReasonText ? ` title="Raw log: ${escSvg(rawReasonText)}"` : '';
         const timeFmt = _formatLogTimeInBrowserTz(e, browserTzAbbr);
         const rowCls = isFocusRow
             ? 'bg-emerald-500/15 hover:bg-emerald-500/20 align-top border-b border-emerald-500/40 ring-1 ring-inset ring-emerald-400/40'
@@ -1338,7 +1375,7 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
                 <td class="px-2 py-2 whitespace-nowrap">
                     <span class="inline-block px-1.5 py-0.5 rounded border text-[9.5px] font-semibold ${decCls}">${escSvg(dec)}</span>
                 </td>
-                <td class="px-2.5 py-2 text-slate-300 break-words min-w-[240px]">${escSvg(reasonText)}</td>
+                <td class="px-2.5 py-2 text-slate-300 break-words min-w-[240px]"${reasonTitleAttr}>${escSvg(reasonText)}</td>
             </tr>
         `;
     }).join('');
@@ -1433,9 +1470,19 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
     const clearBtnHtml = optionLogSearchFilter
         ? `<button type="button" onclick="setOptionLogSearchFilter('')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">Show All</button>`
         : '';
-    const timeClearBtnHtml = (optionLogStartFilter || optionLogStopFilter)
-        ? `<button type="button" onclick="clearOptionLogTimeFilters()" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer" title="Clear Start &amp; Stop date/time filters">Clear</button>`
-        : '';
+    const todayStartVal = _getTodayStartLocalInput();
+    const isTodayActive = optionLogStartFilter === todayStartVal && !optionLogStopFilter;
+    const isAllActive = !optionLogStartFilter && !optionLogStopFilter;
+    const todayBtnCls = isTodayActive
+        ? 'px-2 py-0.5 rounded bg-cyan-500/25 text-cyan-200 border border-cyan-400/60 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer'
+        : 'px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700/80 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer';
+    const allBtnCls = isAllActive
+        ? 'px-2 py-0.5 rounded bg-indigo-500/25 text-indigo-200 border border-indigo-400/60 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer'
+        : 'px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700/80 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer';
+    const timeClearBtnHtml = `
+        <button type="button" onclick="setOptionLogTodayFilter()" class="${todayBtnCls}" title="Filter rows from today 00:00 (${escSvg(browserTzAbbr)}) — skips older log files">Today</button>
+        <button type="button" onclick="clearOptionLogTimeFilters()" class="${allBtnCls}" title="Clear Start &amp; Stop filters to scan all log files">All</button>
+    `;
     const emptyMsg = (startMs !== null && stopMs !== null && startMs > stopMs)
         ? 'Start date/time is after Stop date/time — adjust the range to view rows.'
         : 'No log entries match the current filter.';
@@ -2576,14 +2623,16 @@ function _renderLedgerLogCellsHtml(entry, logsLoading) {
         decCls = 'bg-amber-500/15 text-amber-300 border-amber-500/40';
     }
 
-    const reasonText = String(entry.reason || entry.raw_message || entry.event || '--');
+    const rawReasonText = String(entry.reason || entry.raw_message || entry.event || '--');
+    const reasonText = _formatLogReasonInBrowserTz(rawReasonText, entry.timestamp_epoch_ms);
+    const reasonTitleAttr = reasonText !== rawReasonText ? `Raw log: ${rawReasonText}` : rawReasonText;
     return `
         <td class="px-1.5 py-1.5 border-l border-slate-800/80 whitespace-nowrap align-top">${sideBadge}</td>
         <td class="px-1.5 py-1.5 text-indigo-300 text-[10px] whitespace-nowrap align-top">${escSvg(provText)}</td>
         <td class="px-1.5 py-1.5 whitespace-nowrap align-top">
             <span class="inline-block px-1 py-0.5 rounded border text-[9px] font-semibold leading-none ${decCls}">${escSvg(dec)}</span>
         </td>
-        <td class="px-2 py-1.5 text-slate-300 text-[10px] break-words min-w-[240px] max-w-[460px] align-top" title="${escSvg(reasonText)}">${escSvg(reasonText)}</td>
+        <td class="px-2 py-1.5 text-slate-300 text-[10px] break-words min-w-[240px] max-w-[460px] align-top" title="${escSvg(reasonTitleAttr)}">${escSvg(reasonText)}</td>
     `;
 }
 
@@ -5112,6 +5161,28 @@ function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract
         };
     }
 
+    // 8b) Simulated Ratchet Trajectory End (no exit rule fired within sample window)
+    if (reasonLower === 'ratchet_window_close' || reasonLower.startsWith('window_close')) {
+        return {
+            tierCode: 'WINDOW END',
+            title: 'Held to Window End (No Exit Rule Triggered)',
+            loopLabel: 'Ratchet Causal Trajectory Replay',
+            badgeCls: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/60',
+            borderCls: 'border-indigo-500/45 bg-indigo-950/15',
+            isInferred: false,
+            effectiveReason,
+            headline: `Price stayed within safe-hold / stop limits across all sampled bars; ended window at ${fmtPct(pnlP)} (Peak ${fmtPct(peakP)}, DD -${ddP !== null ? ddP.toFixed(2) : '0.00'}%).`,
+            explanation: `No Profit Target, Dynamic Ratchet Tier, Dynamic Break-Even Floor, or Stop-Loss rule fired before this sampled price window ended under the active Ratchet schedule.`,
+            checks: [
+                { label: 'Tier 1 Fixed Profit Target', threshold: (cfg.profit_target_enabled && cfg.profit_target_pct > 0) ? `>= +${cfg.profit_target_pct.toFixed(1)}%` : 'Disabled', actual: `Peak ${fmtPct(peakP)}`, met: false },
+                { label: 'Tier 3 Dynamic Ratchet', threshold: `Peak >= +${effBaseTsAct.toFixed(1)}% & DD > tier limit`, actual: `Peak ${fmtPct(peakP)}, DD -${ddP !== null ? ddP.toFixed(2) : '0.00'}%`, met: false },
+                { label: 'Tier 3 Break-Even Floor', threshold: (dynActive && cfg.dynamic_breakeven_activation_pct > 0) ? `Peak >= +${cfg.dynamic_breakeven_activation_pct.toFixed(1)}% & P/L <= +${cfg.dynamic_breakeven_floor_pct.toFixed(1)}%` : 'Disabled', actual: `Exit ${fmtPct(pnlP)}`, met: false },
+                { label: 'Tier 4 Stop-Loss Protection', threshold: cfg.stop_loss_enabled ? `Hard -${cfg.stop_loss_hard_pct.toFixed(1)}% / Soft -${cfg.stop_loss_pct.toFixed(1)}%` : 'Disabled', actual: `End ${fmtPct(pnlP)}`, met: false },
+            ],
+            higherTiersSkipped,
+        };
+    }
+
     // 9) Fallback: Broker reconciled / historical close without literal engine trigger reason — reconstruct from contract metrics & parms
     const inferredMatches = [];
     if (cfg.profit_target_enabled && cfg.profit_target_pct > 0 && pnlP !== null && pnlP >= cfg.profit_target_pct - 0.15) {
@@ -5167,7 +5238,7 @@ function _renderClosingRulePopup(ctx, matchedSellLog = null, logLookupStatus = '
     const bodyEl = document.getElementById('closingRulePopupBody');
     if (!bodyEl) return;
 
-    const { selectedContract, isClosed, cfg, usingTradeSnapshot, snapMeta, liveDyn } = ctx;
+    const { selectedContract, isClosed, cfg, usingTradeSnapshot, snapMeta, liveDyn, subtitleOverride, statusBadgeLabel, ratchetBannerHtml, exitDateLabel, logLookupLabel } = ctx;
     if (!selectedContract) {
         if (titleEl) titleEl.textContent = 'Exit Details';
         if (subEl) subEl.textContent = 'No contract selected — select an open or closed contract to inspect its exit rules';
@@ -5187,10 +5258,14 @@ function _renderClosingRulePopup(ctx, matchedSellLog = null, logLookupStatus = '
     const pnlP = safeNum(isClosed ? selectedContract.total_pnl_pct : selectedContract.pnl_pct);
     const pnlD = safeNum(isClosed ? selectedContract.total_pnl_dollars : selectedContract.pnl_dollars);
     const peakFromPts = pts.length ? Math.max(...pts.map((p) => safeNum(p.pnl_pct) ?? -999)) : pnlP;
-    const peakP = liveDyn && safeNum(liveDyn.peak_pnl_pct) !== null ? safeNum(liveDyn.peak_pnl_pct) : (peakFromPts > -900 ? peakFromPts : pnlP);
-    const ddP = liveDyn && safeNum(liveDyn.drawdown_pct) !== null
-        ? safeNum(liveDyn.drawdown_pct)
-        : ((peakP !== null && pnlP !== null && peakP > pnlP) ? (((1 + peakP / 100) - (1 + pnlP / 100)) / (1 + peakP / 100)) * 100 : 0);
+    const peakP = ctx.explicitPeakPct != null
+        ? safeNum(ctx.explicitPeakPct)
+        : (liveDyn && safeNum(liveDyn.peak_pnl_pct) !== null ? safeNum(liveDyn.peak_pnl_pct) : (peakFromPts > -900 ? peakFromPts : pnlP));
+    const ddP = ctx.explicitDdPct != null
+        ? safeNum(ctx.explicitDdPct)
+        : (liveDyn && safeNum(liveDyn.drawdown_pct) !== null
+            ? safeNum(liveDyn.drawdown_pct)
+            : ((peakP !== null && pnlP !== null && peakP > pnlP) ? (((1 + peakP / 100) - (1 + pnlP / 100)) / (1 + peakP / 100)) * 100 : 0));
     const rawBuyMs = selectedContract.purchased_at_utc ? Date.parse(selectedContract.purchased_at_utc) : NaN;
     const sellMs = isClosed && selectedContract.sold_at_utc ? Date.parse(selectedContract.sold_at_utc) : NaN;
     const effBuyMs = rawBuyMs;
@@ -5207,30 +5282,35 @@ function _renderClosingRulePopup(ctx, matchedSellLog = null, logLookupStatus = '
             : `Live Exit Watch — ${selectedContract.contract} (Open)`;
     }
     if (subEl) {
-        const parmsTxt = usingTradeSnapshot
-            ? `Evaluated using At-Trade snapshot (${snapMeta.timingLabel || 'At Exit'}${snapMeta.snapId ? ` #${snapMeta.snapId.slice(0, 8)}` : ''})`
-            : 'Evaluated using Active parms.ini';
-        subEl.textContent = `${isClosed ? 'Closed trade exit audit' : 'Open position — not sold yet'} · ${parmsTxt}`;
+        if (subtitleOverride) {
+            subEl.textContent = subtitleOverride;
+        } else {
+            const parmsTxt = usingTradeSnapshot
+                ? `Evaluated using At-Trade snapshot (${snapMeta.timingLabel || 'At Exit'}${snapMeta.snapId ? ` #${snapMeta.snapId.slice(0, 8)}` : ''})`
+                : 'Evaluated using Active parms.ini';
+            subEl.textContent = `${isClosed ? 'Closed trade exit audit' : 'Open position — not sold yet'} · ${parmsTxt}`;
+        }
     }
 
     const ep = safeNum(selectedContract.entry_price);
     const xp = safeNum(isClosed ? selectedContract.exit_price : selectedContract.current_price);
     const pnlCls = (pnlP ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400';
 
+    const statusText = statusBadgeLabel || (isClosed ? 'CLOSED TRADE' : 'OPEN POSITION');
     const headerGridHtml = `
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mono text-[11px]">
             <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
                 <div class="text-[10px] text-slate-400 uppercase font-sans">Status</div>
-                <div class="font-bold mt-0.5 ${isClosed ? 'text-amber-300' : 'text-indigo-300'}">${isClosed ? 'CLOSED TRADE' : 'OPEN POSITION'}</div>
+                <div class="font-bold mt-0.5 ${isClosed ? 'text-amber-300' : 'text-indigo-300'}">${escSvg(statusText)}</div>
                 <div class="text-[10px] text-slate-400 mt-0.5">Hold: ${holdM !== null ? fmtDurationMin(holdM) : '--'}</div>
             </div>
             <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
-                <div class="text-[10px] text-slate-400 uppercase font-sans">Entry &rarr; ${isClosed ? 'Exit' : 'Mark'}</div>
+                <div class="text-[10px] text-slate-400 uppercase font-sans">Entry &rarr; ${escSvg(exitDateLabel || (isClosed ? 'Exit' : 'Mark'))}</div>
                 <div class="font-bold text-white mt-0.5">${ep !== null ? `$${ep.toFixed(2)}` : '--'} &rarr; ${xp !== null ? `$${xp.toFixed(2)}` : '--'}</div>
                 <div class="text-[10px] text-slate-400 mt-0.5">Qty: ${escSvg(selectedContract.qty ?? '--')}</div>
             </div>
             <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
-                <div class="text-[10px] text-slate-400 uppercase font-sans">${isClosed ? 'Realized' : 'Current'} P/L</div>
+                <div class="text-[10px] text-slate-400 uppercase font-sans">${statusBadgeLabel ? 'Replay' : (isClosed ? 'Realized' : 'Current')} P/L</div>
                 <div class="font-bold mt-0.5 ${pnlCls}">${pnlP !== null ? (pnlP >= 0 ? '+' : '') + pnlP.toFixed(2) + '%' : '--'}</div>
                 <div class="text-[10px] ${pnlCls} mt-0.5">${pnlD !== null ? fmtSignedDollars(pnlD) : '--'}</div>
             </div>
@@ -5282,10 +5362,11 @@ function _renderClosingRulePopup(ctx, matchedSellLog = null, logLookupStatus = '
         ? `<span class="text-[10px] mono text-slate-300">Checking option_seller log files...</span>`
         : (matchedSellLog
             ? `<span class="text-[10px] mono text-emerald-300">Matched OptionSeller execution log</span>`
-            : `<span class="text-[10px] mono text-slate-500">From recorded contract history</span>`);
+            : `<span class="text-[10px] mono text-slate-500">${escSvg(logLookupLabel || 'From recorded contract history')}</span>`);
 
     bodyEl.innerHTML = `
         ${headerGridHtml}
+        ${ratchetBannerHtml || ''}
 
         <!-- Primary Triggered Rule Card -->
         <div class="p-4 rounded-xl border ${analysis.borderCls} space-y-2.5">
@@ -5353,14 +5434,15 @@ function _renderClosingRulePopup(ctx, matchedSellLog = null, logLookupStatus = '
     `;
 }
 
-async function openClosingRulePopup() {
+async function openClosingRulePopup(overrideCtx = null) {
     const modal = document.getElementById('closingRulePopupModal');
     if (!modal) return;
-    const ctx = _resolveClosingRuleSelectionContext();
+    const ctx = overrideCtx || _resolveClosingRuleSelectionContext();
     modal.classList.remove('hidden');
     const seq = ++_closingRulePopupSeq;
 
-    const needLogLookup = Boolean(ctx.selectedContract && ctx.isClosed && ctx.selectedContract.sold_at_utc && typeof fetch === 'function');
+    const allowLookup = ctx.allowLogLookup !== false;
+    const needLogLookup = Boolean(allowLookup && ctx.selectedContract && ctx.isClosed && ctx.selectedContract.sold_at_utc && typeof fetch === 'function');
     _renderClosingRulePopup(ctx, null, needLogLookup ? 'loading' : 'idle');
 
     if (!needLogLookup) return;
@@ -5398,10 +5480,10 @@ async function openClosingRulePopup() {
             return da - db;
         });
         const matchedSellLog = sellMatches[0] || entries[0] || null;
-        _renderClosingRulePopup(_resolveClosingRuleSelectionContext(), matchedSellLog, 'done');
+        _renderClosingRulePopup(overrideCtx || _resolveClosingRuleSelectionContext(), matchedSellLog, 'done');
     } catch (_) {
         if (seq === _closingRulePopupSeq && !modal.classList.contains('hidden')) {
-            _renderClosingRulePopup(_resolveClosingRuleSelectionContext(), null, 'done');
+            _renderClosingRulePopup(overrideCtx || _resolveClosingRuleSelectionContext(), null, 'done');
         }
     }
 }

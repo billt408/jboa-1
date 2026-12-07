@@ -92,22 +92,6 @@
                             <span class="text-[10px] mono text-slate-500 shrink-0">.md</span>
                         </button>
 
-                        <button id="btnHeaderVisualizeParms" type="button" role="menuitem" onclick="closeAllActionMenus(); openDynamicExitRulesModal()" class="w-full text-left px-3.5 py-2 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="Open Dynamic Exit Rules &amp; Active parms.ini Map">
-                            <span class="flex items-center gap-2">
-                                <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" /></svg>
-                                <span>Visualize Trades</span>
-                            </span>
-                            <span class="text-[10px] mono text-slate-500 shrink-0">parms.ini</span>
-                        </button>
-
-                        <button id="btnAnalyzeDay" type="button" role="menuitem" onclick="closeAllActionMenus(); openAnalyzeDayModal()" class="hidden w-full text-left px-3.5 py-2 text-amber-300 hover:bg-amber-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="Analyze all round-trip trades executed in the selected date range using Find Best logic">
-                            <span class="flex items-center gap-2">
-                                <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
-                                <span>Analyze Trades</span>
-                            </span>
-                            <span class="text-[10px] mono text-slate-500 shrink-0">range</span>
-                        </button>
-
                         <button id="btnRefresh" type="button" role="menuitem" onclick="closeAllActionMenus(); fetchAllData(true)" class="w-full text-left px-3.5 py-2 text-slate-200 hover:bg-slate-800/90 hover:text-white flex items-center justify-between gap-2 transition" title="Refresh Now">
                             <span class="flex items-center gap-2">
                                 <svg id="refreshIcon" class="w-3.5 h-3.5 text-emerald-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
@@ -201,10 +185,10 @@
         <!-- ========================================================================================= -->
         <section id="mainHubPanel" class="space-y-5">
             <!-- Top Row: Workspace Navigation Cards (Top-Aligned) -->
-            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-                <!-- Top-Left Card: Symbol / Option Price Tracker -->
-                <div class="lg:col-span-6">
-                    <button id="hubTrackerCard" type="button" onclick="openWorkspaceView('tracker')" class="w-full text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-cyan-500/55 rounded-2xl p-5 transition duration-150 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 cursor-pointer">
+            <div id="hubWorkspaceCardsGrid" class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+                <!-- Card 1: Symbol / Option Price Tracker -->
+                <div id="hubTrackerWrap" class="lg:col-span-6">
+                    <button id="hubTrackerCard" type="button" onclick="openWorkspaceView('tracker')" class="w-full h-full flex flex-col justify-between text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-cyan-500/55 rounded-2xl p-5 transition duration-150 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 cursor-pointer">
                         <div class="flex items-start justify-between gap-3">
                             <div class="min-w-0">
                                 <div class="text-xs font-medium text-indigo-300">Stream &amp; Kinematics Workspace</div>
@@ -215,7 +199,7 @@
                                 Open <span>&rarr;</span>
                             </span>
                         </div>
-                        <div class="pt-3 border-t border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                        <div class="pt-3 border-t border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs w-full">
                             <div>
                                 <div class="text-slate-400">Tracked Symbols</div>
                                 <div id="hubTrackerUniqueCount" class="mono font-bold text-white text-sm mt-0.5">0</div>
@@ -236,9 +220,9 @@
                     </button>
                 </div>
 
-                <!-- Top-Right Card: Contract Details -->
-                <div class="lg:col-span-6">
-                    <button id="hubContractsCard" type="button" onclick="openWorkspaceView('contracts')" class="w-full text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-amber-500/55 rounded-2xl p-5 transition duration-150 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 cursor-pointer">
+                <!-- Card 2: Contract Details -->
+                <div id="hubContractsWrap" class="lg:col-span-6">
+                    <button id="hubContractsCard" type="button" onclick="openWorkspaceView('contracts')" class="w-full h-full flex flex-col justify-between text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-amber-500/55 rounded-2xl p-5 transition duration-150 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 cursor-pointer">
                         <div class="flex items-start justify-between gap-3">
                             <div class="min-w-0">
                                 <div class="text-xs font-medium text-amber-400">Positions &amp; Exit Lifecycle</div>
@@ -249,7 +233,7 @@
                                 Open <span>&rarr;</span>
                             </span>
                         </div>
-                        <div class="pt-3 border-t border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                        <div class="pt-3 border-t border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs w-full">
                             <div>
                                 <div class="text-slate-400">Open Contracts</div>
                                 <div id="hubCardOpenCount" class="mono font-bold text-indigo-300 text-sm mt-0.5">0</div>
@@ -265,6 +249,36 @@
                             <div>
                                 <div class="text-slate-400">Realized P/L</div>
                                 <div id="hubCardClosedDelta" class="mono font-semibold text-slate-300 text-sm mt-0.5 truncate">--</div>
+                            </div>
+                        </div>
+                    </button>
+                </div>
+
+                <!-- Card 3: Trade Analyzer (promoted to Main Hub top row when analyze_day enabled) -->
+                <div id="hubTradeAnalyzerWrap" class="hidden lg:col-span-4">
+                    <button id="hubTradeAnalyzerCard" type="button" onclick="openAnalyzeDayModal()" class="w-full h-full flex flex-col justify-between text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-emerald-500/55 rounded-2xl p-5 transition duration-150 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 cursor-pointer" title="Open Trade Analyzer (Overall analysis, Analyze &ndash; buy side, Analyze - ratchet, Analyze &ndash; daily P/L, Visualize Trades)">
+                        <div class="flex items-start justify-between gap-3">
+                            <div class="min-w-0">
+                                <div class="text-xs font-medium text-emerald-400">Analytics &amp; Replay Workspace</div>
+                                <h2 class="text-lg font-bold text-white tracking-tight mt-0.5 group-hover:text-emerald-200 transition">Trade Analyzer</h2>
+                                <p class="text-xs text-slate-400 mt-1">Overall synthesis, Buy Side entry quality, Ratchet replay, Daily P/L trends &amp; Visualize Trades.</p>
+                            </div>
+                            <span class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 group-hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer inline-flex items-center gap-1 shrink-0">
+                                Open <span>&rarr;</span>
+                            </span>
+                        </div>
+                        <div class="pt-3 border-t border-slate-800/80 grid grid-cols-3 gap-3 text-xs w-full">
+                            <div>
+                                <div class="text-slate-400">Actions</div>
+                                <div class="mono font-bold text-white text-sm mt-0.5">5 Tools</div>
+                            </div>
+                            <div>
+                                <div class="text-slate-400">Closed Trades</div>
+                                <div id="hubAnalyzerClosedCount" class="mono font-bold text-amber-300 text-sm mt-0.5">0</div>
+                            </div>
+                            <div>
+                                <div class="text-slate-400">Realized P/L</div>
+                                <div id="hubAnalyzerClosedDelta" class="mono font-semibold text-slate-300 text-sm mt-0.5 truncate">--</div>
                             </div>
                         </div>
                     </button>
@@ -315,7 +329,7 @@
                     </section>
 
                     <!-- Bottom-Left Card (below Account Details & Symbol Tracker): Legacy Main Panel -->
-                    <button id="hubLegacyCard" type="button" onclick="openWorkspaceView('legacy')" class="w-full text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-indigo-500/55 rounded-2xl p-5 transition duration-150 space-y-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer">
+                    <button id="hubLegacyCard" type="button" onclick="openWorkspaceView('legacy')" class="hidden w-full text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-indigo-500/55 rounded-2xl p-5 transition duration-150 space-y-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer">
                         <div class="flex items-start justify-between gap-3">
                             <div class="min-w-0">
                                 <div class="text-xs font-medium text-indigo-400">Classic View &middot; Unchanged Full Dashboard</div>
@@ -557,8 +571,8 @@
                                     <span class="text-[10px] mono text-slate-500 shrink-0">audit</span>
                                 </button>
                                 <button id="wsContractBtnAnalyzeDay" type="button" role="menuitem" onclick="closeAllActionMenus(); openAnalyzeDayModal()" class="hidden w-full text-left px-3.5 py-2 text-amber-200 hover:bg-amber-600/20 hover:text-white flex items-center justify-between gap-2 transition">
-                                    <span>Analyze Trades</span>
-                                    <span class="text-[10px] mono text-slate-500 shrink-0">range</span>
+                                    <span>Trade Analyzer</span>
+                                    <span class="text-[10px] mono text-slate-500 shrink-0">analyze</span>
                                 </button>
                                 <button type="button" role="menuitem" onclick="closeAllActionMenus(); refreshOptionHistoryFromAlpaca()" class="w-full text-left px-3.5 py-2 border-t border-slate-800/80 mt-1 text-slate-200 hover:bg-slate-800/90 hover:text-white flex items-center justify-between gap-2 transition">
                                     <span>Sync Broker History</span>
@@ -1106,8 +1120,12 @@
                                 <span id="detailBuySellMiniTitle" class="text-[11px] font-bold uppercase tracking-wider text-slate-300 truncate">Recent Buy/Sell Log</span>
                                 <span class="text-[9.5px] mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/25 font-semibold">1m Synced</span>
                             </div>
-                            <div class="flex items-center gap-2.5 shrink-0 text-[10px] mono">
+                            <div class="flex items-center gap-2 shrink-0 text-[10px] mono">
                                 <span id="detailBuySellMiniMeta" class="text-slate-400">Latest 5</span>
+                                <div class="inline-flex rounded bg-slate-900 p-0.5 border border-slate-800" title="Switch recent log range between Today only (fast) and All log files">
+                                    <button type="button" id="btnDetailMiniLogToday" onclick="setDetailMiniLogScope(true)" class="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 font-semibold transition cursor-pointer">Today</button>
+                                    <button type="button" id="btnDetailMiniLogAll" onclick="setDetailMiniLogScope(false)" class="px-1.5 py-0.5 rounded text-slate-400 hover:text-white transition cursor-pointer">All</button>
+                                </div>
                                 <button type="button" onclick="refreshDetailBuySellMiniLog(true)" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer" title="Refresh recent buy/sell log entries">&#8635; Refresh</button>
                             </div>
                         </div>
@@ -1115,7 +1133,7 @@
                             <table class="w-full text-left text-[11px] mono">
                                 <thead class="bg-slate-950/60 text-[10px] text-slate-400 border-b border-slate-800/70">
                                     <tr>
-                                        <th class="px-3 py-1.5 whitespace-nowrap">Time</th>
+                                        <th id="detailBuySellMiniTimeTh" class="px-3 py-1.5 whitespace-nowrap">Time</th>
                                         <th class="px-2 py-1.5 whitespace-nowrap">Side</th>
                                         <th class="px-2 py-1.5 whitespace-nowrap">Decision</th>
                                         <th class="px-2 py-1.5 text-right whitespace-nowrap">RSI</th>
@@ -2001,102 +2019,141 @@
         </div>
     </div>
 
-    <!-- Analyze Day Portfolio Optimizer Modal (gated by [dashboard] analyze_day=true) -->
+    <!-- Trade Analyzer Modal (gated by [dashboard] analyze_day=true) -->
     <div id="analyzeDayModal" onclick="if(event.target===this) closeAnalyzeDayModal()" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-[55] hidden flex items-center justify-center p-3 sm:p-5">
         <div class="bg-slate-900 border border-amber-500/35 rounded-2xl max-w-7xl w-full h-[90vh] flex flex-col shadow-2xl overflow-hidden">
             <div class="px-5 py-3.5 bg-slate-950/90 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
                 <div class="flex-1 min-w-0 flex flex-wrap items-center justify-between gap-3">
                     <div class="min-w-0">
                         <div class="flex flex-wrap items-center gap-2">
+                            <button id="btnTradeAnalyzerBack" type="button" onclick="backToTradeAnalyzerLanding()" class="hidden px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer inline-flex items-center gap-1 shrink-0" title="Return to Trade Analyzer action selection">
+                                &larr; <span>Back to Trade Analyzer</span>
+                            </button>
                             <span class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
-                            <h3 id="analyzeDayModalTitle" class="text-sm font-bold text-white">Analyze Day — Portfolio Find Best &amp; parms.ini Synthesizer</h3>
-                            <span id="analyzeDayDateBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/40">Select a date range</span>
+                            <h3 id="analyzeDayModalTitle" class="text-sm font-bold text-white">Trade Analyzer</h3>
+                            <span id="tradeAnalyzerActionBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-slate-800/90 text-slate-300 border border-slate-600/80">Select an Action</span>
+                            <span id="analyzeDayDateBadge" class="hidden text-[10px] mono px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/40">Today</span>
                             __INSTANCE_OWNER_PANEL_TAG_HTML__
                         </div>
-                        <p id="analyzeDaySubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-4xl">Synthesizes a single set of changed lib/parms.ini settings to maximize combined P/L across all trades fully executed within the selected date range.</p>
+                        <p id="analyzeDaySubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-4xl">Choose an action below to reveal its parameters and run analysis.</p>
                     </div>
                     <div class="flex flex-wrap items-center gap-2 ml-auto">
-                        <form onsubmit="event.preventDefault();" class="flex flex-wrap items-center gap-2">
-                            <label for="analyzeDayFromInput" class="text-[11px] font-semibold text-slate-400">From:</label>
-                            <input id="analyzeDayFromInput" type="date" onchange="syncAnalyzeDayQuickDatesFromInputs()" class="mono text-xs px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-white focus:outline-none focus:border-amber-400" />
-                            <label for="analyzeDayToInput" class="text-[11px] font-semibold text-slate-400">To:</label>
-                            <input id="analyzeDayToInput" type="date" onchange="syncAnalyzeDayQuickDatesFromInputs()" class="mono text-xs px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-white focus:outline-none focus:border-amber-400" />
-                            <div id="analyzeDayActionsWrap" class="relative shrink-0" data-action-menu-wrap="analyzeDayActionsMenu">
-                                <button id="btnAnalyzeDayActions" type="button" onclick="toggleActionMenu('analyzeDayActionsMenu', event)" aria-haspopup="menu" aria-expanded="false" class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 hover:border-cyan-500/50 text-xs font-semibold transition inline-flex items-center gap-2 whitespace-nowrap shadow-sm cursor-pointer">
-                                    <svg class="w-3.5 h-3.5 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h7" /></svg>
-                                    <span id="btnAnalyzeDayActionsLabel">Actions</span>
-                                    <span class="text-[10px] text-cyan-300">&#9662;</span>
-                                </button>
-                                <div id="analyzeDayActionsMenu" data-action-menu data-action-menu-float="true" role="menu" class="hidden absolute right-0 mt-1.5 w-60 rounded-xl bg-slate-950 border border-slate-700/90 shadow-2xl shadow-black/80 py-1.5 z-[120] text-xs">
-                                    <button type="button" role="menuitem" onclick="closeAllActionMenus(); runAnalyzeDay();" class="w-full text-left px-3.5 py-2 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer">
-                                        <span>Overall analysis</span>
-                                        <span class="text-[10px] mono text-slate-500 shrink-0">all parms</span>
-                                    </button>
-                                    <button type="button" role="menuitem" onclick="closeAllActionMenus(); openAnalyzeRatchetScopeModal();" class="w-full text-left px-3.5 py-2 text-emerald-300 hover:bg-emerald-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer">
-                                        <span>Analyze - ratchet</span>
-                                        <span class="text-[10px] mono text-slate-500 shrink-0">tier scatter</span>
-                                    </button>
-                                    <button type="button" role="menuitem" onclick="closeAllActionMenus(); runAnalyzeDailyPnl();" class="w-full text-left px-3.5 py-2 text-amber-300 hover:bg-amber-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer">
-                                        <span>Analyze &ndash; daily P/L</span>
-                                        <span class="text-[10px] mono text-slate-500 shrink-0">daily chart</span>
-                                    </button>
-                                </div>
-                            </div>
-                        </form>
+                        <button id="btnTradeAnalyzerMainPanel" type="button" onclick="closeAnalyzeDayModal(); if (typeof openWorkspaceView === 'function') openWorkspaceView('hub');" class="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-xs font-semibold mono transition whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5 shrink-0" title="Close Trade Analyzer and return to Main Panel">
+                            <svg class="w-3.5 h-3.5 text-cyan-300 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" /></svg>
+                            <span>Back to Main Panel</span>
+                        </button>
                     </div>
                 </div>
                 <button type="button" onclick="closeAnalyzeDayModal()" class="ml-auto shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
             </div>
-            <div id="analyzeDayQuickDates" class="px-5 py-2 bg-slate-950/60 border-b border-slate-800/80 flex flex-wrap items-center gap-1.5 text-[10.5px] mono shrink-0 hidden"></div>
+
+            <!-- Action-Scoped Parameters Bar (hidden until an action with parameters is selected) -->
+            <div id="tradeAnalyzerParamsBar" class="hidden px-5 py-3 bg-slate-950/65 border-b border-slate-800/80 space-y-2.5 shrink-0">
+                <form onsubmit="event.preventDefault(); runSelectedTradeAnalyzerAction();" class="flex flex-wrap items-center justify-between gap-3">
+                    <div class="flex flex-wrap items-center gap-3">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <label for="analyzeDayFromInput" class="text-[11px] font-semibold text-slate-400 mono">From:</label>
+                            <input id="analyzeDayFromInput" type="date" onchange="syncAnalyzeDayQuickDatesFromInputs()" class="mono text-xs px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-white focus:outline-none focus:border-cyan-400" />
+                            <label for="analyzeDayToInput" class="text-[11px] font-semibold text-slate-400 mono">Through:</label>
+                            <input id="analyzeDayToInput" type="date" onchange="syncAnalyzeDayQuickDatesFromInputs()" class="mono text-xs px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-white focus:outline-none focus:border-cyan-400" />
+                        </div>
+
+                        <!-- Analyze - Ratchet Inline Scope Trigger (opens Analyze - Ratchet Scope pop-up) -->
+                        <div id="tradeAnalyzerRatchetScopeWrap" class="hidden flex flex-wrap items-center gap-1.5 pl-3 border-l border-slate-800 mono text-[10.5px]">
+                            <span class="text-[10px] uppercase text-slate-400 font-bold">Scope:</span>
+                            <button id="btnOpenRatchetScopeModal" type="button" onclick="openAnalyzeRatchetScopeModal()" class="px-2.5 py-0.5 rounded border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-200 font-semibold transition cursor-pointer inline-flex items-center gap-1.5" title="Open Analyze – Ratchet Scope pop-up to choose Trades Only or All Contract Data">
+                                <span id="analyzeRatchetScopeInlineLabel">Trades Only</span>
+                                <span class="text-[9.5px] opacity-80">&#9662;</span>
+                            </button>
+                            <span id="analyzeRatchetScopeInlineTip" class="text-[10px] text-slate-500 hidden xl:inline">--</span>
+                        </div>
+
+                        <!-- Analyze - Daily P/L Inline Parameters: Days Window & Series Metric -->
+                        <div id="tradeAnalyzerDailyPnlParamsWrap" class="hidden flex flex-wrap items-center gap-2 pl-3 border-l border-slate-800 mono text-[10.5px]">
+                            <div class="flex items-center gap-1">
+                                <span class="text-[10px] uppercase text-slate-400 font-bold">Window:</span>
+                                <button id="btnDailyPnlParamAll" type="button" onclick="setDailyPnlWindow('all')" class="px-2 py-0.5 rounded border border-cyan-400 bg-cyan-600/30 text-white font-semibold transition cursor-pointer">All Days</button>
+                                <button id="btnDailyPnlParamLast10" type="button" onclick="setDailyPnlWindow('last10')" class="px-2 py-0.5 rounded border border-slate-700/80 bg-slate-900 text-cyan-200 hover:border-cyan-400/60 transition cursor-pointer">Last 10</button>
+                                <button id="btnDailyPnlParamRange" type="button" onclick="setDailyPnlWindow('range')" class="px-2 py-0.5 rounded border border-slate-700/80 bg-slate-900 text-cyan-200 hover:border-cyan-400/60 transition cursor-pointer">From&ndash;Through</button>
+                            </div>
+                            <div class="flex items-center gap-1 pl-2 border-l border-slate-800">
+                                <span class="text-[10px] uppercase text-slate-400 font-bold">Metric:</span>
+                                <button id="btnDailyPnlParamDaily" type="button" onclick="setDailyPnlSeriesMode('daily')" class="px-2 py-0.5 rounded border border-cyan-400 bg-cyan-600/30 text-white font-semibold transition cursor-pointer">Daily P/L ($)</button>
+                                <button id="btnDailyPnlParamCum" type="button" onclick="setDailyPnlSeriesMode('cumulative')" class="px-2 py-0.5 rounded border border-slate-700/80 bg-slate-900 text-cyan-200 hover:border-cyan-400/60 transition cursor-pointer">Cumulative ($)</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <button id="btnRunTradeAnalyzerAction" type="submit" class="ml-auto px-3 py-1 rounded bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-200 border border-cyan-400/60 text-[11px] font-bold mono transition whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5">
+                        <span>Run Analysis</span>
+                        <span>&rarr;</span>
+                    </button>
+                </form>
+                <div id="analyzeDayQuickDates" class="flex flex-wrap items-center gap-1.5 text-[10.5px] mono pt-1 border-t border-slate-800/60"></div>
+            </div>
+
             <div id="analyzeDayPane" class="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
-                <div class="text-xs text-slate-400 text-center py-12 mono">Choose a <strong class="text-slate-200">From</strong> and <strong class="text-slate-200">To</strong> date above (defaults to today) and choose <strong class="text-cyan-300">Overall analysis</strong>, <strong class="text-emerald-300">Analyze - ratchet</strong>, or <strong class="text-amber-300">Analyze &ndash; daily P/L</strong> from <strong class="text-slate-200">Actions &blacktriangledown;</strong>.</div>
+                <div class="text-xs text-slate-400 text-center py-12 mono">Loading Trade Analyzer actions...</div>
             </div>
         </div>
     </div>
 
-    <!-- Analyze - Ratchet Scope Selection Dialog -->
-    <div id="analyzeRatchetScopeModal" onclick="if(event.target===this) closeAnalyzeRatchetScopeModal()" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-[60] hidden flex items-center justify-center p-4">
-        <div class="bg-slate-900 border border-emerald-500/40 rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden">
+    <!-- Analyze - Ratchet Scope Selection Pop-up (applies only to Analyze - ratchet) -->
+    <div id="analyzeRatchetScopeModal" onclick="if(event.target===this) closeAnalyzeRatchetScopeModal()" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-[65] hidden flex items-center justify-center p-3 sm:p-5">
+        <div class="bg-slate-900 border border-emerald-500/35 rounded-2xl max-w-xl w-full shadow-2xl overflow-hidden">
             <div class="px-5 py-3.5 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-3">
-                <div class="flex items-center gap-2 min-w-0">
+                <div class="flex flex-wrap items-center gap-2.5 min-w-0">
                     <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0"></span>
-                    <h4 class="text-sm font-bold text-white truncate">Analyze - Ratchet Scope</h4>
-                    <span id="analyzeRatchetScopeDateBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/40">--</span>
+                    <h3 class="text-sm font-bold text-white">Analyze &ndash; Ratchet Scope</h3>
+                    <span id="analyzeRatchetScopeDateBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/40">Today</span>
                 </div>
-                <button type="button" onclick="closeAnalyzeRatchetScopeModal()" class="ml-auto shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
+                <button type="button" onclick="closeAnalyzeRatchetScopeModal()" class="shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition cursor-pointer" title="Cancel">&times;</button>
             </div>
             <div class="p-5 space-y-4">
-                <p class="text-xs text-slate-300 leading-relaxed">Select which price trajectories within the chosen timeframe to evaluate when searching for the optimal <code class="mono text-emerald-300">dynamic_ratchet_tiers</code>, <code class="mono text-emerald-300">dynamic_breakeven_activation_pct</code>, and volatility/velocity rules:</p>
-                <div class="space-y-2.5" role="radiogroup" aria-label="Ratchet Analysis Scope">
-                    <button id="btnRatchetScopeTradesOnly" type="button" onclick="selectAnalyzeRatchetScopeOption('trades_only')" class="w-full text-left p-3.5 rounded-xl border border-cyan-500 bg-cyan-500/15 transition cursor-pointer flex items-start gap-3">
-                        <span id="ratchetScopeDotTrades" class="mt-0.5 w-4 h-4 rounded-full border-2 border-cyan-400 flex items-center justify-center shrink-0">
-                            <span class="w-2 h-2 rounded-full bg-cyan-300"></span>
+                <p class="text-xs text-slate-300 leading-relaxed">
+                    Select which price trajectories within the chosen timeframe to evaluate when searching for the optimal
+                    <code class="mono text-emerald-300">dynamic_ratchet_tiers</code>,
+                    <code class="mono text-emerald-300">dynamic_breakeven_activation_pct</code>, and volatility/velocity rules:
+                </p>
+
+                <div class="space-y-3">
+                    <button id="btnRatchetScopeTradesOnly" type="button" onclick="selectAnalyzeRatchetScopeOption('trades_only')" class="w-full text-left rounded-xl p-3.5 border transition cursor-pointer flex items-start gap-3 border-emerald-400/70 bg-emerald-950/20">
+                        <span id="radioRatchetScopeTradesOnly" class="mt-0.5 w-4 h-4 rounded-full border-2 border-emerald-400 flex items-center justify-center shrink-0">
+                            <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
                         </span>
-                        <div class="min-w-0">
-                            <div class="text-xs font-bold text-white flex items-center gap-2">
-                                <span>Trades Only</span>
-                                <span class="text-[10px] mono px-1.5 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 uppercase">Executed Round-Trips</span>
+                        <div class="min-w-0 flex-1 space-y-1">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="text-xs font-bold text-white">Trades Only</span>
+                                <span class="px-1.5 py-0.5 rounded bg-slate-900 border border-dashed border-slate-600/80 text-[9.5px] mono uppercase text-slate-300">EXECUTED ROUND-TRIPS</span>
                             </div>
-                            <p class="text-[11px] text-slate-300 mt-1">Analyzes only executed closed trades in the selected <code class="mono text-slate-200">From</code>–<code class="mono text-slate-200">To</code> dates using Find Best timelines.</p>
+                            <p class="text-[11px] text-slate-400 leading-relaxed">
+                                Analyzes only executed closed trades in the selected <strong class="text-slate-200">From&ndash;To</strong> dates (<span id="analyzeRatchetScopeTradesDates" class="mono text-slate-300">--</span>) using Find Best timelines.
+                            </p>
                         </div>
                     </button>
-                    <button id="btnRatchetScopeAllData" type="button" onclick="selectAnalyzeRatchetScopeOption('all_contract_data')" class="w-full text-left p-3.5 rounded-xl border border-slate-700 bg-slate-950/70 hover:border-cyan-500/50 transition cursor-pointer flex items-start gap-3">
-                        <span id="ratchetScopeDotAll" class="mt-0.5 w-4 h-4 rounded-full border-2 border-slate-500 flex items-center justify-center shrink-0">
-                            <span class="w-2 h-2 rounded-full bg-transparent"></span>
-                        </span>
-                        <div class="min-w-0">
-                            <div class="text-xs font-bold text-white flex items-center gap-2">
-                                <span>All Contract Data</span>
-                                <span class="text-[10px] mono px-1.5 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 uppercase">Trades + Chains + Minute-Summary</span>
+
+                    <button id="btnRatchetScopeAllData" type="button" onclick="selectAnalyzeRatchetScopeOption('all_contract_data')" class="w-full text-left rounded-xl p-3.5 border transition cursor-pointer flex items-start gap-3 border-slate-700/80 bg-slate-950/60 hover:border-slate-600">
+                        <span id="radioRatchetScopeAllData" class="mt-0.5 w-4 h-4 rounded-full border-2 border-slate-500 flex items-center justify-center shrink-0"></span>
+                        <div class="min-w-0 flex-1 space-y-1">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="text-xs font-bold text-white">All Contract Data</span>
+                                <span class="px-1.5 py-0.5 rounded bg-slate-900 border border-dashed border-slate-600/80 text-[9.5px] mono uppercase text-slate-300">TRADES + CHAINS + MINUTE-SUMMARY</span>
                             </div>
-                            <p class="text-[11px] text-slate-400 mt-1">Analyzes executed trades, open positions, persisted contract price series, captured option-chain bars, and all <code class="mono text-slate-300">minute-summary</code> price trajectories in the timeframe.</p>
+                            <p class="text-[11px] text-slate-400 leading-relaxed">
+                                Analyzes executed trades, open positions, persisted contract price series, captured option-chain bars, and all <code class="mono text-slate-300">minute-summary</code> price trajectories strictly within the selected timeframe (<span id="analyzeRatchetScopeAllDates" class="mono text-slate-300">--</span>).
+                            </p>
                         </div>
                     </button>
                 </div>
-            </div>
-            <div class="px-5 py-3 bg-slate-950/90 border-t border-slate-800 flex items-center justify-end gap-2">
-                <button type="button" onclick="closeAnalyzeRatchetScopeModal()" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">Cancel</button>
-                <button id="btnConfirmAnalyzeRatchet" type="button" onclick="confirmAnalyzeRatchetScope()" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">Run Ratchet Analysis</button>
+
+                <div class="flex items-center justify-end gap-2 pt-1">
+                    <button type="button" onclick="closeAnalyzeRatchetScopeModal()" class="px-3 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[11px] font-semibold mono transition cursor-pointer">
+                        Cancel
+                    </button>
+                    <button id="btnConfirmAnalyzeRatchetScope" type="button" onclick="confirmAnalyzeRatchetScopeModal()" class="px-3.5 py-1 rounded bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-200 border border-cyan-400/60 text-[11px] font-bold mono transition cursor-pointer">
+                        Run Ratchet Analysis
+                    </button>
+                </div>
             </div>
         </div>
     </div>
@@ -2154,6 +2211,7 @@
             strikeAnalyzerEnabled: ('__STRIKE_ANALYZER_ENABLED__' === 'true'),
             findbestEnabled: ('__FINDBEST_ENABLED__' === 'true'),
             analyzeDayEnabled: ('__ANALYZE_DAY_ENABLED__' === 'true'),
+            hideLegacyMainPnl: ('__HIDE_LEGACY_MAIN_PNL__' !== 'false'),
             rsi30dEnabled: ('__RSI_30D_ENABLED__' === 'true'),
             rsi30dMin: Number('__RSI_30D_MIN__') || 30.0,
             nasdaqMustBePositive: ('__NASDAQ_MUST_BE_POSITIVE__' === 'true'),

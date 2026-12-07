@@ -7,6 +7,7 @@ const DASHBOARD_INACTIVITY_MINUTES = Math.max(0, Number(_DASH_CFG.inactivityMinu
 const STRIKE_ANALYZER_ENABLED = Boolean(_DASH_CFG.strikeAnalyzerEnabled);
 const FINDBEST_ENABLED = Boolean(_DASH_CFG.findbestEnabled);
 const ANALYZE_DAY_ENABLED = Boolean(_DASH_CFG.analyzeDayEnabled);
+const HIDE_LEGACY_MAIN_PNL = _DASH_CFG.hideLegacyMainPnl !== false;
 const RSI_30D_ENABLED = Boolean(_DASH_CFG.rsi30dEnabled);
 const RSI_30D_MIN = Number(_DASH_CFG.rsi30dMin) || 30.0;
 const NASDAQ_MUST_BE_POSITIVE = Boolean(_DASH_CFG.nasdaqMustBePositive);
@@ -35,10 +36,18 @@ if (STRIKE_ANALYZER_ENABLED) {
     if (hubStrikeRow) hubStrikeRow.classList.remove('hidden');
 }
 if (ANALYZE_DAY_ENABLED) {
-    const analyzeDayBtn = document.getElementById('btnAnalyzeDay');
-    if (analyzeDayBtn) analyzeDayBtn.classList.remove('hidden');
+    const taWrap = document.getElementById('hubTradeAnalyzerWrap');
+    const trWrap = document.getElementById('hubTrackerWrap');
+    const ctWrap = document.getElementById('hubContractsWrap');
+    if (taWrap) taWrap.classList.remove('hidden');
+    if (trWrap) { trWrap.classList.remove('lg:col-span-6'); trWrap.classList.add('lg:col-span-4'); }
+    if (ctWrap) { ctWrap.classList.remove('lg:col-span-6'); ctWrap.classList.add('lg:col-span-4'); }
     const wsAnalyzeDayBtn = document.getElementById('wsContractBtnAnalyzeDay');
     if (wsAnalyzeDayBtn) wsAnalyzeDayBtn.classList.remove('hidden');
+}
+const legacyHubCard = document.getElementById('hubLegacyCard');
+if (legacyHubCard) {
+    legacyHubCard.classList.toggle('hidden', HIDE_LEGACY_MAIN_PNL);
 }
 // 30-Day RSI is always collected & displayed; RSI_30D_ENABLED only activates the OptionBuyer buy gate (startup config)
 (function initRsi30HeaderUi() {
@@ -439,7 +448,8 @@ const _WORKSPACE_VIEW_SUBTITLES = {
 function _resolveInitialWorkspaceView() {
     try {
         const h = String(window.location.hash || '').replace(/^#/, '').trim().toLowerCase();
-        if (h === 'tracker' || h === 'contracts' || h === 'legacy') return h;
+        if (h === 'tracker' || h === 'contracts') return h;
+        if (h === 'legacy' && !HIDE_LEGACY_MAIN_PNL) return h;
     } catch (_) {
         // ignore hash access issues
     }
@@ -450,7 +460,10 @@ function openWorkspaceView(viewName, updateHash = true) {
     if (typeof closeAllActionMenus === 'function') {
         closeAllActionMenus();
     }
-    const normalized = ['hub', 'tracker', 'contracts', 'legacy'].includes(viewName) ? viewName : 'hub';
+    const allowedViews = HIDE_LEGACY_MAIN_PNL
+        ? ['hub', 'tracker', 'contracts']
+        : ['hub', 'tracker', 'contracts', 'legacy'];
+    const normalized = allowedViews.includes(viewName) ? viewName : 'hub';
     currentWorkspaceView = normalized;
 
     const panels = {
@@ -576,6 +589,118 @@ function fmtShortLocal(raw) {
     const tStr = fmtTzClock(raw, { second: '2-digit' });
     const tz = displayTzAbbr ? ` ${displayTzAbbr}` : '';
     return dStr ? `${dStr} ${tStr}${tz}` : `${tStr}${tz}`;
+}
+
+let _sharedBrowserLocalTzInfo = null;
+function _getBrowserLocalTzInfo() {
+    if (_sharedBrowserLocalTzInfo) return _sharedBrowserLocalTzInfo;
+    let tzName = 'Local';
+    let tzAbbr = 'LOCAL';
+    try {
+        tzName = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local';
+    } catch (_) {}
+    try {
+        const parts = new Intl.DateTimeFormat(undefined, { timeZoneName: 'short' }).formatToParts(new Date());
+        const tzPart = parts.find(p => p.type === 'timeZoneName');
+        if (tzPart && tzPart.value) tzAbbr = tzPart.value;
+    } catch (_) {}
+    _sharedBrowserLocalTzInfo = { tzName, tzAbbr };
+    return _sharedBrowserLocalTzInfo;
+}
+
+function _etClockToBrowserClock(etHhmm, refDateOrMs = null) {
+    const m = String(etHhmm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+    if (!m) return null;
+    const hh = Number(m[1]);
+    const mm = Number(m[2]);
+    if (!Number.isFinite(hh) || !Number.isFinite(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+
+    let refY = 0;
+    let refM = 0;
+    let refD = 0;
+    const isoDateMatch = typeof refDateOrMs === 'string' && refDateOrMs.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (isoDateMatch) {
+        refY = Number(isoDateMatch[1]);
+        refM = Number(isoDateMatch[2]);
+        refD = Number(isoDateMatch[3]);
+    } else {
+        const refDate = (typeof refDateOrMs === 'number' && Number.isFinite(refDateOrMs) && refDateOrMs > 0)
+            ? new Date(refDateOrMs)
+            : new Date();
+        try {
+            const nyParts = new Intl.DateTimeFormat('en-US', {
+                timeZone: 'America/New_York',
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit',
+            }).formatToParts(refDate);
+            const map = {};
+            for (const p of nyParts) map[p.type] = p.value;
+            refY = Number(map.year);
+            refM = Number(map.month);
+            refD = Number(map.day);
+        } catch (_) {
+            refY = refDate.getUTCFullYear();
+            refM = refDate.getUTCMonth() + 1;
+            refD = refDate.getUTCDate();
+        }
+    }
+
+    let utcMs = Date.UTC(refY, refM - 1, refD, hh, mm, 0, 0);
+    try {
+        const nyFmt = new Intl.DateTimeFormat('en-US', {
+            timeZone: 'America/New_York',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hourCycle: 'h23',
+        });
+        for (let iter = 0; iter < 2; iter++) {
+            const parts = nyFmt.formatToParts(new Date(utcMs));
+            const mp = {};
+            for (const p of parts) mp[p.type] = p.value;
+            const nyAsUtc = Date.UTC(Number(mp.year), Number(mp.month) - 1, Number(mp.day), Number(mp.hour) % 24, Number(mp.minute), 0, 0);
+            const targetAsUtc = Date.UTC(refY, refM - 1, refD, hh, mm, 0, 0);
+            const delta = targetAsUtc - nyAsUtc;
+            if (delta === 0) break;
+            utcMs += delta;
+        }
+    } catch (_) {
+        utcMs += 5 * 3600 * 1000;
+    }
+
+    const localD = new Date(utcMs);
+    if (!Number.isFinite(localD.getTime())) return null;
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const localHhmm = `${pad2(localD.getHours())}:${pad2(localD.getMinutes())}`;
+    const localDate = `${localD.getFullYear()}-${pad2(localD.getMonth() + 1)}-${pad2(localD.getDate())}`;
+    const { tzAbbr } = _getBrowserLocalTzInfo();
+    return { hhmm: localHhmm, dateIso: localDate, tzAbbr, epochMs: utcMs };
+}
+
+function _formatReasonInBrowserTz(reasonText, refDateOrMs = null, tzAbbrOverride = null) {
+    const raw = String(reasonText || '');
+    if (!raw) return '';
+    const { tzAbbr } = _getBrowserLocalTzInfo();
+    const useAbbr = tzAbbrOverride || tzAbbr || 'LOCAL';
+    const tzSlug = String(useAbbr).toLowerCase().replace(/[^a-z0-9]/g, '') || 'local';
+    const cvt = (hm) => {
+        if (!hm || hm === '*') return hm;
+        const res = _etClockToBrowserClock(hm, refDateOrMs);
+        return res ? res.hhmm : hm;
+    };
+
+    let out = raw.replace(
+        /outside_entry_window_et\(\s*et\s*=\s*(\d{1,2}:\d{2})\s*,\s*window\s*=\s*([0-9:*]+)\s*-\s*([0-9:*]+)\s*\)/gi,
+        (_, etClock, wStart, wEnd) => `outside_entry_window_${tzSlug}(${tzSlug}=${cvt(etClock)},window=${cvt(wStart)}-${cvt(wEnd)})`,
+    );
+    out = out.replace(
+        /(before_window|after_window)\(\s*(\d{1,2}:\d{2})\s*\)/gi,
+        (_, fnName, etClock) => `${fnName}(${cvt(etClock)} ${useAbbr})`,
+    );
+    return out;
 }
 
 function fmtCurrency(v) {
@@ -1472,11 +1597,11 @@ function renderStatusMetrics(m) {
             el.className = closedDeltaCls;
         });
 
-        ['hubCardClosedCount', 'wsContractClosedCount'].forEach(id => {
+        ['hubCardClosedCount', 'wsContractClosedCount', 'hubAnalyzerClosedCount'].forEach(id => {
             const el = document.getElementById(id);
             if (el) el.textContent = String(cnt);
         });
-        ['hubCardClosedDelta', 'wsContractClosedDelta'].forEach(id => {
+        ['hubCardClosedDelta', 'wsContractClosedDelta', 'hubAnalyzerClosedDelta'].forEach(id => {
             const el = document.getElementById(id);
             if (!el) return;
             const clsSize = id === 'wsContractClosedDelta' ? 'text-xs' : 'text-sm mt-0.5';
@@ -1488,7 +1613,6 @@ function renderStatusMetrics(m) {
                 el.className = `mono font-semibold truncate tabular-nums text-slate-400 ${clsSize}`;
             }
         });
-
         const watches = Object.entries(os.stop_loss_watches || {});
         const slOrders = os.stop_loss_orders ?? 0;
         const slTxt = watches.length > 0
@@ -2378,11 +2502,23 @@ function renderSymbolDeepDive() {
 const DETAIL_MINI_LOG_LIMIT = 5;
 const DETAIL_MINI_LOG_POLL_MS = 5000;
 let _detailMiniLogSymbol = '';
+let _detailMiniLogTodayOnly = true;
 let _detailMiniLogReqSeq = 0;
 let _detailMiniLogInFlight = false;
 let _detailMiniLogLastFetchMs = 0;
 let _detailMiniLogLastBarKey = '';
 let _detailMiniLogFollowupTimer = null;
+
+function setDetailMiniLogScope(todayOnly) {
+    _detailMiniLogTodayOnly = !!todayOnly;
+    const btnToday = document.getElementById('btnDetailMiniLogToday');
+    const btnAll = document.getElementById('btnDetailMiniLogAll');
+    const actCls = 'px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 font-semibold transition cursor-pointer';
+    const idleCls = 'px-1.5 py-0.5 rounded text-slate-400 hover:text-white transition cursor-pointer';
+    if (btnToday) btnToday.className = _detailMiniLogTodayOnly ? actCls : idleCls;
+    if (btnAll) btnAll.className = !_detailMiniLogTodayOnly ? actCls : idleCls;
+    refreshDetailBuySellMiniLog(true);
+}
 
 function _formatDetailMiniLogTime(entry) {
     const epMs = entry && typeof entry.timestamp_epoch_ms === 'number' && Number.isFinite(entry.timestamp_epoch_ms) && entry.timestamp_epoch_ms > 0
@@ -2392,15 +2528,16 @@ function _formatDetailMiniLogTime(entry) {
         const fb = (entry && (entry.timestamp_short || entry.timestamp)) || '--';
         return { shortLabel: fb, title: (entry && entry.timestamp) || fb };
     }
-    const clock = fmtTzClock(epMs, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    const entryDate = fmtTzDateShort(epMs);
-    const todayDate = fmtTzDateShort(Date.now());
-    const shortLabel = (entryDate && todayDate && entryDate !== todayDate)
-        ? `${entryDate} ${fmtTzClock(epMs, { hour: '2-digit', minute: '2-digit' })}`
-        : clock;
+    const d = new Date(epMs);
+    const now = new Date();
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const clock = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+    const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    const datePrefix = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+    const { tzName, tzAbbr } = _getBrowserLocalTzInfo();
     return {
-        shortLabel,
-        title: `${entryDate ? entryDate + ' ' : ''}${clock} ${displayTzAbbr}`,
+        shortLabel: sameDay ? clock : `${datePrefix} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`,
+        title: `${d.getFullYear()}-${datePrefix} ${clock} ${tzAbbr} (${tzName})`,
     };
 }
 
@@ -2408,7 +2545,14 @@ function renderDetailBuySellMiniLog(sym, entries, counts = null, statusMessage =
     const titleEl = document.getElementById('detailBuySellMiniTitle');
     const metaEl = document.getElementById('detailBuySellMiniMeta');
     const listEl = document.getElementById('detailBuySellMiniList');
+    const timeTh = document.getElementById('detailBuySellMiniTimeTh');
     if (!listEl) return;
+
+    const { tzName: browserTzName, tzAbbr: browserTzAbbr } = _getBrowserLocalTzInfo();
+    if (timeTh) {
+        timeTh.textContent = `Time (${browserTzAbbr})`;
+        timeTh.title = `Timestamps displayed in browser timezone: ${browserTzName}`;
+    }
 
     const cleanSym = String(sym || '').trim().toUpperCase();
     if (titleEl) {
@@ -2428,17 +2572,21 @@ function renderDetailBuySellMiniLog(sym, entries, counts = null, statusMessage =
     const rows = Array.isArray(entries) ? entries.slice(0, DETAIL_MINI_LOG_LIMIT) : [];
     const totalMatched = counts && typeof counts.matched === 'number' ? counts.matched : rows.length;
     if (metaEl) {
+        const scopeSuffix = _detailMiniLogTodayOnly ? 'Today' : 'All';
         if (rows.length === 0) {
-            metaEl.textContent = '0 entries';
-            metaEl.title = `No buy/sell analysis entries recorded yet for ${cleanSym || 'selected symbol'}`;
+            metaEl.textContent = `0 entries (${scopeSuffix})`;
+            metaEl.title = `No buy/sell analysis entries recorded in ${scopeSuffix.toLowerCase()} scope for ${cleanSym || 'selected symbol'}`;
         } else {
-            metaEl.textContent = totalMatched > rows.length ? `Latest ${rows.length} of ${totalMatched}` : `Latest ${rows.length}`;
-            metaEl.title = `Showing newest ${rows.length} of ${totalMatched} buy/sell log entries for ${cleanSym} (${displayTzAbbr})`;
+            metaEl.textContent = totalMatched > rows.length ? `Latest ${rows.length} of ${totalMatched} (${scopeSuffix})` : `Latest ${rows.length} (${scopeSuffix})`;
+            metaEl.title = `Showing newest ${rows.length} of ${totalMatched} buy/sell log entries for ${cleanSym} (${browserTzAbbr})`;
         }
     }
 
     if (rows.length === 0) {
-        const emptyHtml = `<tr><td colspan="8" class="px-3 py-3 text-center text-slate-500">No buy/sell log entries for <span class="text-slate-300 font-semibold">${escSvg(cleanSym || '--')}</span> yet.</td></tr>`;
+        const emptyHint = _detailMiniLogTodayOnly
+            ? `No buy/sell log entries today for <span class="text-slate-300 font-semibold">${escSvg(cleanSym || '--')}</span> — click <button type="button" onclick="setDetailMiniLogScope(false)" class="text-cyan-300 underline hover:text-cyan-200 cursor-pointer">All</button> to scan older log files.`
+            : `No buy/sell log entries for <span class="text-slate-300 font-semibold">${escSvg(cleanSym || '--')}</span> yet.`;
+        const emptyHtml = `<tr><td colspan="8" class="px-3 py-3 text-center text-slate-500">${emptyHint}</td></tr>`;
         if (listEl.dataset.lastHtml !== emptyHtml) {
             listEl.innerHTML = emptyHtml;
             listEl.dataset.lastHtml = emptyHtml;
@@ -2480,7 +2628,8 @@ function renderDetailBuySellMiniLog(sym, entries, counts = null, statusMessage =
             ? `<span class="font-semibold ${pnlCls} mr-1.5">(${escSvg(pnlVal)})</span>`
             : '';
 
-        const reasonText = String(e.reason || e.raw_message || e.event || '').trim();
+        const rawReasonText = String(e.reason || e.raw_message || e.event || '').trim();
+        const reasonText = _formatReasonInBrowserTz(rawReasonText, e.timestamp_epoch_ms, browserTzAbbr);
         const tooltipParts = [
             `${timeFmt.title} · ${isBuy ? 'BUY' : 'SELL'} · ${dec}`,
             e.contract && e.contract !== 'n/a' && e.contract !== 'none' ? `Contract: ${e.contract}` : '',
@@ -2491,9 +2640,12 @@ function renderDetailBuySellMiniLog(sym, entries, counts = null, statusMessage =
             pnlVal !== '--' ? `P/L: ${pnlVal}` : '',
             reasonText ? `Reason: ${reasonText}` : '',
         ].filter(Boolean);
+        const openCall = _detailMiniLogTodayOnly
+            ? `openOptionLogsPanel('${safeSymAttr}')`
+            : `openOptionLogsPanel('${safeSymAttr}', { startFilter: '', stopFilter: '', resetFilters: false })`;
 
         return `
-            <tr onclick="openOptionLogsPanel('${safeSymAttr}')" title="${escSvg(tooltipParts.join('\n'))}" class="hover:bg-slate-900/70 cursor-pointer transition align-top">
+            <tr onclick="${openCall}" title="${escSvg(tooltipParts.join('\n'))}" class="hover:bg-slate-900/70 cursor-pointer transition align-top">
                 <td class="px-3 py-1.5 text-slate-300 whitespace-nowrap">${escSvg(timeFmt.shortLabel)}</td>
                 <td class="px-2 py-1.5 whitespace-nowrap"><span class="px-1.5 py-0.5 rounded border text-[9.5px] font-bold ${streamCls}">${isBuy ? 'BUY' : 'SELL'}</span></td>
                 <td class="px-2 py-1.5 whitespace-nowrap"><span class="inline-block px-1.5 py-0.5 rounded border text-[9.5px] font-semibold ${decCls}">${escSvg(dec)}</span></td>
@@ -2575,6 +2727,11 @@ async function refreshDetailBuySellMiniLog(force = false, symOverride = null) {
         params.set('exact_symbol', sym);
         params.set('limit', String(DETAIL_MINI_LOG_LIMIT));
         params.set('limit_per_file', '50000');
+        if (_detailMiniLogTodayOnly) {
+            const todayMidnight = new Date();
+            todayMidnight.setHours(0, 0, 0, 0);
+            params.set('start_ms', String(todayMidnight.getTime()));
+        }
         params.set('_ts', String(Date.now()));
         const res = await _fetchWithTimeout(`/api/option-logs?${params.toString()}`, { cache: 'no-store' }, 10000);
         if (_idleRedirecting || seq !== _detailMiniLogReqSeq) return;

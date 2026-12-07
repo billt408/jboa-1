@@ -17,6 +17,180 @@
 
 ---
 
+## `v0.1.136` — 2026-12-07
+
+- **`Today` Default, Log `mtime` Skip & Browser Timezone Formatting (`multiStreamRSI.py`, `lib/multistream/analytics/option_logs.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/app.js`, `lib/multistream/templates/static/trade_modals.js`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **File `mtime` Skip & Larger Cache (`option_logs.py`):** Added `_list_provider_option_log_files_with_mtime()` so `read_option_analysis_logs()` skips opening/parsing any `.log` file whose `st_mtime < start_epoch - 60s`, and raised `_OPTION_LOG_FILE_CACHE_MAX_ENTRIES` from `128` to `512` to eliminate LRU cache thrashing across multi-week buyer/seller log archives.
+  - **`Today` Default + `Today` / `All` Toggles (`dashboard.html`, `app.js`, `trade_modals.js`):** Defaulted both the **Buy / Sell Decision & Execution Logs** modal (`START = today 00:00`) and the Symbol Inspector **`Recent Buy/Sell Log`** mini-log (`start_ms` = local midnight) to **Today**, adding one-click **`Today`** | **`All`** buttons to expand to full historical logs on demand.
+  - **Browser Timezone Display & Reason Window Translation (`dashboard.html`, `app.js`, `trade_modals.js`, `analytics_modals.js`):** Updated `_formatDetailMiniLogTime()` and `#detailBuySellMiniTimeTh` to render in the browser's local timezone (e.g., `Time (PST)`), added `_etClockToBrowserClock()` / `_formatReasonInBrowserTz()` to convert ET entry-window reason text (`outside_entry_window_et(et=...,window=...)`, `before_window(...)`, `after_window(...)`) into the browser's timezone across logs, ledger cells, and **Analyze – Buy Side** entry times/reasons (preserving original ET text in tooltips). Zero changes to live trading/risk logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.135` — 2026-12-07
+
+- **Fix `Analyze – Buy Side` Multi-Week Timeout (`multiStreamRSI.py`, `lib/multistream/analytics/buy_analysis.py`, `lib/multistream/templates/static/analytics_modals.js`):**
+  - **Eliminate Cold Double Disk Read & Vectorize Gate Search (`buy_analysis.py`):** Removed the duplicate full-disk `minute-summary-*.jsonl` parse (`raw_bar_lookup` / `_load_minute_summary_kinematics_index`), cached `(minute_start_utc -> ET date/epoch)` timestamp parsing across lines, switched signal deduplication and trade lookup to `ts_epoch` integer arithmetic and binary search (`_find_exact_minute_bar`), added `_BUY_FORWARD_CACHE` keyed by `(file_signature, empirical_beta)` so multi-week causal forward horizons (`+5m/+10m/+15m/+30m`, `MFE/MAE`) persist across date-range queries, pre-screened bars to candidate oversold ceilings with split `lb==0` core tuples (`fast_bars_core`), and restricted final baseline/optimal deduplication to `screened_bars` instead of rescanning all regular-session bars.
+  - **90s Client Abort Headroom (`analytics_modals.js`):** Updated `runAnalyzeBuy()` to use `_ANALYZE_BUY_TIMEOUT_MS = 90000` (with matching timeout notice) so initial cold scans over multi-month JSONL archives do not abort prematurely. Zero changes to live trading/risk logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.134` — 2026-12-06
+
+- **Add `Analyze – Buy Side` Workspace Using `logs/minute-summary-*.jsonl` (`multiStreamRSI.py`, `lib/multistream/analytics/__init__.py`, `lib/multistream/analytics/buy_analysis.py`, `lib/multistream/web/admin_server.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`, `docs/CONFIGURATION_AND_API_REFERENCE.md`):**
+  - **Backend Analyzer & Endpoint (`buy_analysis.py`, `admin_server.py`):** Added `analyze_buy_side()` and `GET /api/analyze-buy?from=YYYY-MM-DD&to=YYYY-MM-DD` (gated by `[dashboard] analyze_day=true`), reading regular-session `logs/minute-summary-*.jsonl` snapshots to compute causal same-day forward returns (`+5m/+10m/+15m/+30m`, `MFE/MAE`, `Win-First` vs. `Immediate-Red`), audit closed trades at entry (`KEPT` vs. `FILTER`), attribute performance across `Regime`, `Forecast/Crossover`, `Time of Day (ET)`, `NASDAQ (QQQ)`, `30D RSI Band`, and `Symbol`, and evaluate candidate `[general]`/`[option_buyer]` gate configurations.
+  - **Trade Analyzer Buy-Side Panels (`dashboard.html`, `analytics_modals.js`):** Added **`Analyze – buy side`** (`#hubTradeAnalyzerCard` updated to `5 Tools`) featuring 5 summary KPI cards, a switchable **`Signal Map (RSI vs Velocity v)`** & **`Time-of-Day Edge (ET)`** interactive SVG chart (`#analyzeBuyChartSvg`) with executed-trade overlays and hover crosshairs, optimal `[general]`/`[option_buyer]` `lib/parms.ini` diff & Top 6 candidate table, 6-tab attribution tables, and an executed-trade/signal entry gate audit table. Zero changes to live trading/risk logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.133` — 2026-12-06
+
+- **Exit Reason Totals Summary Strip on `Analyze – Ratchet` Scatter Legend (`multiStreamRSI.py`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Dynamic Per-Reason Counts & Net P/L (`analytics_modals.js`):** Added `#ratchetExitReasonTotalsSlot` (`_buildRatchetExitReasonTotalsHtml()`) right-aligned on the **Ratchet Boundary & Data Scatter** legend bar, breaking down the currently selected/checked trades by exit reason (**`Ratchet`**, **`BE`**, **`Safe`**, **`Target`**, **`Stop/Loss`**) with live trade counts, net P/L (`$`), average `%` hover tooltips, and instant synchronization whenever per-row checkboxes, source filters, or `What-If (Optimal)` / `In-Place (Baseline)` parms change. Zero changes to trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.132` — 2026-12-06
+
+- **3-Way Toggle for `Analyze – Ratchet` Drawdown & P/L Visualization (`multiStreamRSI.py`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **`Drop Floor (Peak vs -DD%)` Default View (`analytics_modals.js`):** Replaced the sideways `DD Boundary` axes with **`Drop Floor (Peak vs -DD%)`** (default), placing **`Peak Profit MFE (%)`** horizontally (`→`) and signed **`Drawdown From Peak (-DD%)`** vertically downward from `0%`, so **Safe Hold (`>= Floor`)** stays cleanly above the stepped `-eff_dd_pct` ceiling and **Ratchet Exit Trigger Zone (`< Floor`)** sits below, complete with `-1.5%` `Min Floor`, vertical `BE +X%` arming line, right-aligned stacked tier callouts, comparison boundary, minute cloud, and foreground `★ Actual Exit` stars.
+  - **`Trade Bars (Peak vs Kept)` & `P/L Envelope (Peak vs P/L%)` (`analytics_modals.js`):** Added **`Trade Bars (Peak vs Kept)`** (trades sorted by Peak MFE % with Peak MFE ghost bars, rose drawdown giveback gap, zone-colored solid Kept P/L bars, per-bar minute cloud dots, foreground `★ Actual Exit` stars, weighted bar hover/right-click picking, and bar-column trace animation) alongside **`P/L Envelope (Peak vs P/L%)`**, preserving pan/zoom, Scale presets, and Trace/Exit Details workflows across all 3 views. Zero changes to trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.131` — 2026-12-06
+
+- **Render `★ Actual Exit` Stars Above Overlapping Circles (`multiStreamRSI.py`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Layered Scatter Rendering (`analytics_modals.js`):** Separated `buildRatchetScatterSvg()` output into `linkEls` (dashed comparison lines below markers), `markerEls` (circles, diamonds, squares, profit targets), and `actualStarEls` (`★ Actual Exit` grey stars drawn in a foreground pass above markers), ensuring every unclipped `★ Actual Exit` star remains clearly visible when overlapping a Stop/Loss or Held Safe circle (including identical `In-Place (Baseline)` exits). Zero changes to trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.130` — 2026-12-06
+
+- **Refine `Trade Analyzer` Landing Header & Badge Colors (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Replaced `Actions ▾` Header Dropdown with `← Back to Main Panel` (`dashboard.html`):** Removed `#analyzeDayActionsWrap` / `#btnAnalyzeDayActions` from the `#analyzeDayModal` header and placed **`← Back to Main Panel`** (`#btnTradeAnalyzerMainPanel`) in its position to close the modal and return cleanly to `#mainHubPanel`.
+  - **Non-Cyan Informational Tags & Updated Copy (`dashboard.html`, `analytics_modals.js`):** Updated `#tradeAnalyzerActionBadge` (`Select an Action`) to neutral slate (`bg-slate-800/90 text-slate-300 border-slate-600/80`) and the **`Overall analysis`** card `all parms` badge to violet (`bg-violet-500/15 text-violet-300 border-violet-500/35`), reserving cyan strictly for selectable buttons/controls, and removed the `from Actions ▾` / `or from Actions ▾` phrasing from `#analyzeDaySubtitle` and the landing helper text. Zero changes to trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.129` — 2026-12-06
+
+- **Simplify `Trade Analyzer` Card Footer (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/app.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Removed `Ratchet Mode` Footer Item (`dashboard.html`, `app.js`):** Removed the `Ratchet Mode` label and `#hubAnalyzerDynMode` value from `#hubTradeAnalyzerCard` and laid out the remaining 3 footer metrics (**`Actions`**, **`Closed Trades`**, **`Realized P/L`**) cleanly across 3 columns. Zero changes to trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.128` — 2026-12-06
+
+- **Promote `Trade Analyzer` to Top-Row Workspace Card on Main Panel (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/app.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **First-Class Main Panel Card (`dashboard.html`, `app.js`):** Added `#hubTradeAnalyzerCard` (`#hubTradeAnalyzerWrap`) to `#hubWorkspaceCardsGrid` alongside **`Symbol/Option Price Tracker`** and **`Contract Details`** (scaling the top cards row cleanly across 3 equal columns when `[dashboard] analyze_day = true`, with live `Closed Trades`, `Realized P/L`, and `Ratchet Mode` telemetry, or 2 columns when disabled) and removed **`Trade Analyzer`** (`#btnAnalyzeDay`) from the Main Header **`Actions ▾`** drop-down list (`#headerActionsMenu`). Zero changes to trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.127` — 2026-12-06
+
+- **Ensure Consistent Actual-Trade Matching in Ratchet `Exit Details` (`multiStreamRSI.py`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Lazy `/api/option-history` Hydration (`analytics_modals.js`):** Updated `openExitDetailsFromRatchet()` to fetch `/api/option-history` on demand when `latestOptionHistory` has not yet been populated (e.g., when opening **Trade Analyzer** directly from the main panel before opening **Contract Details** or **Visualize Trades**). Executed and open trades now consistently display their recorded **`CLOSED TRADE`** / **`OPEN POSITION`** broker exit audit (with Order IDs, At-Trade `parms.ini` snapshot, and execution log) while the **`Analyze – Ratchet Replay`** banner reflects the active scope's simulated **`What-If (Optimal)`** (or **`In-Place (Baseline)`**) exit. Zero changes to trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.126` — 2026-12-06
+
+- **Highlight Corresponding `★ Actual Exit` Star on Focus or Selection (`multiStreamRSI.py`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Layered Star Focus Overlay (`analytics_modals.js`):** Added `#ratchetActualStarFocusLayer` above the scatter markers so whenever an executed trade's circle, diamond, square, or star is hovered on the chart, hovered in the **Per-Trajectory Ratchet Replay** table, selected via the right-click context menu (including per-item hover in overlapping-marker popups), or traced on the chart, its corresponding `★ Actual Exit` star and connecting dashed line immediately illuminate in high-contrast gold (`#fde047` star + halo + `★ Actual` label) — making even same-coordinate overlapped stars and edge-clipped stars clearly visible. Zero changes to trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.125` — 2026-12-06
+
+- **More Prominent Dashed Actual-Exit Links on Ratchet Chart (`multiStreamRSI.py`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Visual Clarity (`analytics_modals.js`):** Increased contrast, stroke width (`1.6px`), opacity (`0.8`), and dash spacing (`4,3`) on the dashed line connecting each grey `★ Actual Exit` star to its colored simulated Ratchet marker so the actual-vs-simulated exit shift is easier to read against the chart background. Zero changes to trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.124` — 2026-12-06
+
+- **Add `Exit Details` Action to `Analyze – Ratchet` Context Menu (`multiStreamRSI.py`, `lib/multistream/templates/static/analytics_modals.js`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Ratchet Context Menu & Exit Audit (`analytics_modals.js`, `trade_modals.js`):** Added **`Exit Details →`** (plus inline **`Exit`** action buttons inside overlapping-marker menus) to `#ratchetScatterContextMenu` for both chart markers and Per-Trajectory Ratchet Replay table rows. Clicking **`Exit Details`** opens `#closingRulePopupModal` (`openExitDetailsFromRatchet()`) with an injected **Analyze – Ratchet Replay (`What-If (Optimal)` / `In-Place (Baseline)`)** summary banner comparing simulated P/L, peak MFE, exit drawdown, volatility/spread multiplier, and `Δ vs Actual`, supporting matched executed/open trades as well as simulated `Min-Summary` (`window_close` / simulated Tier 1–4 triggers) and option-chain trajectories without extraneous `/api/option-logs` lookups. Zero changes to trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.123` — 2026-12-06
+
+- **Restore `Analyze – Ratchet Scope` Pop-Up (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Ratchet-Exclusive Scope Pop-Up (`dashboard.html`, `analytics_modals.js`):** Restored `#analyzeRatchetScopeModal` (**`Analyze – Ratchet Scope`**, allowing selection between **`Trades Only`** and **`All Contract Data`** strictly within the staged `From–Through` dates), triggered whenever clicking **`Run Ratchet Analysis →`** inside **Analyze – Ratchet** (staging card or parameter bar), clicking the compact **`Scope:`** trigger (`#btnOpenRatchetScopeModal`), or launching **`Ratchet →`** from `Analyze Daily P/L`. Other Trade Analyzer actions (`Overall analysis`, `Analyze Daily P/L`, `Visualize Trades`) remain unaffected. Zero changes to trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.122` — 2026-12-06
+
+- **Clarify `Analyze Daily P/L` & Trade Analyzer Action Navigation (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Per-Action Title & Back Navigation (`dashboard.html`, `analytics_modals.js`):** Added **`← Back to Trade Analyzer`** (`#btnTradeAnalyzerBack`) in the `#analyzeDayModal` header whenever an analysis action is active, changed the modal title (`#analyzeDayModalTitle`) to **`Analyze Daily P/L`** (and **`Analyze – Ratchet`** / **`Overall Analysis`**) while hiding the duplicate action badge, and removed the redundant top-bar **`Show Daily P/L Chart →`** CTA from `#tradeAnalyzerParamsBar`.
+  - **Streamlined Staging Card (`analytics_modals.js`):** Removed **`Step 2`** labels and the duplicate center **`Analyze – daily P/L`** heading, changed read-only `Window:` / `Metric:` status pills away from cyan (keeping cyan reserved for selectable buttons), and updated helper wording to `Pick a Window and Metric, or select Ranges / Single Days / From–Through and Metric above, then click below to plot.` Zero changes to trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.121` — 2026-12-06
+
+- **Redesign Analysis Workflow into `Trade Analyzer` (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Main Header & Actions Bar (`dashboard.html`):** Removed **`Visualize Trades`** from the Main Header **`Actions ▾`** dropdown (`#headerActionsMenu`) and renamed **`Analyze Trades`** (`#btnAnalyzeDay`, plus `#wsContractBtnAnalyzeDay` in Contract Actions) to **`Trade Analyzer`**.
+  - **Action-First Parameter Workflow (`dashboard.html`, `analytics_modals.js`):** Renamed `#analyzeDayModal` to **`Trade Analyzer`**, added **`Visualize Trades`** to its **`Actions ▾`** bar (`#analyzeDayActionsMenu`) with **no parameters** (opening `#dynamicExitRulesModal` with **`← Back to Trade Analyzer`**), and redesigned the modal body and contextual `#tradeAnalyzerParamsBar` so operators first select an action (**`Overall analysis`**, **`Analyze - ratchet`**, **`Analyze – daily P/L`**, or **`Visualize Trades`**) and only then see the applicable parameters (`Ranges` / `Single Days` / `From–Through` shared across `Overall analysis`, `Analyze - ratchet`, and `Analyze – daily P/L`, plus inline `Scope` for `Analyze - ratchet` and `Window`/`Metric` for `Analyze – daily P/L`). Zero changes to trading logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.120` — 2026-12-06
+
+- **Hide `Legacy Main Panel` Option via `[general] hide_legacy_main_pnl` (`multiStreamRSI.py`, `lib/parms.ini`, `lib/multistream/config.py`, `lib/multistream/web/admin_server.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/app.js`, `docs/CONFIGURATION_AND_API_REFERENCE.md`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Configuration Flag (`lib/parms.ini`, `config.py`, `admin_server.py`):** Added `[general] hide_legacy_main_pnl = true` (env fallback `HIDE_LEGACY_MAIN_PNL`, strict `true` default), exposed in `FEATURE_CONFIG` startup logs, `/cli/status`, and `window.__DASHBOARD_CONFIG__.hideLegacyMainPnl`.
+  - **Main Hub UI Gating (`dashboard.html`, `app.js`):** Marked `#hubLegacyCard` hidden by default and controlled its visibility plus `#legacy` workspace routing from `HIDE_LEGACY_MAIN_PNL` so the **`Legacy Main Panel`** option does not display on the Main Hub unless `hide_legacy_main_pnl = false`. Zero changes to trading or risk filter logic.
+
+---
+
+## `v0.1.119` — 2026-12-06
+
+- **Strict Timeframe Scoping for `All Contract Data` in `Analyze - Ratchet` (`multiStreamRSI.py`, `lib/multistream/analytics/ratchet_analysis.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **End-of-Range Clamping (`ratchet_analysis.py`):** Clamped `all_contract_data` open-position mark evaluation (`eval_end_utc = min(now_utc, end_utc_bound)`) and option-chain remote bar collection strictly to `[from_date, to_date]` (`US/Eastern`), and kept `overall_date_bounds` aligned with closed-trade bounds so historical runs never pull marks from later dates.
+  - **Scope Dialog & Banner Clarity (`dashboard.html`, `analytics_modals.js`):** Updated `#analyzeRatchetScopeModal` to normalize inverted date inputs and display the active `From`–`To` dates directly inside the **All Contract Data** card (`Selected Timeframe · Trades + Chains + Minute-Summary`), and included the active date span inside the results scope banner. Zero changes to live trading/risk filter logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.118` — 2026-12-06
+
+- **Add `Reset Chart` Button to `Analyze - Ratchet` Plot (`multiStreamRSI.py`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - Added a pinned **`↺ Reset Chart`** button (`#btnRatchetResetChart` inside `#ratchetResetChartSlot`) in the top-right corner of the **Analyze - Ratchet** scatter chart canvas (with extra top headroom on stacked tier callout badges so it never collides with `RATCHET T3`), invoking `resetRatchetChart()` to restore default `Focus` pan/zoom, clear any active `Trace trade` line, close open marker context menus, and reset the hover readout. Zero changes to live trading/risk filter logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.117` — 2026-12-06
+
+- **Stop `Trace trade` Line Cleanly at Trade Exit (`multiStreamRSI.py`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - Updated `_buildRatchetTraceSequence()` to stop adding chronological bars past the active trade exit timestamp (`sell_utc` for `What-If (Optimal)` or `base_sell_utc` for `In-Place (Baseline)`) and terminate directly at the plotted exit coordinate, and updated `setRatchetParmsView()` to re-sync active trace endpoints when flipping between `What-If` and `In-Place` modes. Zero changes to live trading/risk filter logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.116` — 2026-12-06
+
+- **Add `Trace trade` Action & Sequential Trajectory Animation in `Analyze - Ratchet` (`multiStreamRSI.py`, `lib/multistream/analytics/ratchet_analysis.py`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Context Menu `Trace trade` Option (`analytics_modals.js`):** Added **`Trace trade ↳`** inside `#ratchetScatterContextMenu` (for both single markers/table rows and overlapping marker menus), invoking `traceTradeOnRatchetChart()` to sequentially connect chronological trade points dot-to-dot inside `#ratchetTraceLayer` with a short pause between steps (`_stepRatchetTradeTrace()`), highlighting the active leading edge and `START` / `END` anchors while remaining synchronized with pan/zoom and `DD Boundary` &harr; `P/L Envelope` view switches, plus **`↺ Replay`** and **`× Clear`** controls in `#ratchetTraceStatusSlot`.
+  - **Full Causal Timeline History (`ratchet_analysis.py`):** Pre-populated `rows[].history` across the entire trade lifetime (uniformly capped at 240 points preserving entry & exit) with exact causal `peak_pnl_pct` and `_compound_drawdown_pct` (`dd_pct`) values for accurate sequential trace plotting. Zero changes to live trading/risk filter logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.115` — 2026-12-06
+
+- **Per-Row & Title-Bar Chart Visibility Checkboxes in `Analyze - Ratchet` (`multiStreamRSI.py`, `lib/multistream/analytics/ratchet_analysis.py`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Selective Chart Plotting (`analytics_modals.js`, `ratchet_analysis.py`):** Added `_ratchetHiddenIndices` state (defaulting empty so all rows are checked and displayed together), per-row checkboxes in the **Per-Trajectory Ratchet Replay** table (`toggleRatchetRowVisible()`), and a synced **enable-all / disable-all checkbox in the table title bar** (`#ratchetSelectAllTitleCheckbox` with `X/Y on Chart` readout) plus column-header checkbox (`#ratchetSelectAllColCheckbox`, supporting indeterminate mixed states via `_syncRatchetCheckboxesUi()`).
+  - **Exact Point & Minute-Cloud Filtering:** Tagged backend cloud samples with `traj_id` (`ratchet_analysis.py`) and updated `_computeRatchetScatterViewMeta()` so unchecking rows immediately hides their scatter markers, `★ Actual Exit` links, and minute cloud samples via `_rerenderRatchetScatterOnly()` without resetting modal or table scroll position. Zero changes to live trading/risk filter logic or `lib/parms.ini`.
+
+---
+
+## `v0.1.114` — 2026-12-06
+
+- **Add Interactive Pan & Zoom to `Analyze - Ratchet` Charts (`multiStreamRSI.py`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Data-Space Cursor-Anchored Wheel Zoom & Click-Drag Panning (`analytics_modals.js`):** Added `_ratchetCustomViewport`, `_ratchetDragState`, `_clampRatchetCustomViewport()`, `onRatchetScatterWheel()`, `onRatchetScatterMouseDown()`, `onRatchetScatterDblClick()`, `zoomRatchetScatter()`, `resetRatchetScatterPanZoom()`, and partial re-render `_rerenderRatchetScatterOnly()` across both **DD Boundary (`DD% vs Peak`)** and **P/L Envelope (`Peak vs P/L%`)** views and both **`What-If (Optimal)`** and **`In-Place (Baseline)`** `Parms:` modes. Operators can scroll to zoom at the cursor, drag inside the plot box to pan horizontally/vertically, or use toolbar **`−`** / **`Reset (Z%)`** / **`+`** buttons and double-click to reset without disturbing table scroll, hover crosshairs, or the right-click **Visualize Trade** context menu.
+  - **Adaptive Grid & Clipped Geometry:** Switched shaded Safe Hold / Trigger Zone / P/L Envelope polygons, stepped boundary walls, comparison walls, and diagonal `100% Peak` reference lines inside `#ratchetPlotClip` to unclamped raw projections (`xRaw()`/`yRaw()`) with adaptive decimal/integer gridline spacing (`_pickRatchetGridStep()`, `_formatRatchetTick()`) and fixed right-side tier callouts with view-clamped connector anchors. Zero changes to live trading/risk filter logic or `lib/parms.ini`.
+
+---
+
 ## `v0.1.113` — 2026-12-05
 
 - **Add `Analyze – daily P/L` Mode & Line Chart (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**

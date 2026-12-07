@@ -1,5 +1,8 @@
 """Post-trade diagnostics, option log analysis, strike analysis, and chart capture (Step 9)."""
 
+from lib.multistream.analytics.buy_analysis import (
+    analyze_buy_side,
+)
 from lib.multistream.analytics.day_analysis import (
     _ANALYZE_DAY_PARM_META,
     _ANALYZE_DAY_SMOOTH_METHODS,
@@ -121,6 +124,7 @@ __all__ = [
     "_simulate_trade_with_parms",
     "_synthesize_optimal_day_parms",
     "_write_png_file_atomic",
+    "analyze_buy_side",
     "analyze_day_ratchet",
     "analyze_day_trades",
     "analyze_findbest_contract",
