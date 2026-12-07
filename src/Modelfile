@@ -1,2 +1,3 @@
 FROM qwen2.5-coder:7b
 PARAMETER num_thread 4
+PARAMETER num_ctx 8192

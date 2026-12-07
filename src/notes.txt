@@ -348,4 +348,31 @@ Environment="OLLAMA_KEEP_ALIVE=24h"
 Then apply:bash
 sudo systemctl daemon-reload && sudo systemctl restart ollama
 
+cat << 'EOF' > Modelfile
+FROM qwen2.5-coder:7b
+PARAMETER num_thread 4
+PARAMETER num_ctx 8192
+EOF
+ollama create qwen2.5-coder-fast:7b -f Modelfile && ollama stop qwen2.5-coder-fast:7b
+gathering model components 
+using existing layer sha256:60e05f2100071479f596b964f89f510f057ce397ea22f2833a0cfe029bfc2463 
+using existing layer sha256:66b9ea09bd5b7099cbb4fc820f31b575c0366fa439b08245566692c6784e281e 
+using existing layer sha256:1e65450c30670713aa47fe23e8b9662bdf4065e81cc8e3cbfaa98924fcc0d320 
+using existing layer sha256:832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e 
+creating new layer sha256:52891f38f63a2857b80481067f8340d09eb66e4c90b9d8e736f71b4aea3384b7 
+writing manifest 
+success 
+((.venv) ) [billt@localhost src]$ ollama stop qwen2.5-coder-fast:7b 
+
+link for open WebUI llm tuning: https://share.google/aimode/LPBQURS7WaYYRINJI
+
+cat << 'EOF' > Modelfile.gemma
+FROM gemma3:4b
+PARAMETER num_thread 4
+PARAMETER num_ctx 4096
+EOF
+ollama create gemma3-fast:4b -f Modelfile.gemma && ollama stop gemma3:4b
+
+
+
 =======================
