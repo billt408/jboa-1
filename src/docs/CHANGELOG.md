@@ -17,6 +17,21 @@
 
 ---
 
+## `v0.1.145` — 2026-12-08
+
+- **Tastytrade `ReadTimeout` Resilience & `OPTION_BUY_CHAIN_FAILED` Log Deduplication (`multiStreamRSI.py`, `lib/multistream/http_pool.py`, `lib/multistream/brokers/tastytrade.py`, `lib/multistream/analytics/option_logs.py`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Thread-Local HTTP Sessions (`http_pool.py`):** Replaced the process-global shared `requests.Session` with thread-local keep-alive sessions (`threading.local()`) so concurrent `OptionBuyer` Phase 2 chain prefetches and broker pollers never contend on or corrupt a shared session, and added `reset_http_session()` (called automatically on request errors) so wedged keep-alive sockets are discarded cleanly.
+  - **Transient `GET` Retry & Nested-Chain Fallback (`tastytrade.py`):** Updated `TastytradeClient._request_json()` so idempotent `GET` requests fail fast at `15.0s` on attempt 1 (dropping dead keep-alive sockets) and automatically perform 1 clean-socket retry (`25.0s` timeout) on `TimeoutError` / `OSError` / `URLError` / `HTTPException` (strictly preserving zero retry on `POST`/`DELETE`/`PUT` order calls), and added same-day stale `_nested_chain_cache` fallback in `get_option_chain_nested()` if an intraday TTL refresh still fails transiently.
+  - **Decision Log Deduplication & Full Detail Parsing (`option_logs.py`):** Added `OPTION_BUY_CHAIN_FAILED` / `OPTION_SELL_CHAIN_FAILED` to the 2.5s paired-row deduplication against structured `OPTION_*_ANALYSIS` `REJECTED` rows (eliminating duplicate `-- / --` rows), and skipped parenthesized `key=value` splits in fallback log parsing so exception details containing `(host='api.tastyworks.com', port=443)` or `(read timeout=20.0)` are no longer truncated. Zero changes to risk filters, broker auth, order routing, or `lib/parms.ini`.
+
+## `v0.1.144` — 2026-12-07
+
+- **Honor Single-Character Ticker Symbols in Decision Logs & Tracker Search (`multiStreamRSI.py`, `lib/multistream/analytics/option_logs.py`, `lib/multistream/templates/static/trade_modals.js`, `lib/multistream/templates/static/app.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Decision & Execution Logs Search (`option_logs.py`, `trade_modals.js`):** Fixed single-letter alphabetic queries in `#optLogSearchInput` / `/api/option-logs` (e.g., `V`, `F`, `C`, `T`) so they match strictly against exact `symbol` / OCC contract root (`V261231C00440000`) instead of substring-matching letters inside `reason` (`rsi_above_buy_threshold`, `rsi_unavailable`), `event`, `provider`, or unrelated tickers (`CRWV`, `NVDA`). Multi-character queries (`>= 2` chars) preserve full symbol, contract, and reason filtering, and `_matches_exact_symbol` now also normalizes spaces and `"--"` empty symbols.
+  - **Main Kinematics Table Search (`app.js`):** Updated `applyFilters()` (`#symbolSearch`) so single-letter alphabetic queries prioritize exact symbol matches (e.g., `V` → `V` only instead of `CRWV`/`NVDA`), falling back to `startsWith` then `includes` only when no exact single-character symbol matches. Zero changes to live trading/risk logic or `lib/parms.ini`.
+
+---
+
 ## `v0.1.143` — 2026-12-07
 
 - **Add Dedicated Illustrated UI Style Guide (`docs/UI_STYLE_GUIDE.md`, `lib/multistream/web/admin_server.py`, `README.md`, `docs/FRONTEND_DASHBOARD.md`):**

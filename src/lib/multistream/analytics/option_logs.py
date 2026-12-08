@@ -277,8 +277,26 @@ def _parse_option_log_line(raw_line: str, stream: str, seq: int = 0):
             rec["reason"] = sm.group("reason").strip()
             return rec
 
-    # Fallback / generic parser for execution, hold, watch, skip, start, and error lines
-    kv_matches = list(_OPTION_KV_KEY_RE.finditer(rest))
+    # Fallback / generic parser for execution, hold, watch, skip, start, and error lines.
+    # Ignore key= matches inside parentheses (e.g. HTTPSConnectionPool(host='...', port=443) ... (read timeout=20.0))
+    # so free-form error details are never truncated.
+    raw_kv_matches = list(_OPTION_KV_KEY_RE.finditer(rest))
+    kv_matches = []
+    if raw_kv_matches:
+        paren_depth = 0
+        depth_at = [0] * len(rest)
+        for ch_idx, ch in enumerate(rest):
+            depth_at[ch_idx] = paren_depth
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")" and paren_depth > 0:
+                paren_depth -= 1
+
+        kv_matches = [
+            km for km in raw_kv_matches
+            if depth_at[km.start(1)] == 0
+        ]
+
     kv = {}
     for idx, km in enumerate(kv_matches):
         key = km.group(1)
@@ -488,10 +506,15 @@ def _load_cached_option_log_file(path, stream: str, per_file_cap: int):
             if ev_name in {"OPTION_BUY_ANALYSIS", "OPTION_SELL_ANALYSIS"}:
                 if rec_sym and rec_sym not in {"NONE", "N/A"}:
                     last_analysis_epoch_by_sym[rec_sym] = row_epoch
-            elif ev_name in {"OPTION_BUY_SKIPPED", "OPTION_SELL_SKIPPED"}:
+            elif ev_name in {
+                "OPTION_BUY_SKIPPED",
+                "OPTION_SELL_SKIPPED",
+                "OPTION_BUY_CHAIN_FAILED",
+                "OPTION_SELL_CHAIN_FAILED",
+            }:
                 prev_ep = last_analysis_epoch_by_sym.get(rec_sym)
                 if prev_ep is not None and abs(row_epoch - prev_ep) <= 2.5:
-                    # Paired raw OPTION_*_SKIPPED line immediately duplicates the
+                    # Paired raw OPTION_*_SKIPPED / OPTION_*_CHAIN_FAILED line immediately duplicates the
                     # structured OPTION_*_ANALYSIS REJECTED row (which already has RSI/30D/v/a).
                     continue
             parsed["_epoch"] = row_epoch
@@ -568,28 +591,30 @@ def read_option_analysis_logs(
         norm_decision = "ALL"
 
     q_upper = str(search_query or "").strip().upper()
+    q_is_single_alpha_sym = len(q_upper) == 1 and q_upper.isalpha()
     exact_sym_upper = str(exact_symbol or "").strip().upper()
     # Skip opening/parsing log files last modified strictly before start_epoch (with 60s flush/skew slack)
     mtime_cutoff = (float(start_epoch) - 60.0) if start_epoch is not None else None
 
     def _matches_exact_symbol(rec_dict: dict, target_sym: str) -> bool:
         rec_sym = str(rec_dict.get("symbol") or "").strip().upper()
-        if rec_sym == target_sym:
+        rec_sym_compact = rec_sym.replace(" ", "")
+        if rec_sym == target_sym or rec_sym_compact == target_sym:
             return True
         # Handle OCC contract strings stored in symbol or contract (e.g., V261218C00300000 -> V)
         tlen = len(target_sym)
         if (
-            rec_sym.startswith(target_sym)
-            and len(rec_sym) > tlen
-            and rec_sym[tlen].isdigit()
+            rec_sym_compact.startswith(target_sym)
+            and len(rec_sym_compact) > tlen
+            and rec_sym_compact[tlen].isdigit()
         ):
             return True
-        if rec_sym in {"", "NONE", "N/A"}:
-            rec_ct = str(rec_dict.get("contract") or "").strip().upper()
-            if rec_ct == target_sym or (
-                rec_ct.startswith(target_sym)
-                and len(rec_ct) > tlen
-                and rec_ct[tlen].isdigit()
+        rec_ct_compact = str(rec_dict.get("contract") or "").strip().upper().replace(" ", "")
+        if rec_sym in {"", "NONE", "N/A", "--"} and rec_ct_compact:
+            if rec_ct_compact == target_sym or (
+                rec_ct_compact.startswith(target_sym)
+                and len(rec_ct_compact) > tlen
+                and rec_ct_compact[tlen].isdigit()
             ):
                 return True
         return False
@@ -617,8 +642,12 @@ def read_option_analysis_logs(
                     continue
                 if exact_sym_upper and not _matches_exact_symbol(rec, exact_sym_upper):
                     continue
-                if q_upper and q_upper not in rec["_search_blob"]:
-                    continue
+                if q_upper:
+                    if q_is_single_alpha_sym:
+                        if not _matches_exact_symbol(rec, q_upper):
+                            continue
+                    elif q_upper not in rec["_search_blob"]:
+                        continue
                 dest.append((row_epoch, file_idx, rec["_line_seq"], rec))
 
         active_files[stream] = [p for p, _mtime in paths_with_mtime if p in file_has_records]

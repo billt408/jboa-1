@@ -6,6 +6,7 @@ routing, or credential-handling changes.
 
 import asyncio
 import base64
+import http.client
 import json
 import logging
 import re
@@ -25,7 +26,7 @@ from lib.multistream.config import (
     TASTYTRADE_SANDBOX_BASE_URL,
     TASTYTRADE_USER_AGENT,
 )
-from lib.multistream.http_pool import HttpStatusError, http_request_bytes
+from lib.multistream.http_pool import HttpStatusError, http_request_bytes, reset_http_session
 from lib.multistream.occ_utils import (
     OPTION_CONTRACT_SYMBOL_RE,
     _from_tastytrade_occ,
@@ -330,6 +331,7 @@ class TastytradeClient:
         query=None,
         retry_on_401=True,
         max_429_retries=2,
+        max_transient_retries=1,
     ):
         url = f"{self._base_url(env)}{path}"
         if query:
@@ -344,8 +346,13 @@ class TastytradeClient:
         data_bytes = (
             json.dumps(payload).encode("utf-8") if payload is not None else None
         )
-        attempts = max(0, int(max_429_retries)) + 1 if method_upper == "GET" else 1
-        for attempt in range(attempts):
+        max_429 = max(0, int(max_429_retries)) if method_upper == "GET" else 0
+        max_transient = (
+            max(0, int(max_transient_retries)) if method_upper == "GET" else 0
+        )
+        rate_429_count = 0
+        transient_count = 0
+        while True:
             token = self._get_access_token(env, force_refresh=False)
             headers = {
                 "Authorization": f"Bearer {token}",
@@ -355,13 +362,20 @@ class TastytradeClient:
             if data_bytes is not None:
                 headers["Content-Type"] = "application/json"
 
+            # Fail fast at 15s on initial retryable GET (catches wedged keep-alive sockets);
+            # grant 25s on retry with a clean socket so slow mega-chains still succeed.
+            if method_upper == "GET" and max_transient > 0:
+                req_timeout = 15.0 if transient_count == 0 else 25.0
+            else:
+                req_timeout = 20.0
+
             try:
                 _, resp_bytes, _ = http_request_bytes(
                     method_upper,
                     url,
                     headers=headers,
                     data=data_bytes,
-                    timeout=20.0,
+                    timeout=req_timeout,
                 )
                 raw_txt = resp_bytes.decode("utf-8")
                 return json.loads(raw_txt) if raw_txt.strip() else {}
@@ -377,12 +391,9 @@ class TastytradeClient:
                         query=query,
                         retry_on_401=False,
                         max_429_retries=max_429_retries,
+                        max_transient_retries=max_transient_retries,
                     )
-                if (
-                    exc.code == 429
-                    and method_upper == "GET"
-                    and attempt < attempts - 1
-                ):
+                if exc.code == 429 and method_upper == "GET" and rate_429_count < max_429:
                     retry_after_hdr = None
                     if isinstance(exc.headers, dict):
                         for hk, hv in exc.headers.items():
@@ -398,12 +409,13 @@ class TastytradeClient:
                         except (TypeError, ValueError):
                             sleep_s = None
                     if sleep_s is None:
-                        sleep_s = min(10.0, 1.5 * (2 ** attempt))
+                        sleep_s = min(10.0, 1.5 * (2 ** rate_429_count))
+                    rate_429_count += 1
                     logging.warning(
                         "TASTYTRADE_HTTP_429_BACKOFF env=%s path=%s attempt=%d sleep_s=%.2f",
                         env,
                         path,
-                        attempt + 1,
+                        rate_429_count,
                         sleep_s,
                     )
                     time.sleep(sleep_s)
@@ -411,6 +423,22 @@ class TastytradeClient:
                 raise RuntimeError(
                     f"Tastytrade {env} {method} {path} HTTP {exc.code}: {err_body}"
                 ) from exc
+            except (TimeoutError, OSError, urllib.error.URLError, http.client.HTTPException) as exc:
+                reset_http_session()
+                if method_upper == "GET" and transient_count < max_transient:
+                    transient_count += 1
+                    logging.warning(
+                        "TASTYTRADE_HTTP_TRANSIENT_RETRY env=%s path=%s attempt=%d timeout=%.1f error_type=%s detail=%s",
+                        env,
+                        path,
+                        transient_count,
+                        req_timeout,
+                        type(exc).__name__,
+                        exc,
+                    )
+                    time.sleep(0.25)
+                    continue
+                raise
 
     @staticmethod
     def _extract_items(resp):
@@ -547,20 +575,33 @@ class TastytradeClient:
             raise ValueError("Underlying symbol is required")
         today_key = datetime.now(MARKET_TZ).date().isoformat()
         now_mono = time.monotonic()
-        if not force_refresh and cache_ttl_seconds > 0:
+        stale_same_day = None
+        if cache_ttl_seconds > 0:
             with self._lock:
                 cached = self._nested_chain_cache.get(sym)
                 if (
                     cached is not None
                     and cached.get("date") == today_key
-                    and now_mono < cached.get("expires_at", 0.0)
                     and isinstance(cached.get("data"), dict)
                     and (cached["data"].get("expirations") or [])
                 ):
-                    return cached["data"]
+                    if not force_refresh and now_mono < cached.get("expires_at", 0.0):
+                        return cached["data"]
+                    stale_same_day = cached["data"]
 
         encoded = urllib.parse.quote(sym, safe="")
-        resp = self._request_json("GET", f"/option-chains/{encoded}/nested", env="prod")
+        try:
+            resp = self._request_json("GET", f"/option-chains/{encoded}/nested", env="prod")
+        except Exception as exc:
+            if stale_same_day is not None and not force_refresh:
+                logging.warning(
+                    "TASTYTRADE_NESTED_CHAIN_STALE_FALLBACK symbol=%s error_type=%s detail=%s",
+                    sym,
+                    type(exc).__name__,
+                    exc,
+                )
+                return stale_same_day
+            raise
         items = self._extract_items(resp)
         if items:
             result = items[0]

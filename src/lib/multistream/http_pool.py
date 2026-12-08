@@ -32,10 +32,11 @@ __all__ = [
     "HttpStatusError",
     "get_http_transport_name",
     "http_request_bytes",
+    "reset_http_session",
 ]
 
 _POOL_LOCK = threading.Lock()
-_REQUESTS_SESSION = None
+_THREAD_LOCAL = threading.local()
 _URLLIB3_POOL = None
 
 
@@ -63,19 +64,33 @@ class HttpStatusError(RuntimeError):
 
 
 def _get_requests_session():
-    global _REQUESTS_SESSION
     if _requests is None:
         return None
-    if _REQUESTS_SESSION is None:
-        with _POOL_LOCK:
-            if _REQUESTS_SESSION is None:
-                sess = _requests.Session()
-                if _HTTPAdapter is not None:
-                    adapter = _HTTPAdapter(pool_connections=16, pool_maxsize=32)
-                    sess.mount("https://", adapter)
-                    sess.mount("http://", adapter)
-                _REQUESTS_SESSION = sess
-    return _REQUESTS_SESSION
+    sess = getattr(_THREAD_LOCAL, "session", None)
+    if sess is None:
+        sess = _requests.Session()
+        if _HTTPAdapter is not None:
+            adapter = _HTTPAdapter(pool_connections=16, pool_maxsize=32)
+            sess.mount("https://", adapter)
+            sess.mount("http://", adapter)
+        _THREAD_LOCAL.session = sess
+    return sess
+
+
+def reset_http_session() -> None:
+    """Close and discard the current thread's keep-alive HTTP session."""
+    sess = getattr(_THREAD_LOCAL, "session", None)
+    if sess is not None:
+        _THREAD_LOCAL.session = None
+        try:
+            sess.close()
+        except Exception:
+            pass
+    if _URLLIB3_POOL is not None:
+        try:
+            _URLLIB3_POOL.clear()
+        except Exception:
+            pass
 
 
 def _get_urllib3_pool():
@@ -107,7 +122,7 @@ def http_request_bytes(
     body: bytes | None = None,
     timeout: float = 20.0,
 ) -> tuple[int, bytes, dict]:
-    """Execute an HTTP request reusing keep-alive connections where available.
+    """Execute an HTTP request reusing thread-local keep-alive connections where available.
 
     Returns ``(status_code, response_body_bytes, response_headers_dict)``.
     Raises :class:`HttpStatusError` when the server responds with HTTP >= 400.
@@ -119,13 +134,17 @@ def http_request_bytes(
 
     sess = _get_requests_session()
     if sess is not None:
-        resp = sess.request(
-            method_u,
-            url,
-            headers=hdrs,
-            data=payload,
-            timeout=timeout_f,
-        )
+        try:
+            resp = sess.request(
+                method_u,
+                url,
+                headers=hdrs,
+                data=payload,
+                timeout=timeout_f,
+            )
+        except Exception:
+            reset_http_session()
+            raise
         raw_bytes = resp.content or b""
         resp_hdrs = dict(resp.headers or {})
         if resp.status_code >= 400:
