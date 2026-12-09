@@ -24,7 +24,9 @@ Modular package layout under ``lib/multistream/``:
 
 import asyncio
 import logging
+import os
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -89,6 +91,7 @@ from lib.multistream.trackers import (
     OptionContractHistoryTracker,
     set_market_tracker_logger_factory,
 )
+from lib.multistream.parms_watcher import ParmsWatcher
 from lib.multistream.web import (
     AdminCliProvider,
     _call_running_chart_capture_cli,
@@ -99,12 +102,21 @@ from lib.multistream.web import (
 
 # Semantic version: major.minor.build — increment build on every multiStreamRSI.py edit;
 # change major/minor only when explicitly requested.
-APP_VERSION = "0.1.158"
+APP_VERSION = "0.1.159"
 RUN_ID = datetime.now().strftime("%Y%m%d-%H%M%S-%f") + "-" + uuid4().hex[:8]
 set_app_version(APP_VERSION)
 if not _is_compiled_binary():
     set_app_root(Path(__file__).resolve().parent)
 register_config_mirror(globals())
+
+_STARTUP_CWD = os.getcwd()
+_STARTUP_SCRIPT = Path(__file__).resolve() if "__file__" in globals() else None
+_RESTART_EXIT_CODE = 75
+_RESTART_LOCK = threading.Lock()
+_RESTART_REQUESTED = False
+_RESTART_REASON = ""
+_RESTART_LOOP = None
+_RESTART_EVENT = None
 
 logging.basicConfig(
     level=logging.INFO,
@@ -193,14 +205,48 @@ set_execution_runtime(
     provider_registry=PROVIDER_REGISTRY,
 )
 set_analytics_runtime(provider_registry=PROVIDER_REGISTRY)
+def request_graceful_restart(reason: str = "dashboard_request") -> bool:
+    """Signal the running asyncio engine to stop tasks cleanly and re-exec the process."""
+    global _RESTART_REQUESTED, _RESTART_REASON
+    clean_reason = str(reason or "dashboard_request").strip()[:120] or "dashboard_request"
+    with _RESTART_LOCK:
+        if _RESTART_REQUESTED:
+            return False
+        _RESTART_REQUESTED = True
+        _RESTART_REASON = clean_reason
+        loop = _RESTART_LOOP
+        ev = _RESTART_EVENT
+
+    pw_entry = PROVIDER_REGISTRY.get("PARMS_WATCHER") or {}
+    pw = pw_entry.get("router")
+    if pw is not None and hasattr(pw, "mark_restarting"):
+        pw.mark_restarting(True)
+
+    logging.warning("GRACEFUL_RESTART_REQUESTED reason=%s run_id=%s", clean_reason, RUN_ID)
+    if loop is not None and ev is not None and not loop.is_closed():
+        try:
+            loop.call_soon_threadsafe(loop.call_later, 0.25, ev.set)
+        except Exception:
+            pass
+    return True
+
+
 set_web_runtime(
     run_id=RUN_ID,
     provider_registry=PROVIDER_REGISTRY,
     run_provider_isolated_fn=run_provider_isolated,
+    request_restart_fn=request_graceful_restart,
 )
 
 
 async def main():
+    global _RESTART_REQUESTED, _RESTART_REASON, _RESTART_LOOP, _RESTART_EVENT
+    with _RESTART_LOCK:
+        _RESTART_REQUESTED = False
+        _RESTART_REASON = ""
+        _RESTART_LOOP = asyncio.get_running_loop()
+        _RESTART_EVENT = asyncio.Event()
+    shutdown_event = _RESTART_EVENT
     # 1. Load system settings
     symbols, keys = load_settings()
     if not _cfg.selected:
@@ -380,6 +426,13 @@ async def main():
         )
         tasks.append(nq_task)
 
+    parms_watcher = ParmsWatcher(coordinator=coordinator, poll_interval_seconds=2.0)
+    pw_task = asyncio.create_task(
+        run_provider_isolated(parms_watcher, coordinator),
+        name="PARMS_WATCHER",
+    )
+    tasks.append(pw_task)
+
     for provider, entry in PROVIDER_REGISTRY.items():
         task = asyncio.create_task(
             run_provider_isolated(entry["router"], coordinator), name=provider
@@ -407,6 +460,10 @@ async def main():
         "router": option_chain_collector,
         "task": occ_task,
     }
+    PROVIDER_REGISTRY["PARMS_WATCHER"] = {
+        "router": parms_watcher,
+        "task": pw_task,
+    }
     if nq_task is not None:
         PROVIDER_REGISTRY["NASDAQ_TRACKER"] = {
             "router": coordinator.nasdaq_tracker,
@@ -417,11 +474,27 @@ async def main():
     start_tty_cli_thread(coordinator, chart_capture, PROVIDER_REGISTRY)
 
     # 5. Execute engine orchestration
+    gather_task = asyncio.gather(*tasks)
+    shutdown_wait_task = asyncio.create_task(
+        shutdown_event.wait(), name="RESTART_SIGNAL_WAIT"
+    )
     try:
-        await asyncio.gather(*tasks)
+        done, _pending = await asyncio.wait(
+            {gather_task, shutdown_wait_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if shutdown_wait_task in done and not gather_task.done():
+            logging.info("GRACEFUL_SHUTDOWN_STOPPING_TASKS reason=%s", _RESTART_REASON)
+            gather_task.cancel()
+            await asyncio.gather(gather_task, return_exceptions=True)
+        elif gather_task in done:
+            await gather_task
     except asyncio.CancelledError:
         pass
     finally:
+        if not shutdown_wait_task.done():
+            shutdown_wait_task.cancel()
+            await asyncio.gather(shutdown_wait_task, return_exceptions=True)
         if (
             hasattr(coordinator, "option_history")
             and coordinator.option_history is not None
@@ -437,7 +510,11 @@ async def main():
             if entry["task"] and not entry["task"].done():
                 entry["task"].cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-    return 0
+        with _RESTART_LOCK:
+            should_restart = bool(_RESTART_REQUESTED)
+            _RESTART_LOOP = None
+            _RESTART_EVENT = None
+    return _RESTART_EXIT_CODE if should_restart else 0
 
 
 logging.info(
@@ -464,6 +541,25 @@ if __name__ == "__main__":
         logging.exception("Application startup or runtime failure")
         exit_code = 1
     finally:
+        if exit_code == _RESTART_EXIT_CODE:
+            logging.info(
+                "GRACEFUL_RESTART_EXEC reason=%s pid=%d", _RESTART_REASON, os.getpid()
+            )
+            logging.shutdown()
+            try:
+                sys.stdout.flush()
+                sys.stderr.flush()
+            except Exception:
+                pass
+            try:
+                os.chdir(_STARTUP_CWD)
+            except OSError:
+                pass
+            if _is_compiled_binary() or _STARTUP_SCRIPT is None:
+                exec_argv = [sys.executable, *sys.argv[1:]]
+            else:
+                exec_argv = [sys.executable, "-u", str(_STARTUP_SCRIPT), *sys.argv[1:]]
+            os.execv(sys.executable, exec_argv)
         logging.shutdown()
 
     sys.exit(exit_code)

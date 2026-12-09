@@ -57,6 +57,10 @@ from lib.multistream.config import (
     update_chart_capture_ini,
 )
 from lib.multistream.indicators import classify_kinematic_regime
+from lib.multistream.parms_watcher import (
+    read_redacted_parms_ini,
+    save_parms_ini_with_secret_preservation,
+)
 from lib.multistream.time_utils import (
     MINUTE,
     UTC,
@@ -94,6 +98,7 @@ __all__ = [
 _RUN_ID = "unknown"
 _PROVIDER_REGISTRY = {}
 _RUN_PROVIDER_ISOLATED = None
+_REQUEST_RESTART_FN = None
 
 
 def set_web_runtime(
@@ -101,9 +106,10 @@ def set_web_runtime(
     run_id=None,
     provider_registry=None,
     run_provider_isolated_fn=None,
+    request_restart_fn=None,
 ) -> None:
     """Register runtime hooks from multiStreamRSI.py into the admin web server."""
-    global _RUN_ID, _PROVIDER_REGISTRY, _RUN_PROVIDER_ISOLATED
+    global _RUN_ID, _PROVIDER_REGISTRY, _RUN_PROVIDER_ISOLATED, _REQUEST_RESTART_FN
     if run_id is not None:
         _RUN_ID = str(run_id)
     if provider_registry is not None:
@@ -111,6 +117,8 @@ def set_web_runtime(
         set_cli_runtime(provider_registry=provider_registry)
     if run_provider_isolated_fn is not None:
         _RUN_PROVIDER_ISOLATED = run_provider_isolated_fn
+    if request_restart_fn is not None:
+        _REQUEST_RESTART_FN = request_restart_fn
 
 
 def _get_run_id() -> str:
@@ -125,6 +133,13 @@ def _run_provider_isolated(router, coordinator):
     if callable(_RUN_PROVIDER_ISOLATED):
         return _RUN_PROVIDER_ISOLATED(router, coordinator)
     raise RuntimeError("run_provider_isolated runtime hook has not been registered")
+
+
+def _request_graceful_restart(reason: str = "dashboard_restart") -> tuple[bool, str]:
+    if callable(_REQUEST_RESTART_FN):
+        ok = bool(_REQUEST_RESTART_FN(reason=reason))
+        return ok, ("Graceful restart initiated." if ok else "Graceful restart already in progress or unavailable.")
+    return False, "Graceful restart hook is not available in this runtime."
 
 
 _INSTANCE_OWNER_THEMES = (
@@ -396,7 +411,44 @@ class AdminCliProvider(AdminTlsAuthMixin):
         from flask import Flask, request, jsonify, redirect, make_response
 
         app = Flask("admin_cli_interface", static_folder=None)
-        app.config["MAX_CONTENT_LENGTH"] = 16384
+        app.config["MAX_CONTENT_LENGTH"] = 262144
+
+        def _verify_same_origin_mutation_request(req):
+            expected_host = (
+                (req.headers.get("X-Forwarded-Host") or req.headers.get("Host") or "")
+                .split(",")[0]
+                .strip()
+                .lower()
+            )
+            origin_hdr = (req.headers.get("Origin") or "").strip()
+            xhr_hdr = (req.headers.get("X-Requested-With") or "").strip()
+            if origin_hdr:
+                try:
+                    parsed_origin = urllib.parse.urlparse(origin_hdr)
+                    origin_host = (parsed_origin.netloc or "").strip().lower()
+                except Exception:
+                    origin_host = ""
+                if not expected_host or origin_host != expected_host:
+                    return (
+                        jsonify(status="error", message="Cross-origin mutation request blocked."),
+                        403,
+                    )
+            elif not xhr_hdr:
+                return (
+                    jsonify(status="error", message="Missing same-origin verification header."),
+                    403,
+                )
+            return None
+
+        @app.errorhandler(413)
+        def payload_too_large(_err):
+            return (
+                jsonify(
+                    status="error",
+                    message="Request payload exceeds maximum allowed size (256 KB).",
+                ),
+                413,
+            )
 
         def _render_login_html(
             next_url="/", error_msg="", notice_msg="", status_code=200
@@ -1090,6 +1142,89 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 return jsonify(status="ok", run_id=_get_run_id(), snapshot=snap), 200
             except Exception as exc:
                 return jsonify(status="error", message=str(exc)), 500
+
+        @app.route("/api/parms/ini", methods=["GET", "POST"])
+        def parms_ini_editor():
+            pw_entry = _get_provider_registry().get("PARMS_WATCHER", {})
+            pw = pw_entry.get("router")
+            if request.method == "GET":
+                try:
+                    data = read_redacted_parms_ini()
+                    watcher_status = (
+                        pw.check_now()
+                        if pw is not None and hasattr(pw, "check_now")
+                        else (pw.get_status() if pw is not None and hasattr(pw, "get_status") else None)
+                    )
+                    resp = make_response(
+                        jsonify(
+                            status="ok",
+                            run_id=_get_run_id(),
+                            watcher=watcher_status,
+                            **data,
+                        ),
+                        200,
+                    )
+                    resp.headers["Cache-Control"] = "no-store"
+                    return resp
+                except FileNotFoundError as exc:
+                    return jsonify(status="error", message=str(exc)), 404
+                except Exception as exc:
+                    logging.warning(
+                        "PARMS_INI_GET_ERROR error_type=%s detail=%s",
+                        type(exc).__name__,
+                        exc,
+                    )
+                    return jsonify(status="error", message=f"Failed to load parms.ini: {exc}"), 500
+
+            csrf_err = _verify_same_origin_mutation_request(request)
+            if csrf_err is not None:
+                return csrf_err
+
+            payload = request.get_json(force=True, silent=True)
+            if not isinstance(payload, dict) or not isinstance(payload.get("content"), str):
+                return jsonify(status="error", message="Invalid JSON body; expected string 'content'."), 400
+
+            try:
+                saved = save_parms_ini_with_secret_preservation(payload["content"])
+                watcher_status = None
+                if pw is not None and hasattr(pw, "check_now"):
+                    watcher_status = pw.check_now(source="dashboard_editor", force=True)
+                    if hasattr(pw, "notify_wake"):
+                        pw.notify_wake()
+                logging.info(
+                    "PARMS_INI_SAVED_VIA_DASHBOARD path=%s wrote=%s sha=%s",
+                    saved.get("path"),
+                    saved.get("wrote_file"),
+                    str(saved.get("sha256") or "")[:12],
+                )
+                msg = (
+                    f"Saved changes to {saved.get('filename') or 'parms.ini'} (unchanged secrets retained)."
+                    if saved.get("wrote_file")
+                    else "No changes detected compared to disk."
+                )
+                resp = make_response(
+                    jsonify(
+                        status="ok",
+                        run_id=_get_run_id(),
+                        watcher=watcher_status,
+                        message=msg,
+                        **saved,
+                    ),
+                    200,
+                )
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
+            except FileNotFoundError as exc:
+                return jsonify(status="error", message=str(exc)), 404
+            except ValueError as exc:
+                return jsonify(status="error", message=str(exc)), 400
+            except Exception as exc:
+                logging.warning(
+                    "PARMS_INI_SAVE_ERROR error_type=%s detail=%s",
+                    type(exc).__name__,
+                    exc,
+                )
+                return jsonify(status="error", message=f"Failed to save parms.ini: {exc}"), 500
 
         @app.get("/api/docs")
         def get_project_docs():
@@ -1809,6 +1944,21 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 tv.get_stats() if tv is not None and hasattr(tv, "get_stats") else None
             )
 
+            pw_entry = _get_provider_registry().get("PARMS_WATCHER", {})
+            pw = pw_entry.get("router")
+            if pw is not None and hasattr(pw, "get_status"):
+                parms_watcher_report = pw.get_status()
+            else:
+                cfg_p = _cfg.resolve_parms_ini_path()
+                parms_watcher_report = {
+                    "status": "not_loaded",
+                    "changed": False,
+                    "exists": cfg_p.is_file(),
+                    "path": str(cfg_p),
+                    "filename": cfg_p.name,
+                    "restarting": False,
+                }
+
             status_report = {
                 "app_version": _cfg.APP_VERSION,
                 "run_id": _get_run_id(),
@@ -1891,6 +2041,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                         "CHART_CAPTURE",
                         "OPTION_CHAIN_COLLECTOR",
                         "NASDAQ_TRACKER",
+                        "PARMS_WATCHER",
                     }
                 ],
                 "options_only": _cfg.OPTIONS_ONLY,
@@ -1899,6 +2050,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 "option_seller": option_seller_report,
                 "chart_capture": chart_capture_report,
                 "tradingview_webhook": tv_report,
+                "parms_watcher": parms_watcher_report,
                 "nasdaq_market": (
                     self.coordinator.nasdaq_tracker.get_status()
                     if getattr(self.coordinator, "nasdaq_tracker", None) is not None
@@ -2065,6 +2217,41 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 200,
             )
 
+        @app.post("/cli/restart")
+        def trigger_graceful_restart():
+            csrf_err = _verify_same_origin_mutation_request(request)
+            if csrf_err is not None:
+                return csrf_err
+
+            payload = request.get_json(force=True, silent=True) or {}
+            raw_reason = str(
+                (payload.get("reason") if isinstance(payload, dict) else None)
+                or "dashboard_restart"
+            ).strip()
+            clean_reason = re.sub(r"[^a-zA-Z0-9_.-]+", "_", raw_reason).strip("_")[:48] or "dashboard_restart"
+
+            pw_entry = _get_provider_registry().get("PARMS_WATCHER", {})
+            pw = pw_entry.get("router")
+            ok, detail = _request_graceful_restart(reason=clean_reason)
+            if not ok:
+                return jsonify(status="error", message=detail), 503
+
+            if pw is not None and hasattr(pw, "mark_restarting"):
+                pw.mark_restarting(True)
+
+            resp = make_response(
+                jsonify(
+                    status="ok",
+                    restarting=True,
+                    previous_run_id=_get_run_id(),
+                    reason=clean_reason,
+                    message=f"Graceful restart initiated ({clean_reason}); reloading configured parms.ini...",
+                ),
+                200,
+            )
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
+
         return app
 
     def serve(self):
@@ -2174,5 +2361,10 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 await asyncio.sleep(1.0)
         finally:
             self.stop.set()
-            await asyncio.to_thread(self.thread.join, 2.0)
+            await asyncio.to_thread(self.thread.join, 2.5)
+            if self.server is not None and self.thread is not None and self.thread.is_alive():
+                try:
+                    self.server.server_close()
+                except Exception:
+                    pass
 

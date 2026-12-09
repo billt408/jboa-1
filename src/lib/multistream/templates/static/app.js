@@ -26,6 +26,8 @@ let _fetchSummariesInFlight = false;
 let _kinematicsInFlight = false;
 let _queuedKinematicsRefresh = false;
 let _engineStatusPollFailures = 0;
+let _gracefulRestartInFlight = false;
+window._latestParmsWatcherStatus = null;
 
 if (DASHBOARD_AUTH_ENABLED) {
     const logoutBtn = document.getElementById('btnLogout');
@@ -1491,7 +1493,7 @@ function _fetchWithTimeout(url, opts = {}, timeoutMs = 12000) {
 }
 
 async function fetchAllData(manual = false) {
-    if (_idleRedirecting || _fetchAllInFlight) return;
+    if (_idleRedirecting || _fetchAllInFlight || _gracefulRestartInFlight) return;
     _fetchAllInFlight = true;
     const refreshIcon = document.getElementById('refreshIcon');
     if (manual && refreshIcon) refreshIcon.classList.add('animate-spin');
@@ -1557,7 +1559,9 @@ async function fetchAllData(manual = false) {
             }
         } else {
             _engineStatusPollFailures += 1;
-            if (_engineStatusPollFailures >= 2) _renderEngineActiveBadge(false);
+            if (_engineStatusPollFailures >= 2 && !_gracefulRestartInFlight) {
+                _renderEngineActiveBadge(false);
+            }
         }
 
         if (candLogsRes && candLogsRes.status === 'ok') {
@@ -1611,6 +1615,9 @@ function renderStatusMetrics(m) {
     const verEl = document.getElementById('appVersionBadge');
     if (verEl && m.app_version) verEl.textContent = `v${m.app_version}`;
     if (m.display_timezone) syncDisplayTimezoneMeta(m.display_timezone);
+    if (typeof renderParmsWatcherHeader === 'function') {
+        renderParmsWatcherHeader(m.parms_watcher || null);
+    }
     const pendingSize = m.pending_queue_size ?? 0;
     window._latestPendingQueueSize = pendingSize;
     document.getElementById('pendingQueueSize').textContent = pendingSize;
@@ -4207,6 +4214,556 @@ async function executeBuyNowOrder() {
         }
     }
 }
+
+
+// --- ParmsWatcher Header Status, Edit parms.ini Modal & Graceful Restart ---
+let _parmsEditorState = {
+    loaded: false,
+    loading: false,
+    saving: false,
+    originalText: '',
+    path: '',
+    filename: 'parms.ini',
+    redactedCount: 0,
+    sections: [],
+    savedSinceOpen: false,
+    watcher: null,
+};
+
+function renderParmsWatcherHeader(pw) {
+    window._latestParmsWatcherStatus = (pw && typeof pw === 'object') ? pw : null;
+    const btn = document.getElementById('parmsStatusHeaderBtn');
+    const dot = document.getElementById('parmsStatusHeaderDot');
+    const txt = document.getElementById('parmsStatusHeaderText');
+    if (!btn || !dot || !txt) return;
+
+    const status = String((pw && pw.status) || 'initializing').toLowerCase();
+    const isRestarting = Boolean(_gracefulRestartInFlight || (pw && pw.restarting));
+    const isChanged = Boolean(pw && pw.changed);
+
+    if (isRestarting) {
+        btn.disabled = true;
+        btn.className = 'flex items-center gap-1.5 px-2.5 py-1 bg-cyan-500/20 border border-cyan-400/70 text-cyan-200 rounded-lg text-xs whitespace-nowrap transition cursor-wait';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping shrink-0';
+        txt.className = 'mono font-semibold text-cyan-200';
+        txt.textContent = 'Restarting...';
+        btn.title = 'Graceful restart in progress...';
+        return;
+    }
+
+    if (isChanged) {
+        btn.disabled = false;
+        btn.className = 'flex items-center gap-1.5 px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/75 text-amber-200 rounded-lg text-xs whitespace-nowrap transition cursor-pointer shadow-sm shadow-amber-500/15';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0';
+        txt.className = 'mono font-bold text-amber-200';
+        txt.textContent = status === 'missing_changed' ? 'Missing · Restart' : 'Changed · Restart';
+        const src = (pw && pw.change_source) ? ` via ${pw.change_source}` : '';
+        const det = (pw && pw.changed_detected_utc) ? ` at ${fmtShortLocal(pw.changed_detected_utc)}` : '';
+        const baseSha = (pw && pw.baseline_sha256) ? pw.baseline_sha256.slice(0, 8) : '--';
+        const curSha = (pw && pw.current_sha256) ? pw.current_sha256.slice(0, 8) : 'missing';
+        btn.title = `${(pw && pw.path) || 'parms.ini'} changed in background${src}${det} (${baseSha} → ${curSha}). Click to gracefully restart.`;
+        return;
+    }
+
+    btn.disabled = true;
+    if (status === 'error' || status === 'missing') {
+        btn.className = 'flex items-center gap-1.5 px-2.5 py-1 bg-rose-950/50 border border-rose-500/50 text-rose-200 rounded-lg text-xs whitespace-nowrap transition cursor-default';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-rose-400 shrink-0';
+        txt.className = 'mono font-semibold text-rose-200';
+        txt.textContent = status === 'missing' ? 'Missing' : 'Error';
+        btn.title = (pw && pw.last_error_detail) || (pw && pw.path) || 'Error watching parms.ini';
+        return;
+    }
+
+    btn.className = 'flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 text-slate-200 rounded-lg text-xs whitespace-nowrap transition cursor-default';
+    dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0';
+    txt.className = 'mono font-semibold text-slate-200';
+    txt.textContent = status === 'not_loaded' ? 'Watcher Off' : 'In Sync';
+    const baseSha = (pw && pw.baseline_sha256) ? ` · sha ${pw.baseline_sha256.slice(0, 8)}` : '';
+    btn.title = `Watching ${(pw && pw.path) || 'parms.ini'} against startup config${baseSha}`;
+}
+
+function handleHeaderParmsRestartClick() {
+    if (_gracefulRestartInFlight) return;
+    const pw = window._latestParmsWatcherStatus;
+    if (!pw || !pw.changed) return;
+    openGracefulRestartModal({ fromEditor: false, watcher: pw });
+}
+
+function _syncParmsEditorSyncBadge(watcher) {
+    const syncBadge = document.getElementById('parmsEditorSyncBadge');
+    const exitRestartBtn = document.getElementById('btnParmsEditorExitRestart');
+    const changed = Boolean((watcher && watcher.changed) || _parmsEditorState.savedSinceOpen);
+    if (syncBadge) {
+        if (changed) {
+            syncBadge.textContent = 'Restart Recommended';
+            syncBadge.className = 'text-[10px] mono px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/60';
+        } else {
+            syncBadge.textContent = 'In Sync';
+            syncBadge.className = 'text-[10px] mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35';
+        }
+    }
+    if (exitRestartBtn) {
+        exitRestartBtn.classList.toggle('hidden', !changed);
+    }
+}
+
+function _populateParmsEditorSections(sections) {
+    const sel = document.getElementById('parmsEditorSectionSelect');
+    if (!sel) return;
+    const list = Array.isArray(sections) ? sections : [];
+    const options = ['<option value="">Jump to [section]...</option>'];
+    for (const item of list) {
+        if (!item || !item.name) continue;
+        const escName = escSvg(String(item.name));
+        options.push(`<option value="${escName}">[${escName}] (L${Number(item.line || 1)})</option>`);
+    }
+    sel.innerHTML = options.join('');
+}
+
+function _updateParmsEditorDirtyMeta() {
+    const ta = document.getElementById('parmsEditorTextarea');
+    const meta = document.getElementById('parmsEditorDirtyMeta');
+    const saveBtn = document.getElementById('btnParmsEditorSave');
+    if (!ta || !meta) return;
+
+    if (_parmsEditorState.loading) {
+        meta.textContent = 'Loading configured parms.ini...';
+        if (saveBtn) saveBtn.disabled = true;
+        return;
+    }
+    const cur = ta.value || '';
+    const lineCount = cur ? cur.split('\n').length : 0;
+    const dirty = _parmsEditorState.loaded && cur !== _parmsEditorState.originalText;
+    const savedTag = _parmsEditorState.savedSinceOpen ? ' · Saved to disk' : '';
+    if (dirty) {
+        meta.innerHTML = `<span class="text-amber-300 font-semibold">Unsaved edits</span> · ${lineCount} lines · Cancel exits without modifying file${savedTag}`;
+    } else if (_parmsEditorState.savedSinceOpen) {
+        meta.innerHTML = `<span class="text-emerald-300 font-semibold">Saved</span> · ${lineCount} lines · Restart recommended for changes to take effect`;
+    } else {
+        meta.textContent = `${lineCount} lines · Unmodified (${_parmsEditorState.redactedCount} secret field${_parmsEditorState.redactedCount === 1 ? '' : 's'} masked)`;
+    }
+    if (saveBtn) {
+        saveBtn.disabled = _parmsEditorState.saving || !_parmsEditorState.loaded;
+        saveBtn.textContent = _parmsEditorState.saving ? 'Saving...' : 'Save Changes';
+    }
+}
+
+function onParmsEditorInput() {
+    const errEl = document.getElementById('parmsEditorErrorBanner');
+    if (errEl && !errEl.classList.contains('hidden')) {
+        errEl.classList.add('hidden');
+        errEl.textContent = '';
+    }
+    _updateParmsEditorDirtyMeta();
+}
+
+function jumpToParmsEditorSection(secName) {
+    if (!secName) return;
+    const ta = document.getElementById('parmsEditorTextarea');
+    if (!ta) return;
+    const txt = ta.value || '';
+    const lines = txt.split('\n');
+    const targetPrefix = `[${String(secName).trim().toLowerCase()}]`;
+    let offset = 0;
+    let foundIdx = -1;
+    let foundLine = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+        const stripped = lines[i].trim().toLowerCase();
+        if (stripped === targetPrefix || stripped.startsWith(`${targetPrefix};`) || stripped.startsWith(`${targetPrefix}#`) || stripped.startsWith(`${targetPrefix} `)) {
+            foundIdx = offset;
+            foundLine = i;
+            break;
+        }
+        offset += lines[i].length + 1;
+    }
+    if (foundIdx >= 0) {
+        ta.focus();
+        ta.setSelectionRange(foundIdx, foundIdx + lines[foundLine].length);
+        const totalLines = Math.max(1, lines.length);
+        const ratio = foundLine / totalLines;
+        ta.scrollTop = Math.max(0, Math.floor(ta.scrollHeight * ratio - 36));
+    }
+}
+
+async function openParmsEditorModal() {
+    const modal = document.getElementById('parmsEditorModal');
+    if (!modal) return;
+    const errEl = document.getElementById('parmsEditorErrorBanner');
+    const okEl = document.getElementById('parmsEditorSuccessBanner');
+    const ta = document.getElementById('parmsEditorTextarea');
+    if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+    if (okEl) okEl.classList.add('hidden');
+    _parmsEditorState.savedSinceOpen = false;
+    _parmsEditorState.loaded = false;
+    _parmsEditorState.originalText = '';
+    if (ta) ta.value = '';
+    modal.classList.remove('hidden');
+    await loadParmsEditorContent(true);
+    if (ta && _parmsEditorState.loaded) {
+        ta.focus();
+        ta.setSelectionRange(0, 0);
+        ta.scrollTop = 0;
+    }
+}
+
+async function loadParmsEditorContent(_force = false) {
+    if (_parmsEditorState.loading || _parmsEditorState.saving) return;
+    const ta = document.getElementById('parmsEditorTextarea');
+    const sub = document.getElementById('parmsEditorSubtitle');
+    const fileBadge = document.getElementById('parmsEditorFileBadge');
+    const redBadge = document.getElementById('parmsEditorRedactedBadge');
+    const errEl = document.getElementById('parmsEditorErrorBanner');
+    const reloadBtn = document.getElementById('btnParmsEditorReload');
+
+    _parmsEditorState.loading = true;
+    if (reloadBtn) reloadBtn.disabled = true;
+    if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+    _updateParmsEditorDirtyMeta();
+
+    try {
+        const res = await fetch(`/api/parms/ini?_ts=${Date.now()}`, { cache: 'no-store' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.status !== 'ok') {
+            throw new Error(data.message || `Failed to load parms.ini (HTTP ${res.status})`);
+        }
+        const content = String(data.content || '');
+        _parmsEditorState.loaded = true;
+        _parmsEditorState.originalText = content;
+        _parmsEditorState.path = String(data.path || 'lib/parms.ini');
+        _parmsEditorState.filename = String(data.filename || 'parms.ini');
+        _parmsEditorState.redactedCount = Number(data.redacted_key_count || 0);
+        _parmsEditorState.sections = Array.isArray(data.sections) ? data.sections : [];
+        _parmsEditorState.watcher = data.watcher || null;
+
+        if (ta) ta.value = content;
+        if (fileBadge) fileBadge.textContent = _parmsEditorState.filename;
+        if (redBadge) {
+            const rc = _parmsEditorState.redactedCount;
+            redBadge.textContent = `${rc} Secret${rc === 1 ? '' : 's'} Redacted`;
+        }
+        if (sub) {
+            const kb = (Number(data.size_bytes || 0) / 1024).toFixed(1);
+            const shaShort = data.sha256 ? String(data.sha256).slice(0, 8) : '--';
+            const modStr = data.mtime_utc ? fmtShortLocal(data.mtime_utc) : '--';
+            sub.textContent = `${_parmsEditorState.path} · ${kb} KB · sha ${shaShort} · modified ${modStr}`;
+        }
+        _populateParmsEditorSections(_parmsEditorState.sections);
+        if (data.watcher) {
+            renderParmsWatcherHeader(data.watcher);
+        }
+        _syncParmsEditorSyncBadge(data.watcher || window._latestParmsWatcherStatus);
+    } catch (err) {
+        if (errEl) {
+            errEl.textContent = (err && err.message) ? err.message : 'Unable to load parms.ini.';
+            errEl.classList.remove('hidden');
+        }
+    } finally {
+        _parmsEditorState.loading = false;
+        if (reloadBtn) reloadBtn.disabled = false;
+        _updateParmsEditorDirtyMeta();
+    }
+}
+
+async function saveParmsEditorChanges() {
+    if (_parmsEditorState.loading || _parmsEditorState.saving || !_parmsEditorState.loaded) return;
+    const ta = document.getElementById('parmsEditorTextarea');
+    const errEl = document.getElementById('parmsEditorErrorBanner');
+    const okEl = document.getElementById('parmsEditorSuccessBanner');
+    const okTextEl = document.getElementById('parmsEditorSuccessText');
+    const reloadBtn = document.getElementById('btnParmsEditorReload');
+    const content = ta ? String(ta.value || '') : '';
+
+    _parmsEditorState.saving = true;
+    if (reloadBtn) reloadBtn.disabled = true;
+    if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+    _updateParmsEditorDirtyMeta();
+
+    try {
+        const res = await fetch('/api/parms/ini', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            body: JSON.stringify({ content }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.status !== 'ok') {
+            throw new Error(data.message || `Save failed (HTTP ${res.status})`);
+        }
+
+        const nextContent = String(data.content !== undefined ? data.content : content);
+        _parmsEditorState.originalText = nextContent;
+        _parmsEditorState.redactedCount = Number(data.redacted_key_count ?? _parmsEditorState.redactedCount);
+        _parmsEditorState.sections = Array.isArray(data.sections) ? data.sections : _parmsEditorState.sections;
+        _parmsEditorState.watcher = data.watcher || _parmsEditorState.watcher;
+
+        if (ta) {
+            const scrollTop = ta.scrollTop;
+            ta.value = nextContent;
+            ta.scrollTop = scrollTop;
+        }
+        const sub = document.getElementById('parmsEditorSubtitle');
+        if (sub) {
+            const kb = (Number(data.size_bytes || 0) / 1024).toFixed(1);
+            const shaShort = data.sha256 ? String(data.sha256).slice(0, 8) : '--';
+            const modStr = data.mtime_utc ? fmtShortLocal(data.mtime_utc) : '--';
+            sub.textContent = `${data.path || _parmsEditorState.path} · ${kb} KB · sha ${shaShort} · modified ${modStr}`;
+        }
+        const redBadge = document.getElementById('parmsEditorRedactedBadge');
+        if (redBadge) {
+            const rc = _parmsEditorState.redactedCount;
+            redBadge.textContent = `${rc} Secret${rc === 1 ? '' : 's'} Redacted`;
+        }
+        _populateParmsEditorSections(_parmsEditorState.sections);
+
+        if (data.watcher) {
+            renderParmsWatcherHeader(data.watcher);
+        }
+        if (data.wrote_file || (data.watcher && data.watcher.changed)) {
+            _parmsEditorState.savedSinceOpen = true;
+            if (okTextEl) {
+                okTextEl.textContent = data.message || 'Saved parms.ini. Graceful restart is available when ready.';
+            }
+            if (okEl) okEl.classList.remove('hidden');
+        } else {
+            if (okEl) okEl.classList.add('hidden');
+        }
+        _syncParmsEditorSyncBadge(data.watcher || window._latestParmsWatcherStatus);
+        showToast(data.message || 'parms.ini updated.', 'success');
+        if (typeof fetchAllData === 'function') {
+            fetchAllData(true).catch(() => {});
+        }
+    } catch (err) {
+        if (errEl) {
+            errEl.textContent = (err && err.message) ? err.message : 'Failed to save parms.ini.';
+            errEl.classList.remove('hidden');
+        }
+    } finally {
+        _parmsEditorState.saving = false;
+        if (reloadBtn) reloadBtn.disabled = false;
+        _updateParmsEditorDirtyMeta();
+    }
+}
+
+function cancelParmsEditorModal() {
+    if (_parmsEditorState.saving) return;
+    const modal = document.getElementById('parmsEditorModal');
+    if (modal) modal.classList.add('hidden');
+    if (_parmsEditorState.savedSinceOpen) {
+        openGracefulRestartModal({
+            fromEditor: true,
+            watcher: _parmsEditorState.watcher || window._latestParmsWatcherStatus,
+        });
+    }
+}
+
+function exitParmsEditorWithoutRestart() {
+    if (_parmsEditorState.saving) return;
+    const modal = document.getElementById('parmsEditorModal');
+    if (modal) modal.classList.add('hidden');
+}
+
+function requestCloseParmsEditorModal() {
+    if (_parmsEditorState.saving) return;
+    const modal = document.getElementById('parmsEditorModal');
+    if (modal) modal.classList.add('hidden');
+    const pw = _parmsEditorState.watcher || window._latestParmsWatcherStatus;
+    if (_parmsEditorState.savedSinceOpen && pw && pw.changed) {
+        openGracefulRestartModal({ fromEditor: true, watcher: pw });
+    }
+}
+
+function promptGracefulRestartFromEditor() {
+    const pw = _parmsEditorState.watcher || window._latestParmsWatcherStatus;
+    const modal = document.getElementById('parmsEditorModal');
+    if (modal) modal.classList.add('hidden');
+    openGracefulRestartModal({ fromEditor: true, watcher: pw });
+}
+
+function openGracefulRestartModal(opts = {}) {
+    const modal = document.getElementById('gracefulRestartModal');
+    if (!modal) return;
+    const pw = opts.watcher || window._latestParmsWatcherStatus || {};
+    const fromEditor = Boolean(opts.fromEditor);
+
+    const subtitleEl = document.getElementById('gracefulRestartSubtitle');
+    const descEl = document.getElementById('gracefulRestartDesc');
+    const fileEl = document.getElementById('gracefulRestartFileVal');
+    const srcEl = document.getElementById('gracefulRestartSourceVal');
+    const timeEl = document.getElementById('gracefulRestartTimeVal');
+    const shaEl = document.getElementById('gracefulRestartShaVal');
+    const errBox = document.getElementById('gracefulRestartErrorBox');
+    const progBox = document.getElementById('gracefulRestartProgressBox');
+    const cancelBtn = document.getElementById('btnGracefulRestartCancel');
+    const confirmBtn = document.getElementById('btnGracefulRestartConfirm');
+    const closeX = document.getElementById('btnGracefulRestartCloseX');
+
+    if (subtitleEl) {
+        subtitleEl.textContent = fromEditor
+            ? 'Your parms.ini edits are saved — restart engine to apply them'
+            : 'Apply updated parms.ini configuration cleanly';
+    }
+    if (descEl) {
+        descEl.innerHTML = fromEditor
+            ? 'Your changes to <code class="mono text-amber-300">parms.ini</code> have been saved. Would you like to perform a graceful restart now so all running services reload the updated configuration?'
+            : 'The configured <code class="mono text-amber-300">parms.ini</code> file has changed since startup. Gracefully restarting cleanly shuts down active tasks, flushes option history caches, and re-launches the engine.';
+    }
+    if (fileEl) fileEl.textContent = pw.filename || pw.path || 'parms.ini';
+    if (srcEl) srcEl.textContent = pw.change_source || (fromEditor ? 'dashboard_editor' : 'background');
+    if (timeEl) timeEl.textContent = pw.changed_detected_utc ? fmtShortLocal(pw.changed_detected_utc) : 'Just now';
+    if (shaEl) {
+        const b = pw.baseline_sha256 ? String(pw.baseline_sha256).slice(0, 8) : '--';
+        const c = pw.current_sha256 ? String(pw.current_sha256).slice(0, 8) : '--';
+        shaEl.textContent = `${b} → ${c}`;
+    }
+    if (errBox) { errBox.classList.add('hidden'); errBox.textContent = ''; }
+    if (progBox) progBox.classList.add('hidden');
+    if (cancelBtn) {
+        cancelBtn.disabled = false;
+        cancelBtn.textContent = fromEditor ? 'Exit Without Restarting' : 'Not Now';
+    }
+    if (confirmBtn) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = 'Restart Engine Now';
+    }
+    if (closeX) closeX.disabled = false;
+    modal.classList.remove('hidden');
+}
+
+function closeGracefulRestartModal() {
+    if (_gracefulRestartInFlight) return;
+    const modal = document.getElementById('gracefulRestartModal');
+    if (modal) modal.classList.add('hidden');
+}
+
+async function confirmGracefulRestart() {
+    if (_gracefulRestartInFlight) return;
+    _gracefulRestartInFlight = true;
+
+    const errBox = document.getElementById('gracefulRestartErrorBox');
+    const progBox = document.getElementById('gracefulRestartProgressBox');
+    const progText = document.getElementById('gracefulRestartProgressText');
+    const cancelBtn = document.getElementById('btnGracefulRestartCancel');
+    const confirmBtn = document.getElementById('btnGracefulRestartConfirm');
+    const closeX = document.getElementById('btnGracefulRestartCloseX');
+
+    if (errBox) { errBox.classList.add('hidden'); errBox.textContent = ''; }
+    if (progBox) progBox.classList.remove('hidden');
+    if (progText) progText.textContent = 'Sending graceful restart signal...';
+    if (cancelBtn) cancelBtn.disabled = true;
+    if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = 'Restarting...'; }
+    if (closeX) closeX.disabled = true;
+    renderParmsWatcherHeader({ ...(window._latestParmsWatcherStatus || {}), restarting: true });
+
+    const prevRunId = String(
+        (document.getElementById('runIdBadge') && document.getElementById('runIdBadge').textContent)
+        || (_DASH_CFG && _DASH_CFG.runId)
+        || ''
+    ).trim();
+
+    try {
+        const res = await _nativeFetch('/cli/restart', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            body: JSON.stringify({ reason: 'dashboard_parms_restart' }),
+        });
+        if (res && res.status === 401 && DASHBOARD_AUTH_ENABLED) {
+            window.location.replace(_buildLoginRedirectUrl());
+            return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.status !== 'ok') {
+            throw new Error(data.message || `Restart request failed (HTTP ${res.status})`);
+        }
+        const targetPrevRun = String(data.previous_run_id || prevRunId).trim();
+        _stopPollingTimers();
+        if (progText) progText.textContent = 'Stopping tasks and re-launching engine...';
+
+        const startedMs = Date.now();
+        const pollReconnect = async () => {
+            const elapsedSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
+            if (elapsedSec > 60) {
+                _gracefulRestartInFlight = false;
+                if (progBox) progBox.classList.add('hidden');
+                if (errBox) {
+                    errBox.textContent = 'Timed out waiting for restarted engine after 60s. Click Refresh or reload the page once the service is up.';
+                    errBox.classList.remove('hidden');
+                }
+                if (cancelBtn) cancelBtn.disabled = false;
+                if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = 'Retry Restart'; }
+                if (closeX) closeX.disabled = false;
+                return;
+            }
+            try {
+                const probe = await _nativeFetch(`/cli/status?_ts=${Date.now()}`, {
+                    cache: 'no-store',
+                    credentials: 'same-origin',
+                });
+                if (probe && probe.status === 401) {
+                    if (progText) progText.textContent = 'Engine restarted. Redirecting to login...';
+                    setTimeout(() => window.location.replace(_buildLoginRedirectUrl()), 300);
+                    return;
+                }
+                if (probe && probe.ok) {
+                    const body = await probe.json().catch(() => null);
+                    const nextRun = body && body.metrics && body.metrics.run_id ? String(body.metrics.run_id).trim() : '';
+                    if (nextRun && (!targetPrevRun || nextRun !== targetPrevRun || elapsedSec >= 4)) {
+                        if (progText) progText.textContent = `Engine online (Run ${nextRun}). Reloading dashboard...`;
+                        setTimeout(() => window.location.reload(), 350);
+                        return;
+                    }
+                }
+            } catch (_) {
+                if (progText) progText.textContent = `Waiting for restarted engine to bind (${elapsedSec}s)...`;
+            }
+            setTimeout(pollReconnect, 1000);
+        };
+        setTimeout(pollReconnect, 900);
+    } catch (err) {
+        _gracefulRestartInFlight = false;
+        renderParmsWatcherHeader(window._latestParmsWatcherStatus);
+        if (progBox) progBox.classList.add('hidden');
+        if (errBox) {
+            errBox.textContent = (err && err.message) ? err.message : 'Graceful restart failed.';
+            errBox.classList.remove('hidden');
+        }
+        if (cancelBtn) cancelBtn.disabled = false;
+        if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = 'Restart Engine Now'; }
+        if (closeX) closeX.disabled = false;
+    }
+}
+
+document.addEventListener('keydown', (e) => {
+    const restartModal = document.getElementById('gracefulRestartModal');
+    if (restartModal && !restartModal.classList.contains('hidden')) {
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            closeGracefulRestartModal();
+        }
+        return;
+    }
+    const parmsModal = document.getElementById('parmsEditorModal');
+    if (parmsModal && !parmsModal.classList.contains('hidden')) {
+        if ((e.ctrlKey || e.metaKey) && String(e.key || '').toLowerCase() === 's') {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            saveParmsEditorChanges();
+            return;
+        }
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            requestCloseParmsEditorModal();
+        }
+    }
+}, true);
 
 
 // Initialize engine telemetry loop once all dashboard script modules are loaded

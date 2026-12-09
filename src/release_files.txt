@@ -7,6 +7,18 @@
 #   [vX.Y.Z] YYYY-MM-DD
 #   relative/path/to/file
 
+[v0.1.159] 2026-12-09
+multiStreamRSI.py
+lib/multistream/parms_watcher.py
+lib/multistream/engine/tradingview_webhook.py
+lib/multistream/web/tls_auth.py
+lib/multistream/web/admin_server.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/app.js
+docs/CONFIGURATION_AND_API_REFERENCE.md
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
 [v0.1.158] 2026-12-09
 multiStreamRSI.py
 lib/parms.ini

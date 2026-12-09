@@ -883,6 +883,11 @@ class TradingviewProvider:
 
             if self.thread.is_alive():
                 logging.error("TRADINGVIEW thread did not stop within timeout")
+                if self.server is not None:
+                    try:
+                        self.server.server_close()
+                    except Exception:
+                        pass
 
             while True:
                 try:

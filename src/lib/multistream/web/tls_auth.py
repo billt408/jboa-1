@@ -230,6 +230,8 @@ class AdminTlsAuthMixin:
             "/cli/finalize",
             "/cli/reconnect",
             "/cli/chart-capture",
+            "/cli/restart",
+            "/api/parms/ini",
             "/api/option-history/refresh",
         }:
             return True

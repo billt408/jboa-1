@@ -59,6 +59,12 @@
                         <span id="fastPollCountdownLabel" class="text-slate-400">Pos Poll:</span>
                         <span id="fastPollCountdown" class="mono font-semibold text-slate-200">--s</span>
                     </div>
+
+                    <button id="parmsStatusHeaderBtn" type="button" onclick="handleHeaderParmsRestartClick()" disabled class="flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs whitespace-nowrap transition cursor-default" title="Watching configured parms.ini for changes against startup configuration">
+                        <span id="parmsStatusHeaderDot" class="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"></span>
+                        <span class="text-slate-400">Parms:</span>
+                        <span id="parmsStatusHeaderText" class="mono font-semibold text-slate-200">In Sync</span>
+                    </button>
                 </div>
 
                 <div id="headerActionsWrap" class="relative shrink-0" data-action-menu-wrap="headerActionsMenu">
@@ -82,6 +88,14 @@
                                 <span>Inject Bar</span>
                             </span>
                             <span class="text-[10px] mono text-slate-500 shrink-0">manual</span>
+                        </button>
+
+                        <button id="btnEditParmsIni" type="button" role="menuitem" onclick="closeAllActionMenus(); openParmsEditorModal()" class="w-full text-left px-3.5 py-2 text-amber-300 hover:bg-amber-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="View &amp; edit configured parms.ini (secrets &amp; API keys redacted)">
+                            <span class="flex items-center gap-2">
+                                <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
+                                <span>Edit parms.ini</span>
+                            </span>
+                            <span class="text-[10px] mono text-slate-500 shrink-0">.ini</span>
                         </button>
 
                         <button id="btnOpenDocs" type="button" role="menuitem" onclick="closeAllActionMenus(); openDocsModal()" class="w-full text-left px-3.5 py-2 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="View Project Documentation (.md)">
@@ -2287,6 +2301,124 @@
                 </aside>
                 <div id="docsContentPane" class="flex-1 min-h-0 overflow-y-auto p-5 sm:p-7 bg-[#0a1020]">
                     <div class="text-xs text-slate-500 text-center py-12 mono">Select a documentation file to view...</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Edit parms.ini Modal (Secret-Redacted Configuration Editor) -->
+    <div id="parmsEditorModal" onclick="if(event.target===this) requestCloseParmsEditorModal()" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-[68] hidden flex items-center justify-center p-3 sm:p-5">
+        <div class="bg-slate-900 border border-amber-500/40 rounded-2xl max-w-5xl w-full h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+            <div class="px-5 py-3.5 bg-slate-950/90 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
+                <div class="flex-1 min-w-0 flex flex-wrap items-center justify-between gap-3">
+                    <div class="min-w-0">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
+                            <h3 class="text-sm font-bold text-white">Edit parms.ini</h3>
+                            <span id="parmsEditorFileBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-200 border border-slate-700">parms.ini</span>
+                            <span id="parmsEditorSyncBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">In Sync</span>
+                            <span id="parmsEditorRedactedBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-200 border border-amber-500/35">Secrets Redacted</span>
+                            __INSTANCE_OWNER_PANEL_TAG_HTML__
+                        </div>
+                        <p id="parmsEditorSubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-3xl">Loading configured parms.ini...</p>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2 ml-auto">
+                        <select id="parmsEditorSectionSelect" onchange="jumpToParmsEditorSection(this.value)" class="bg-slate-950 border border-slate-700 focus:border-cyan-400 rounded-lg px-2.5 py-1 text-[11px] text-cyan-200 mono focus:outline-none max-w-[200px]">
+                            <option value="">Jump to [section]...</option>
+                        </select>
+                        <button id="btnParmsEditorReload" type="button" onclick="loadParmsEditorContent(true)" class="px-2.5 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">
+                            Reload
+                        </button>
+                    </div>
+                </div>
+                <button type="button" onclick="requestCloseParmsEditorModal()" class="ml-auto shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition cursor-pointer" title="Close">&times;</button>
+            </div>
+
+            <div class="px-5 py-2 bg-slate-950/60 border-b border-slate-800/80 text-[11px] text-slate-300 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <span>Existing secrets &amp; API keys are masked as <code class="mono text-amber-300">&lt;REDACTED&gt;</code>. Leave a masked value untouched to preserve the current secret on disk, or replace it cleanly to set a new key/password.</span>
+                <span class="text-[10px] mono text-slate-500">Ctrl/Cmd+S saves</span>
+            </div>
+
+            <div class="flex-1 min-h-0 flex flex-col p-4 sm:p-5 gap-2.5 overflow-hidden bg-[#0a1020]">
+                <div id="parmsEditorErrorBanner" class="hidden px-3 py-2 rounded-xl bg-rose-950/60 border border-rose-500/60 text-xs mono text-rose-200 break-words shrink-0"></div>
+                <div id="parmsEditorSuccessBanner" class="hidden px-3.5 py-2.5 rounded-xl bg-emerald-950/45 border border-emerald-500/50 text-xs text-emerald-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                    <span id="parmsEditorSuccessText" class="mono">Changes saved.</span>
+                    <div class="flex items-center gap-2">
+                        <button type="button" onclick="promptGracefulRestartFromEditor()" class="px-2.5 py-1 rounded bg-amber-500/25 hover:bg-amber-500/40 text-amber-100 border border-amber-400/70 text-[11px] font-bold mono transition cursor-pointer">
+                            Graceful Restart Now
+                        </button>
+                        <button type="button" onclick="exitParmsEditorWithoutRestart()" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-semibold mono transition cursor-pointer">
+                            Exit Without Restarting
+                        </button>
+                    </div>
+                </div>
+                <textarea id="parmsEditorTextarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" oninput="onParmsEditorInput()" placeholder="Loading parms.ini..." class="flex-1 min-h-0 w-full rounded-xl bg-slate-950 border border-slate-800 focus:border-cyan-500/70 p-3.5 text-xs mono leading-relaxed text-slate-100 resize-none focus:outline-none"></textarea>
+            </div>
+
+            <div class="px-5 py-3 bg-slate-950/90 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                <div id="parmsEditorDirtyMeta" class="text-[11px] mono text-slate-400">Loading...</div>
+                <div class="flex flex-wrap items-center gap-2 ml-auto">
+                    <button id="btnParmsEditorCancel" type="button" onclick="cancelParmsEditorModal()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold mono transition cursor-pointer">
+                        Cancel
+                    </button>
+                    <button id="btnParmsEditorExitRestart" type="button" onclick="promptGracefulRestartFromEditor()" class="hidden px-3.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/70 text-xs font-bold mono transition cursor-pointer">
+                        Graceful Restart &rarr;
+                    </button>
+                    <button id="btnParmsEditorSave" type="button" onclick="saveParmsEditorChanges()" class="px-4 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white border border-cyan-400/60 text-xs font-bold mono transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
+                        Save Changes
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Graceful Restart Confirmation & Reboot Status Modal -->
+    <div id="gracefulRestartModal" onclick="if(event.target===this) closeGracefulRestartModal()" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-[88] hidden flex items-center justify-center p-3 sm:p-5">
+        <div class="bg-slate-900 border border-amber-500/60 rounded-2xl max-w-md w-full shadow-2xl overflow-hidden">
+            <div class="px-5 py-3.5 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-3">
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <span id="gracefulRestartDot" class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
+                    <div class="min-w-0">
+                        <h3 id="gracefulRestartTitle" class="text-sm font-bold text-white">Graceful Engine Restart</h3>
+                        <p id="gracefulRestartSubtitle" class="text-[11px] text-amber-200/85">Apply updated parms.ini configuration cleanly</p>
+                    </div>
+                </div>
+                <button id="btnGracefulRestartCloseX" type="button" onclick="closeGracefulRestartModal()" class="shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition cursor-pointer" title="Close">&times;</button>
+            </div>
+            <div class="p-4 sm:p-5 space-y-3.5 text-xs">
+                <p id="gracefulRestartDesc" class="text-slate-300 leading-relaxed">
+                    The active <code class="mono text-amber-300">parms.ini</code> file differs from the configuration loaded at startup. Gracefully restarting cleanly shuts down active stream tasks, flushes option history caches, and re-launches the engine with the new configuration.
+                </p>
+                <div id="gracefulRestartMetaBox" class="rounded-xl bg-slate-950/80 border border-slate-800 p-3 space-y-1.5 mono text-[11px]">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-slate-400">File</span>
+                        <span id="gracefulRestartFileVal" class="text-slate-200 truncate max-w-[240px]">parms.ini</span>
+                    </div>
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-slate-400">Change Source</span>
+                        <span id="gracefulRestartSourceVal" class="text-amber-300">watcher</span>
+                    </div>
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-slate-400">Detected</span>
+                        <span id="gracefulRestartTimeVal" class="text-slate-300">--</span>
+                    </div>
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-slate-400">Digest</span>
+                        <span id="gracefulRestartShaVal" class="text-cyan-300">--</span>
+                    </div>
+                </div>
+                <div id="gracefulRestartErrorBox" class="hidden px-3 py-2 rounded-lg bg-rose-950/60 border border-rose-500/60 text-[11px] mono text-rose-200 break-words"></div>
+                <div id="gracefulRestartProgressBox" class="hidden px-3 py-2.5 rounded-lg bg-cyan-950/40 border border-cyan-500/40 text-[11px] mono text-cyan-200 flex items-center gap-2.5">
+                    <span class="w-2 h-2 rounded-full bg-cyan-400 animate-ping shrink-0"></span>
+                    <span id="gracefulRestartProgressText">Restarting engine and waiting for new Run ID...</span>
+                </div>
+                <div class="flex items-center justify-end gap-2 pt-1">
+                    <button id="btnGracefulRestartCancel" type="button" onclick="closeGracefulRestartModal()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold mono transition cursor-pointer">
+                        Not Now
+                    </button>
+                    <button id="btnGracefulRestartConfirm" type="button" onclick="confirmGracefulRestart()" class="px-4 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white border border-amber-300/70 text-xs font-bold mono transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
+                        Restart Engine Now
+                    </button>
                 </div>
             </div>
         </div>
