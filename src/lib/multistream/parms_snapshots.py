@@ -125,6 +125,8 @@ def _build_active_trading_parms_dict() -> dict:
         "eod_flatten_force_market": bool(_cfg.OPTION_SELL_EOD_FLATTEN_FORCE_MARKET),
         "eod_flatten_min_profit_hold_pct": round(float(_cfg.OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT), 2),
         "buy_limit_order_cancel_seconds": int(_cfg.OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS),
+        "buy_eval_cadence": str(_cfg.OPTION_BUY_EVAL_CADENCE),
+        "buy_eval_15s_confirm_ticks": int(_cfg.OPTION_BUY_EVAL_15S_CONFIRM_TICKS),
         "sell_limit_order_cancel_seconds": int(_cfg.OPTION_SELL_LIMIT_ORDER_CANCEL_SECONDS),
         "fast_pnl_exit_enabled": bool(_cfg.OPTION_SELL_FAST_PNL_EXIT_ENABLED),
         "open_position_poll_seconds": int(_cfg.OPTION_OPEN_POSITION_POLL_SECONDS),

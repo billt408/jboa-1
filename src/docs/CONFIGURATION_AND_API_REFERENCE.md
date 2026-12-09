@@ -179,6 +179,8 @@ flowchart LR
 | `contract_min_volume` | `OPTION_BUY_CONTRACT_MIN_VOLUME` | Int (min `0`) | `0` | Hard minimum contract session `volume` required during ex-ante strike selection (`0` disables; when `> 0`, contracts missing volume are excluded). |
 | `contract_budget_stepdown` | `OPTION_BUY_CONTRACT_BUDGET_STEPDOWN` | Bool | `true` | When `true` and `contract_selection_mode != plus2_otm`, filters candidates against the active 1-contract budget (`min(max_single_trade_dollars, remaining_investable_budget)`) and automatically steps outward from an over-budget ITM/ATM strike to the nearest affordable strike instead of rejecting. |
 | `limit_order_cancel_seconds` | `OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS` | Int (min `0`) | `0` | Automatically cancels unfilled `LIMIT` buy orders after `N` seconds (`0` = disabled; pure cancel without repricing or market fallback), cleans up orphaned stale open buy limits at each minute cycle, and clears per-symbol buy cooldown when canceled completely unfilled. |
+| `buy_eval_cadence` | `OPTION_BUY_EVAL_CADENCE` | `1m` \| `15s_log_only` \| `15s` | `15s_log_only` | Buy-zone evaluation cadence: `15s_log_only` *(default)* keeps order placement strictly on finalized `1m` bars while re-evaluating active RSI buy-zone symbols on aligned `:02/:17/:32/:47` UTC boundaries (`cadence=15s`, logging `PREVIEW_PASS`/`REJECTED`); `1m` disables intra-minute preview logging; `15s` enables opt-in intra-minute buying. |
+| `buy_eval_15s_confirm_ticks` | `OPTION_BUY_EVAL_15S_CONFIRM_TICKS` | Int (min `1`) | `2` | Consecutive qualifying intra-minute `15s` ticks required before submitting an order when `buy_eval_cadence = 15s` (anti-whipsaw streak, logs `PREVIEW_CONFIRM(k/N)` on earlier ticks). |
 
 ### 2.8 Section `option_seller`: 4-Tier Exit Waterfall and Risk Controls
 
@@ -388,6 +390,8 @@ max_buys_per_minute = 1
 max_single_trade_dollars = 8000.0
 invest_buffer_withhold_pct = 10.0
 allowed_forecasts = bullish_reversal,bullish_continuation,bullish_momentum
+buy_eval_cadence = 15s_log_only
+buy_eval_15s_confirm_ticks = 2
 ; --- Ex-Ante Entry & Contract Selection (opt-in; defaults preserve legacy +2 OTM & forecast gate) ---
 entry_mode = kinematics_forecast
 entry_window_start_et =

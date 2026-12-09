@@ -699,14 +699,19 @@ function _renderOptionLogDetailRow(e) {
     const isBuy = e.stream === 'BUY';
     const isTrigger = !!e.is_trigger;
     const offset = Number(e.offset || 0);
-    const streamBadge = isBuy
+    const streamBadge = (isBuy
         ? `<span class="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30 text-[10px] font-bold">BUY</span>`
-        : `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">SELL</span>`;
+        : `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">SELL</span>`)
+        + (String(e.cadence || '').trim().toLowerCase() === '15s'
+            ? `<span class="ml-1 px-1 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/35 text-[9px] font-bold" title="Intra-minute 15s evaluation">15s</span>`
+            : '');
 
     const dec = String(e.decision || e.event || 'INFO');
     const decUpper = dec.toUpperCase();
     let decCls = 'bg-slate-800 text-slate-300 border-slate-700';
-    if (decUpper.includes('QUALIFIED_SUBMITTED') || decUpper.includes('QUALIFIED_DRY_RUN') || decUpper.includes('SUBMITTED') || decUpper.includes('DRY_RUN')) {
+    if (decUpper.startsWith('PREVIEW_')) {
+        decCls = 'bg-cyan-500/15 text-cyan-200 border-cyan-500/40';
+    } else if (decUpper.includes('QUALIFIED_SUBMITTED') || decUpper.includes('QUALIFIED_DRY_RUN') || decUpper.includes('SUBMITTED') || decUpper.includes('DRY_RUN')) {
         decCls = 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
     } else if (decUpper.includes('REJECTED') || decUpper.includes('FAILED')) {
         decCls = 'bg-rose-500/15 text-rose-300 border-rose-500/40';
@@ -1348,14 +1353,19 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
     const rowsHtml = filtered.map((e, rowIdx) => {
         const isBuy = e.stream === 'BUY';
         const isFocusRow = rowIdx === focusRowIdx;
-        const streamBadge = isBuy
+        const streamBadge = (isBuy
             ? `<span class="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30 text-[10px] font-bold">BUY</span>`
-            : `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">SELL</span>`;
+            : `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">SELL</span>`)
+            + (String(e.cadence || '').trim().toLowerCase() === '15s'
+                ? `<span class="ml-1 px-1 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/35 text-[9px] font-bold" title="Intra-minute 15s evaluation">15s</span>`
+                : '');
 
         const dec = String(e.decision || e.event || 'INFO');
         const decUpper = dec.toUpperCase();
         let decCls = 'bg-slate-800 text-slate-300 border-slate-700';
-        if (decUpper.includes('QUALIFIED_SUBMITTED') || decUpper.includes('QUALIFIED_DRY_RUN') || decUpper.includes('SUBMITTED') || decUpper.includes('DRY_RUN')) {
+        if (decUpper.startsWith('PREVIEW_')) {
+            decCls = 'bg-cyan-500/15 text-cyan-200 border-cyan-500/40';
+        } else if (decUpper.includes('QUALIFIED_SUBMITTED') || decUpper.includes('QUALIFIED_DRY_RUN') || decUpper.includes('SUBMITTED') || decUpper.includes('DRY_RUN')) {
             decCls = 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
         } else if (decUpper.includes('REJECTED') || decUpper.includes('FAILED')) {
             decCls = 'bg-rose-500/15 text-rose-300 border-rose-500/40';

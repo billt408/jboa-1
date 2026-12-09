@@ -54,7 +54,7 @@ In JBOA-RSI, `OptionBuyer` is an asynchronous decision and execution task synchr
 5. **Strike Quality, Liquidity & Capital Math:** 9 zero-hindsight strike selection modes (from fixed OTM/ITM offsets to Delta-banded and 4-factor `composite_score`), OI/Volume floors, bid/ask spread caps, automated outward strike budget step-down, per-trade dollar caps, and account buying-power cash-reserve withholding.
 6. **Execution Resilience:** Local or Tastytrade server-side dry-run validation, limit-price aggression tuning, and automatic market-to-limit fallback on Alpaca `40310000` (no available quote) rejections.
 
-> **Audit Transparency:** Every watched symbol produces an `OPTION_BUY_ANALYSIS` entry on every finalized minute in `logs/option_buyer/` — whether it is `REJECTED`, `SKIPPED`, `QUALIFIED_DRY_RUN`, or `SUBMITTED` — so operators can inspect the exact reason for every decision in the live Port `5001` Dashboard **Buy/Sell Log**.
+> **Audit Transparency & Intra-Minute 15s Preview Cadence:** Every watched symbol produces an `OPTION_BUY_ANALYSIS` entry on every finalized `1m` minute in `logs/option_buyer/`. With **`buy_eval_cadence = 15s_log_only`** *(default)*, `OptionBuyer` additionally re-evaluates symbols currently in the RSI buy zone (`RSI <= rsi_low` or active `oversold_lookback_minutes` bounce) on aligned `:02 / :17 / :32 / :47` intra-minute boundaries (`cadence=15s`, emitting `PREVIEW_PASS` or `REJECTED`) using non-mutating live preview ticks while keeping all order placement strictly on finalized `1m` bars. Setting `buy_eval_cadence = 15s` enables opt-in intra-minute buying gated by `buy_eval_15s_confirm_ticks` (default `2`) and per-minute duplicate guards; `1m` restores legacy minute-only logging.
 
 ---
 
@@ -407,6 +407,8 @@ Upon broker acceptance of a live/paper/sandbox order:
 | 32 | `contract_min_volume` | `int >= 0` (`0`) | Stage 8 | Minimum daily contract volume required for a candidate strike in ex-ante selection (`0 = disabled`). |
 | 33 | `contract_budget_stepdown` | `bool` (`true`) | Stage 8 | When `true`, automatically steps down to a cheaper eligible strike if the primary pick exceeds `max_single_trade_dollars` or the cash-reserve budget. |
 | 34 | `limit_order_cancel_seconds` | `int >= 0` (`0`) | Post-Submit & Cycle Start | Auto-cancels unfilled `LIMIT` buy orders after $N$ seconds (`0` = disabled; pure cancel with no repricing or market fallback). Also clears orphaned stale open buy limit orders older than $N$ seconds, clears per-symbol buy cooldown, and invalidates the symbol's cached option-chain snapshot when canceled completely unfilled so retries always fetch fresh quotes. |
+| 35 | `buy_eval_cadence` | `1m \| 15s_log_only \| 15s` (`15s_log_only`) | Stage 1 & Schedule | Controls evaluation cadence: `15s_log_only` *(default)* keeps order execution on finalized `1m` bars while re-evaluating active RSI buy-zone symbols at `:02 / :17 / :32 / :47` (`PREVIEW_PASS` / `REJECTED`, `cadence=15s`) for real-time Candidate `BUY LOG` updates; `1m` runs finalized `1m` bars only; `15s` enables opt-in intra-minute buying. |
+| 36 | `buy_eval_15s_confirm_ticks` | `int >= 1` (`2`) | Stage 12 (`15s` only) | Consecutive qualifying intra-minute `15s` evaluation ticks required before placing a live or dry-run buy order when `buy_eval_cadence = 15s` (`PREVIEW_CONFIRM(k/N)` anti-whipsaw confirmation; any rejection resets the streak). |
 
 ### 5.2 Cross-Section Parameters That Directly Gate `OptionBuyer`
 

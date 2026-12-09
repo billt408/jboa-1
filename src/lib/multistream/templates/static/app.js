@@ -399,6 +399,10 @@ let latestBuyDecisionsBySymbol = {};
 let _candidateBuyLogsLoaded = false;
 let _candidateBuyLogsInFlight = false;
 let _candidateBuyLogsReqSeq = 0;
+let _candidateBuyDecisionSigBySymbol = {};
+let _candidateBuyFlashStateBySymbol = {};
+let _candidateBuyFlashCleanupTimer = null;
+const _CANDIDATE_BUY_FLASH_MS = 2900;
 let selectedSymbol = null;
 let userSelectedSymbol = false;
 let chartCaptureEnabledState = null;
@@ -929,9 +933,12 @@ function syncCandidateToggleButton(explicitCount = null) {
     }
     if (!btn) return;
     btn.setAttribute('aria-pressed', candidateBuyRowsEnabled ? 'true' : 'false');
+    const cadLabel = (latestOptionBuyerStatus && latestOptionBuyerStatus.buy_eval_cadence)
+        ? ` · eval cadence: ${latestOptionBuyerStatus.buy_eval_cadence}`
+        : '';
     btn.title = candidateBuyRowsEnabled
-        ? `Showing live latest BUY decision log row beneath each symbol with RSI <= ${rsiLow.toFixed(1)} (click to hide)`
-        : `Show live latest BUY decision log row beneath each symbol with RSI <= ${rsiLow.toFixed(1)}`;
+        ? `Showing live latest BUY decision log row beneath each symbol with RSI <= ${rsiLow.toFixed(1)}${cadLabel} (click to hide)`
+        : `Show live latest BUY decision log row beneath each symbol with RSI <= ${rsiLow.toFixed(1)}${cadLabel}`;
     if (candidateBuyRowsEnabled) {
         btn.className = 'px-2.5 py-1 rounded-lg border font-semibold transition bg-emerald-600/25 text-emerald-200 border-emerald-500/60 hover:bg-emerald-600/35 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-sm mr-1';
         if (dot) dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0';
@@ -943,13 +950,112 @@ function syncCandidateToggleButton(explicitCount = null) {
     }
 }
 
-function _applyCandidateBuyDecisionsPayload(entriesMap) {
-    if (entriesMap && typeof entriesMap === 'object') {
-        latestBuyDecisionsBySymbol = entriesMap;
-    } else {
-        latestBuyDecisionsBySymbol = {};
+function _candidateBuyDecisionSignature(rec) {
+    if (!rec || typeof rec !== 'object') return '';
+    return [
+        rec.timestamp_epoch_ms ?? rec.timestamp ?? '',
+        rec.decision ?? rec.event ?? '',
+        rec.cadence ?? '',
+        rec.contract ?? '',
+        rec.rsi ?? '',
+        rec.v ?? '',
+        rec.a ?? '',
+        rec.projected_delta ?? '',
+        rec.reason ?? rec.raw_message ?? '',
+    ].join('|');
+}
+
+function _scheduleCandidateBuyFlashCleanup() {
+    if (_candidateBuyFlashCleanupTimer) {
+        clearTimeout(_candidateBuyFlashCleanupTimer);
+        _candidateBuyFlashCleanupTimer = null;
     }
+    const nowMs = Date.now();
+    let maxRemainingMs = 0;
+    for (const [sym, info] of Object.entries(_candidateBuyFlashStateBySymbol)) {
+        if (!info || nowMs >= info.untilMs) {
+            delete _candidateBuyFlashStateBySymbol[sym];
+        } else {
+            maxRemainingMs = Math.max(maxRemainingMs, info.untilMs - nowMs);
+        }
+    }
+    if (maxRemainingMs <= 0) return;
+    _candidateBuyFlashCleanupTimer = setTimeout(() => {
+        _candidateBuyFlashCleanupTimer = null;
+        const tNow = Date.now();
+        let nextDelay = 0;
+        const expiredSyms = new Set();
+        for (const [sym, info] of Object.entries(_candidateBuyFlashStateBySymbol)) {
+            if (!info || tNow >= info.untilMs) {
+                delete _candidateBuyFlashStateBySymbol[sym];
+                expiredSyms.add(sym);
+            } else {
+                nextDelay = Math.max(nextDelay, info.untilMs - tNow);
+            }
+        }
+        if (expiredSyms.size > 0 && typeof document !== 'undefined') {
+            document.querySelectorAll('[data-cand-flash-sym]').forEach(el => {
+                const symAttr = String(el.getAttribute('data-cand-flash-sym') || '').toUpperCase();
+                if (!expiredSyms.has(symAttr)) return;
+                el.classList.remove('cand-buy-flash-rose', 'cand-buy-flash-emerald', 'cand-buy-flash-amber', 'cand-buy-flash-cyan');
+                el.removeAttribute('data-cand-flash-sym');
+            });
+            const tbody = document.getElementById('kinematicsTableBody');
+            if (tbody && tbody.dataset) tbody.dataset.lastHtml = '';
+        }
+        if (nextDelay > 0) {
+            _scheduleCandidateBuyFlashCleanup();
+        }
+    }, maxRemainingMs + 25);
+}
+
+function _syncCandidateBuyFlashAnimations(rootEl) {
+    if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return;
+    const nowMs = Date.now();
+    rootEl.querySelectorAll('[data-cand-flash-sym]').forEach(el => {
+        const sym = String(el.getAttribute('data-cand-flash-sym') || '').toUpperCase();
+        const info = _candidateBuyFlashStateBySymbol[sym];
+        if (!info || nowMs >= info.untilMs) {
+            el.classList.remove('cand-buy-flash-rose', 'cand-buy-flash-emerald', 'cand-buy-flash-amber', 'cand-buy-flash-cyan');
+            el.removeAttribute('data-cand-flash-sym');
+            return;
+        }
+        const elapsed = Math.max(0, nowMs - info.startMs);
+        if (elapsed > 16 && typeof el.getAnimations === 'function') {
+            try {
+                el.getAnimations().forEach(anim => {
+                    if (typeof anim.currentTime === 'number' || anim.currentTime === null) {
+                        anim.currentTime = elapsed;
+                    }
+                });
+            } catch (_) {}
+        }
+    });
+}
+
+function _applyCandidateBuyDecisionsPayload(entriesMap) {
+    const nextMap = (entriesMap && typeof entriesMap === 'object') ? entriesMap : {};
+    const nowMs = Date.now();
+    let anyFlashed = false;
+    for (const [rawSym, rec] of Object.entries(nextMap)) {
+        const sym = String(rawSym || '').trim().toUpperCase();
+        if (!sym) continue;
+        const prevSig = _candidateBuyDecisionSigBySymbol[sym] || '';
+        const nextSig = _candidateBuyDecisionSignature(rec);
+        if (nextSig && prevSig !== nextSig) {
+            _candidateBuyFlashStateBySymbol[sym] = {
+                startMs: nowMs,
+                untilMs: nowMs + _CANDIDATE_BUY_FLASH_MS,
+            };
+            anyFlashed = true;
+        }
+        _candidateBuyDecisionSigBySymbol[sym] = nextSig;
+    }
+    latestBuyDecisionsBySymbol = nextMap;
     _candidateBuyLogsLoaded = true;
+    if (anyFlashed) {
+        _scheduleCandidateBuyFlashCleanup();
+    }
 }
 
 async function refreshCandidateBuyLogs(force = false) {
@@ -984,6 +1090,15 @@ async function refreshCandidateBuyLogs(force = false) {
 
 function toggleCandidateBuyRows() {
     candidateBuyRowsEnabled = !candidateBuyRowsEnabled;
+    if (!candidateBuyRowsEnabled) {
+        _candidateBuyDecisionSigBySymbol = {};
+        _candidateBuyFlashStateBySymbol = {};
+        _candidateBuyLogsLoaded = false;
+        if (_candidateBuyFlashCleanupTimer) {
+            clearTimeout(_candidateBuyFlashCleanupTimer);
+            _candidateBuyFlashCleanupTimer = null;
+        }
+    }
     try {
         if (window.localStorage) {
             window.localStorage.setItem('jboa_tracker_candidate_rows', candidateBuyRowsEnabled ? '1' : '0');
@@ -1699,9 +1814,12 @@ function renderStatusMetrics(m) {
         const todayOpen = obSum.today_open_count ?? 0;
         const todayBuys = obSum.today_buy_orders ?? todayOpen;
         const runOpen = obSum.run_open_count ?? 0;
+        const obCadenceInfo = ob.buy_eval_cadence
+            ? ` · Cadence: ${ob.buy_eval_cadence}${ob.buy_eval_cadence === '15s' && ob.buy_eval_15s_confirm_ticks ? ` (${ob.buy_eval_15s_confirm_ticks} ticks)` : ''}`
+            : '';
         const obTitle = ob.last_error_detail
-            ? `${obStatusLabel} — ${ob.last_error_detail}`
-            : `${obStatusLabel} · Overall: ${cnt} open, ${overallBuys} buys · Today: ${todayOpen} open, ${todayBuys} buys · This Run: ${runOpen} open, ${obRunBuys} buys (${obRunDry} dry)`;
+            ? `${obStatusLabel} — ${ob.last_error_detail}${obCadenceInfo}`
+            : `${obStatusLabel}${obCadenceInfo} · Overall: ${cnt} open, ${overallBuys} buys · Today: ${todayOpen} open, ${todayBuys} buys · This Run: ${runOpen} open, ${obRunBuys} buys (${obRunDry} dry)`;
         const obCls = `mono font-semibold truncate text-right min-w-0 ${
             String(ob.status || '').includes('error')
                 ? 'text-rose-400'
@@ -2401,6 +2519,7 @@ function _setTbodyHtmlPreservingScroll(tbody, html) {
     const prevTop = scroller ? scroller.scrollTop : 0;
     tbody.innerHTML = html;
     tbody.dataset.lastHtml = html;
+    _syncCandidateBuyFlashAnimations(tbody);
     if (scroller) {
         if (scroller.scrollLeft !== prevLeft) scroller.scrollLeft = prevLeft;
         if (scroller.scrollTop !== prevTop) scroller.scrollTop = prevTop;
@@ -2482,19 +2601,35 @@ function _buildCandidateBuyDecisionRow(item) {
     let decCls = 'bg-slate-800 text-slate-300 border-slate-700';
     let rowBorderCls = 'border-l-cyan-400/75';
     let innerBoxCls = 'bg-slate-900/85 border-cyan-500/25';
-    if (decUpper.includes('QUALIFIED_SUBMITTED') || decUpper.includes('QUALIFIED_DRY_RUN') || decUpper.includes('ORDER_SUBMITTED') || decUpper.includes('DRY_RUN_ORDER') || decUpper.includes('SUBMITTED') || decUpper.includes('DRY_RUN')) {
+    let flashCls = 'cand-buy-flash-cyan';
+    if (decUpper.startsWith('PREVIEW_')) {
+        decCls = 'bg-cyan-500/20 text-cyan-200 border-cyan-400/50';
+        rowBorderCls = 'border-l-cyan-400/85';
+        innerBoxCls = 'bg-cyan-950/35 border-cyan-500/35';
+        flashCls = 'cand-buy-flash-cyan';
+    } else if (decUpper.includes('QUALIFIED_SUBMITTED') || decUpper.includes('QUALIFIED_DRY_RUN') || decUpper.includes('ORDER_SUBMITTED') || decUpper.includes('DRY_RUN_ORDER') || decUpper.includes('SUBMITTED') || decUpper.includes('DRY_RUN')) {
         decCls = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/45';
         rowBorderCls = 'border-l-emerald-400/85';
         innerBoxCls = 'bg-emerald-950/45 border-emerald-500/30';
+        flashCls = 'cand-buy-flash-emerald';
     } else if (decUpper.includes('REJECTED') || decUpper.includes('FAILED')) {
         decCls = 'bg-rose-500/15 text-rose-300 border-rose-500/40';
         rowBorderCls = 'border-l-rose-400/80';
         innerBoxCls = 'bg-rose-950/35 border-rose-500/25';
+        flashCls = 'cand-buy-flash-rose';
     } else if (decUpper.includes('HOLD') || decUpper.includes('WATCH') || decUpper.includes('SKIPPED') || decUpper.includes('CANCELED')) {
         decCls = 'bg-amber-500/15 text-amber-300 border-amber-500/40';
         rowBorderCls = 'border-l-amber-400/80';
         innerBoxCls = 'bg-amber-950/35 border-amber-500/25';
+        flashCls = 'cand-buy-flash-amber';
     }
+    const flashInfo = _candidateBuyFlashStateBySymbol[sym];
+    const isFlashing = Boolean(flashInfo && Date.now() < flashInfo.untilMs);
+    const activeFlashAttr = isFlashing ? ` data-cand-flash-sym="${safeSymAttr}"` : '';
+    const activeFlashCls = isFlashing ? ` ${flashCls}` : '';
+    const cadenceTag = String(logRec.cadence || '').trim().toLowerCase() === '15s'
+        ? `<span class="px-1 py-0.5 rounded border text-[9px] font-bold bg-cyan-500/15 text-cyan-300 border-cyan-500/35 shrink-0" title="Intra-minute 15s candidate evaluation">15s</span>`
+        : '';
 
     const timeFmt = (typeof _formatDetailMiniLogTime === 'function')
         ? _formatDetailMiniLogTime(logRec)
@@ -2523,10 +2658,11 @@ function _buildCandidateBuyDecisionRow(item) {
     return `
         <tr onclick="event.stopPropagation(); openOptionLogsPanel('${safeSymAttr}')" class="bg-slate-950/95 hover:bg-slate-900/95 border-l-2 ${rowBorderCls} border-b-2 border-b-slate-700/80 text-[11px] cursor-pointer transition" title="${escSvg(`${timeFmt.title} · BUY · ${dec}\n${reasonText || ''}`)}">
             <td colspan="10" class="px-4 py-2 pl-7">
-                <div class="flex flex-wrap items-center gap-x-2 gap-y-1 mono leading-snug rounded-lg px-3 py-1.5 border ${innerBoxCls} shadow-inner">
+                <div${activeFlashAttr} class="flex flex-wrap items-center gap-x-2 gap-y-1 mono leading-snug rounded-lg px-3 py-1.5 border ${innerBoxCls}${activeFlashCls} shadow-inner">
                     <span class="text-cyan-400 font-bold shrink-0">&crarr;</span>
                     <span class="px-1.5 py-0.5 rounded border text-[9.5px] font-bold bg-blue-500/15 text-blue-300 border-blue-500/30 shrink-0">BUY LOG</span>
                     <span class="text-slate-200 shrink-0 tabular-nums">${escSvg(timeFmt.shortLabel)}</span>
+                    ${cadenceTag}
                     <span class="px-1.5 py-0.5 rounded border text-[9.5px] font-semibold shrink-0 ${decCls}">${escSvg(dec)}</span>
                     ${contractTag}
                     ${metricsHtml}

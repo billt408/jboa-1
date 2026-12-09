@@ -98,7 +98,8 @@ _OPTION_BUY_ANALYSIS_RE = re.compile(
     r"^minute=(?P<minute>\S+)\s+symbol=(?P<symbol>\S+)\s+provider=(?P<provider>\S+)\s+"
     r"rsi=(?P<rsi>\S+)(?:\s+rsi_30d=(?P<rsi_30d>\S+))?\s+"
     r"v=(?P<v>\S+)\s+a=(?P<a>\S+)\s+projected_delta=(?P<projected_delta>\S+)\s+pnl%=(?P<pnl>\S+)\s+"
-    r"decision=(?P<decision>\S+)\s+reason=(?P<reason>.*?)\s+contract=(?P<contract>\S+)\s*$"
+    r"decision=(?P<decision>\S+)\s+reason=(?P<reason>.*?)\s+contract=(?P<contract>\S+)"
+    r"(?:\s+cadence=(?P<cadence>\S+))?\s*$"
 )
 _OPTION_SELL_ANALYSIS_RE = re.compile(
     r"^minute=(?P<minute>\S+)\s+contract=(?P<contract>\S+)\s+underlying=(?P<underlying>\S+)\s+"
@@ -233,6 +234,7 @@ def _parse_option_log_line(raw_line: str, stream: str, seq: int = 0):
         "pnl_pct": "n/a",
         "decision": event,
         "reason": rest,
+        "cadence": "1m",
         "raw_message": rest,
         "_seq": seq,
         "_sort_key": (0.0, seq),
@@ -253,6 +255,7 @@ def _parse_option_log_line(raw_line: str, stream: str, seq: int = 0):
             rec["decision"] = bm.group("decision")
             rec["reason"] = bm.group("reason").strip()
             rec["contract"] = bm.group("contract")
+            rec["cadence"] = (bm.group("cadence") or "1m").strip().lower() or "1m"
             return rec
 
     if event == "OPTION_SELL_ANALYSIS":
@@ -377,6 +380,8 @@ def _parse_option_log_line(raw_line: str, stream: str, seq: int = 0):
         rec["decision"] = decision_map[event]
     elif kv.get("decision"):
         rec["decision"] = kv["decision"]
+    if kv.get("cadence") and kv["cadence"] not in {"None", ""}:
+        rec["cadence"] = str(kv["cadence"]).strip().lower() or "1m"
 
     # Build clean human-readable reason for non-analysis lines
     if kv.get("trigger"):

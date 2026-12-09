@@ -407,6 +407,24 @@ OPTION_BUY_ENTRY_WINDOW_END_ET = os.getenv(
 OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS = max(
     0, int(os.getenv("OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS", "0"))
 )
+VALID_OPTION_BUY_EVAL_CADENCES = frozenset(
+    {
+        "1m",
+        "15s_log_only",
+        "15s",
+    }
+)
+_env_buy_eval_cadence = (
+    os.getenv("OPTION_BUY_EVAL_CADENCE", "15s_log_only").strip().lower()
+)
+OPTION_BUY_EVAL_CADENCE = (
+    _env_buy_eval_cadence
+    if _env_buy_eval_cadence in VALID_OPTION_BUY_EVAL_CADENCES
+    else "15s_log_only"
+)
+OPTION_BUY_EVAL_15S_CONFIRM_TICKS = max(
+    1, int(os.getenv("OPTION_BUY_EVAL_15S_CONFIRM_TICKS", "2"))
+)
 OPTION_SELL_PAPER = os.getenv(
     "OPTION_SELL_PAPER", "true" if ALPACA_PAPER else "false"
 ).strip().lower() not in {"0", "false", "no"}
@@ -933,6 +951,7 @@ def _apply_ini_feature_settings(cfg):
     global OPTION_BUY_CONTRACT_BUDGET_STEPDOWN, OPTION_BUY_ENTRY_MODE
     global OPTION_BUY_ENTRY_WINDOW_START_ET, OPTION_BUY_ENTRY_WINDOW_END_ET
     global OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS
+    global OPTION_BUY_EVAL_CADENCE, OPTION_BUY_EVAL_15S_CONFIRM_TICKS
     global OPTION_SELL_ENABLED, OPTION_SELL_DRY_RUN, OPTION_SELL_PAPER
     global OPTION_SELL_QTY, OPTION_SELL_CLOSE_FULL_POSITION
     global OPTION_SELL_ORDER_TYPE, OPTION_SELL_COOLDOWN_MINUTES
@@ -1806,6 +1825,33 @@ def _apply_ini_feature_settings(cfg):
         0,
         minimum=0,
     )
+    raw_buy_eval_cadence = (
+        _ini_str(
+            cfg,
+            "option_buyer",
+            "buy_eval_cadence",
+            "OPTION_BUY_EVAL_CADENCE",
+            "15s_log_only",
+        )
+        .strip()
+        .lower()
+    )
+    if raw_buy_eval_cadence not in VALID_OPTION_BUY_EVAL_CADENCES:
+        logging.warning(
+            "INVALID_OPTION_BUY_EVAL_CADENCE value=%r valid=%s; falling back to 15s_log_only",
+            raw_buy_eval_cadence,
+            sorted(VALID_OPTION_BUY_EVAL_CADENCES),
+        )
+        raw_buy_eval_cadence = "15s_log_only"
+    OPTION_BUY_EVAL_CADENCE = raw_buy_eval_cadence
+    OPTION_BUY_EVAL_15S_CONFIRM_TICKS = _ini_int(
+        cfg,
+        "option_buyer",
+        "buy_eval_15s_confirm_ticks",
+        "OPTION_BUY_EVAL_15S_CONFIRM_TICKS",
+        2,
+        minimum=1,
+    )
 
     OPTION_SELL_PAPER = _ini_bool(
         cfg, "option_seller", "paper", "OPTION_SELL_PAPER", ALPACA_PAPER
@@ -2371,7 +2417,7 @@ def _apply_ini_feature_settings(cfg):
         "buy_enabled=%s buy_dry_run=%s sell_enabled=%s sell_dry_run=%s "
         "paper=%s sell_paper=%s rsi_low=%.1f rsi_high=%.1f buy_lookback=%dm bounce_rsi<=%.1f buy_qty=%d "
         "max_single_trade=$%.2f invest_buf=%.1f%% buy_entry_mode=%s buy_sel_mode=%s buy_delta=%.2f[%.2f..%.2f] "
-        "buy_min_oi=%d buy_min_vol=%d buy_stepdown=%s buy_win_et=%s..%s buy_lmt_cancel=%ds sell_full=%s "
+        "buy_min_oi=%d buy_min_vol=%d buy_stepdown=%s buy_win_et=%s..%s buy_lmt_cancel=%ds buy_cadence=%s(confirm=%d) sell_full=%s "
         "limit_disc=%.2f%% sl_disc=%.2f%% pt_enabled=%s pt=%.1f%% tp_req_profit=%s tp_min_pnl=%.2f%% ts_enabled=%s ts=%.1f%%/%.1f%% "
         "sl_enabled=%s sl_pct=%.2f%% sl_mins=%d sl_hard=%.2f%% open_capture=%s dyn_rules=%s dyn_tiers=%s dyn_be=%.1f%% dyn_vol=%s "
         "eod_flatten=%s(%s,mkt=%s,hold>=%.1f%%) sell_lmt_cancel=%ds fast_pnl_exit=%s stagnant=%s(%dm,[%.1f%%..%.1f%%],vel<=0=%s) "
@@ -2437,6 +2483,8 @@ def _apply_ini_feature_settings(cfg):
         OPTION_BUY_ENTRY_WINDOW_START_ET or "*",
         OPTION_BUY_ENTRY_WINDOW_END_ET or "*",
         OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS,
+        OPTION_BUY_EVAL_CADENCE,
+        OPTION_BUY_EVAL_15S_CONFIRM_TICKS,
         OPTION_SELL_CLOSE_FULL_POSITION,
         OPTION_SELL_LIMIT_DISCOUNT_PCT,
         OPTION_SELL_STOP_LOSS_LIMIT_DISCOUNT_PCT,
@@ -2866,6 +2914,8 @@ _SYNCED_CONFIG_NAMES: tuple[str, ...] = (
     "OPTION_BUY_ENTRY_MODE",
     "OPTION_BUY_ENTRY_WINDOW_END_ET",
     "OPTION_BUY_ENTRY_WINDOW_START_ET",
+    "OPTION_BUY_EVAL_15S_CONFIRM_TICKS",
+    "OPTION_BUY_EVAL_CADENCE",
     "OPTION_BUY_FETCH_IF_MISSING",
     "OPTION_BUY_INVEST_BUFFER_WITHHOLD_PCT",
     "OPTION_BUY_LIMIT_AGGRESSION",

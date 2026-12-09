@@ -245,6 +245,7 @@ class OptionBuyer:
         else:
             self.mode = "paper" if _cfg.ALPACA_PAPER else "live"
         self.last_eval_minute_utc = None
+        self.last_eval_15s_utc = None
         self.last_order_utc = None
         self.last_order_contract = None
         self.last_order_symbol = None
@@ -255,9 +256,13 @@ class OptionBuyer:
         self.limit_order_cancels = 0
         self.last_buy_by_symbol = {}
         self.attempted_minutes = set()
+        self.attempted_15s_slots = set()
+        self._15s_confirm_streak = {}
+        self._last_1m_eval_mono = 0.0
         self._active_limit_monitors = {}
         self._orphan_scan_running = False
         self._manual_buy_lock = asyncio.Lock()
+        self._eval_lock = asyncio.Lock()
 
     @staticmethod
     def _infer_occ_right(contract_symbol):
@@ -793,6 +798,63 @@ class OptionBuyer:
         """Return (provider, latest_entry) for symbol, prioritizing complete kinematics and finite RSI."""
         return _select_best_kinematics_entry(self.coordinator, symbol)
 
+    @staticmethod
+    def _select_live_preview_kinematics_entry(coordinator, symbol, max_quote_age_seconds=90.0):
+        """Return (provider, entry, recent_history, is_live_preview) using non-mutating live ticks."""
+        from lib.multistream.analytics.kinematics_snapshot import (
+            select_live_preview_kinematics_entry,
+        )
+
+        return select_live_preview_kinematics_entry(
+            coordinator, symbol, max_quote_age_seconds=max_quote_age_seconds
+        )
+
+    @staticmethod
+    def _is_in_rsi_buy_zone(entry, recent_history=None):
+        """Fast pre-check: True iff entry RSI <= rsi_low or qualifies via oversold lookback."""
+        if not entry or not isinstance(entry, dict):
+            return False
+        raw_rsi = entry.get("rsi")
+        if raw_rsi is None or isinstance(raw_rsi, bool):
+            return False
+        try:
+            rsi = float(raw_rsi)
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(rsi):
+            return False
+        if rsi <= _cfg.OPTION_CHAIN_RSI_LOW:
+            return True
+        bounce_rsi_cap = max(_cfg.OPTION_CHAIN_RSI_LOW, _cfg.OPTION_BUY_BOUNCE_RSI_MAX)
+        if _cfg.OPTION_BUY_OVERSOLD_LOOKBACK_MINUTES > 0 and rsi <= bounce_rsi_cap:
+            lb_match = OptionBuyer._find_recent_oversold_entry(
+                entry,
+                recent_history,
+                _cfg.OPTION_BUY_OVERSOLD_LOOKBACK_MINUTES,
+                _cfg.OPTION_CHAIN_RSI_LOW,
+            )
+            return lb_match is not None
+        return False
+
+    @staticmethod
+    def _next_15s_slot_utc(now_utc):
+        """Return next aligned UTC 15s evaluation timestamp (:02, :17, :32, :47)."""
+        base_min = now_utc.replace(second=0, microsecond=0)
+        offset = 2
+        while offset < 60:
+            cand = base_min + timedelta(seconds=offset)
+            if cand > now_utc + timedelta(milliseconds=250):
+                return cand
+            offset += 15
+        return base_min + MINUTE + timedelta(seconds=2)
+
+    @staticmethod
+    def _format_15s_slot_key(slot_dt):
+        """Align slot_dt to its :00/:15/:30/:45 intra-minute boundary in display TZ."""
+        ref = as_utc(slot_dt or datetime.now(UTC)).replace(microsecond=0)
+        snapped_sec = ((ref.second // 15) * 15) % 60
+        return format_display_iso(ref.replace(second=snapped_sec, microsecond=0))
+
     def _log_buy_analysis(
         self,
         minute_key,
@@ -802,24 +864,44 @@ class OptionBuyer:
         decision,
         reason,
         contract_symbol=None,
+        cadence=None,
     ):
         rsi_s, v_s, a_s, pdelta_s = _extract_analysis_metrics(entry)
         rsi_30d_s = _extract_rsi_30d_metric(entry)
-        self.logger.info(
-            "OPTION_BUY_ANALYSIS minute=%s symbol=%s provider=%s rsi=%s rsi_30d=%s v=%s a=%s "
-            "projected_delta=%s pnl%%=n/a decision=%s reason=%s contract=%s",
-            minute_key,
-            symbol,
-            provider or "none",
-            rsi_s,
-            rsi_30d_s,
-            v_s,
-            a_s,
-            pdelta_s,
-            decision,
-            reason,
-            contract_symbol or "n/a",
-        )
+        cad_val = str(cadence or "").strip().lower()
+        if cad_val and cad_val != "1m":
+            self.logger.info(
+                "OPTION_BUY_ANALYSIS minute=%s symbol=%s provider=%s rsi=%s rsi_30d=%s v=%s a=%s "
+                "projected_delta=%s pnl%%=n/a decision=%s reason=%s contract=%s cadence=%s",
+                minute_key,
+                symbol,
+                provider or "none",
+                rsi_s,
+                rsi_30d_s,
+                v_s,
+                a_s,
+                pdelta_s,
+                decision,
+                reason,
+                contract_symbol or "n/a",
+                cad_val,
+            )
+        else:
+            self.logger.info(
+                "OPTION_BUY_ANALYSIS minute=%s symbol=%s provider=%s rsi=%s rsi_30d=%s v=%s a=%s "
+                "projected_delta=%s pnl%%=n/a decision=%s reason=%s contract=%s",
+                minute_key,
+                symbol,
+                provider or "none",
+                rsi_s,
+                rsi_30d_s,
+                v_s,
+                a_s,
+                pdelta_s,
+                decision,
+                reason,
+                contract_symbol or "n/a",
+            )
 
     def _submit_option_order(
         self,
@@ -1325,18 +1407,62 @@ class OptionBuyer:
     async def evaluate_and_buy(self, target_minute=None):
         """Evaluate all configured symbols on the 1-minute boundary and submit
         qualifying option orders using contracts returned by optionchainprovider."""
+        async with self._eval_lock:
+            self._last_1m_eval_mono = time.monotonic()
+            return await self._run_buy_evaluation_cycle(
+                target_minute=target_minute,
+                cadence="1m",
+                log_only=False,
+            )
+
+    async def evaluate_and_buy_15s_candidates(self, slot_dt=None, *, log_only=None):
+        """Re-evaluate RSI buy-zone symbols on aligned 15s intra-minute boundaries.
+
+        When log_only=True (default cadence 15s_log_only), logs PREVIEW_PASS / REJECTED
+        cadence=15s entries for Candidate BUY LOG updates without placing any orders.
+        When log_only=False (opt-in cadence 15s), enforces buy_eval_15s_confirm_ticks
+        and duplicate-buy guards before submitting an intra-minute order.
+        """
+        eff_log_only = (
+            str(_cfg.OPTION_BUY_EVAL_CADENCE or "15s_log_only").strip().lower() != "15s"
+            if log_only is None
+            else bool(log_only)
+        )
+        async with self._eval_lock:
+            return await self._run_buy_evaluation_cycle(
+                target_minute=slot_dt,
+                cadence="15s",
+                log_only=eff_log_only,
+            )
+
+    async def _run_buy_evaluation_cycle(
+        self,
+        *,
+        target_minute=None,
+        cadence="1m",
+        log_only=False,
+    ):
+        """Shared evaluation engine for finalized 1m bars and intra-minute 15s candidates."""
+        is_15s = str(cadence or "1m").strip().lower() == "15s"
         now = datetime.now(UTC)
-        if isinstance(target_minute, datetime):
-            minute_key = format_display_iso(target_minute)
-        elif isinstance(target_minute, str) and target_minute.strip():
-            try:
-                minute_key = format_display_iso(target_minute)
-            except Exception:
-                minute_key = str(target_minute)
+        if is_15s:
+            slot_dt = as_utc(target_minute) if isinstance(target_minute, datetime) else now
+            minute_key = self._format_15s_slot_key(slot_dt)
+            cur_1m_key = format_display_iso(minute_utc(now))
+            self.last_eval_15s_utc = now.isoformat()
         else:
-            minute_key = format_display_iso(now.replace(second=0, microsecond=0))
-        self.last_eval_minute_utc = now.isoformat()
-        self.last_status = "evaluating"
+            if isinstance(target_minute, datetime):
+                minute_key = format_display_iso(target_minute)
+            elif isinstance(target_minute, str) and target_minute.strip():
+                try:
+                    minute_key = format_display_iso(target_minute)
+                except Exception:
+                    minute_key = str(target_minute)
+            else:
+                minute_key = format_display_iso(now.replace(second=0, microsecond=0))
+            cur_1m_key = minute_key
+            self.last_eval_minute_utc = now.isoformat()
+            self.last_status = "evaluating"
 
         # Refresh NASDAQ market gate synchronously ONLY when nasdaq_must_be_positive is enabled;
         # otherwise refresh in the background so entries never wait on an unused QQQ quote.
@@ -1352,7 +1478,7 @@ class OptionBuyer:
                         type(exc).__name__,
                         exc,
                     )
-            else:
+            elif not is_15s:
                 async def _bg_nq_refresh(_trk=nq_tracker, _tm=target_minute):
                     try:
                         await _trk.refresh_for_minute(_tm)
@@ -1371,6 +1497,8 @@ class OptionBuyer:
 
         if len(self.attempted_minutes) > 1000:
             self.attempted_minutes.clear()
+        if len(self.attempted_15s_slots) > 4000:
+            self.attempted_15s_slots.clear()
 
         positions_loaded = False
         loaded_positions = []
@@ -1378,6 +1506,13 @@ class OptionBuyer:
         open_underlyings = set()
         open_option_count = 0
         buys_this_cycle = 0
+        if is_15s and not log_only:
+            recent_buy_window_count = sum(
+                1
+                for b_ts in self.last_buy_by_symbol.values()
+                if b_ts is not None and (now - b_ts).total_seconds() < 60.0
+            )
+            buys_this_cycle = recent_buy_window_count
         spent_this_cycle = 0.0
         account_snapshot_cache = None
         account_snapshot_loaded = False
@@ -1386,7 +1521,9 @@ class OptionBuyer:
             nonlocal positions_loaded, loaded_positions, open_contracts, open_underlyings, open_option_count
             if positions_loaded:
                 return
-            if hasattr(self.coordinator, "get_shared_positions"):
+            if self.client is None:
+                positions = []
+            elif hasattr(self.coordinator, "get_shared_positions"):
                 positions = list(
                     await self.coordinator.get_shared_positions(
                         self.client, max_age_seconds=1.5
@@ -1495,6 +1632,34 @@ class OptionBuyer:
                 )
             return await _do_fetch()
 
+        # In 15s mode, snapshot non-mutating live preview entries once so Phase 1 and Phase 3
+        # inspect identical buy-zone symbols without extra work on symbols outside RSI zone.
+        preview_15s_entries = {}
+        if is_15s:
+            for cand_sym in self.coordinator.symbols:
+                if (cand_sym, minute_key) in self.attempted_15s_slots:
+                    continue
+                cand_prov, cand_entry, cand_hist, cand_is_live = (
+                    self._select_live_preview_kinematics_entry(
+                        self.coordinator, cand_sym
+                    )
+                )
+                if not cand_entry or not cand_is_live:
+                    self._15s_confirm_streak.pop(cand_sym, None)
+                    continue
+                tick_dt = _opt_parse_utc(
+                    cand_entry.get("tick_time_utc") or cand_entry.get("timestamp")
+                )
+                if tick_dt is None or (now - tick_dt).total_seconds() > 120.0:
+                    self._15s_confirm_streak.pop(cand_sym, None)
+                    continue
+                if not self._is_in_rsi_buy_zone(cand_entry, cand_hist):
+                    self._15s_confirm_streak.pop(cand_sym, None)
+                    continue
+                preview_15s_entries[cand_sym] = (cand_prov, cand_entry, cand_hist)
+            if not preview_15s_entries:
+                return
+
         # Phase 1 (Pure CPU <1ms): Pre-identify symbols passing in-memory gates so
         # positions, account, and missing option chains can be prefetched concurrently.
         prefetched_chain_results = {}
@@ -1507,17 +1672,25 @@ class OptionBuyer:
                 nq_gate_ok_global = False
 
         if nq_gate_ok_global:
-            for cand_sym in self.coordinator.symbols:
-                if (cand_sym, minute_key) in self.attempted_minutes:
-                    continue
-                cand_prov, cand_entry = self._select_kinematics_entry(cand_sym)
-                if not cand_entry:
-                    continue
-                cand_hist = (
-                    self.coordinator.kinematics_history.get((cand_prov, cand_sym))
-                    if cand_prov is not None
-                    else None
-                )
+            iter_syms = (
+                list(preview_15s_entries.keys())
+                if is_15s
+                else list(self.coordinator.symbols)
+            )
+            for cand_sym in iter_syms:
+                if is_15s:
+                    cand_prov, cand_entry, cand_hist = preview_15s_entries[cand_sym]
+                else:
+                    if (cand_sym, minute_key) in self.attempted_minutes:
+                        continue
+                    cand_prov, cand_entry = self._select_kinematics_entry(cand_sym)
+                    if not cand_entry:
+                        continue
+                    cand_hist = (
+                        self.coordinator.kinematics_history.get((cand_prov, cand_sym))
+                        if cand_prov is not None
+                        else None
+                    )
                 cand_ok, cand_right, _ = self._evaluate_kinematics(
                     cand_entry, recent_history=cand_hist
                 )
@@ -1626,9 +1799,15 @@ class OptionBuyer:
                         prefetched_chain_results[tag_key] = (True, res_val)
 
         cap_logged = False
-        for symbol in self.coordinator.symbols:
+        symbols_to_eval = (
+            list(preview_15s_entries.keys())
+            if is_15s
+            else list(self.coordinator.symbols)
+        )
+        for symbol in symbols_to_eval:
             if (
-                _cfg.OPTION_BUY_MAX_BUYS_PER_MINUTE > 0
+                not (is_15s and log_only)
+                and _cfg.OPTION_BUY_MAX_BUYS_PER_MINUTE > 0
                 and buys_this_cycle >= _cfg.OPTION_BUY_MAX_BUYS_PER_MINUTE
             ):
                 if not cap_logged:
@@ -1639,7 +1818,11 @@ class OptionBuyer:
                         minute_key,
                     )
                     cap_logged = True
-                provider, entry = self._select_kinematics_entry(symbol)
+                if is_15s:
+                    provider, entry, _ = preview_15s_entries[symbol]
+                    self._15s_confirm_streak.pop(symbol, None)
+                else:
+                    provider, entry = self._select_kinematics_entry(symbol)
                 self._log_buy_analysis(
                     minute_key,
                     symbol,
@@ -1647,43 +1830,69 @@ class OptionBuyer:
                     entry,
                     "REJECTED",
                     f"max_buys_per_minute_reached({buys_this_cycle}/{_cfg.OPTION_BUY_MAX_BUYS_PER_MINUTE})",
+                    cadence=cadence,
                 )
                 continue
 
-            dedup_key = (symbol, minute_key)
-            if dedup_key in self.attempted_minutes:
+            if is_15s:
+                slot_dedup_key = (symbol, minute_key)
+                if slot_dedup_key in self.attempted_15s_slots:
+                    continue
+                if not log_only and (symbol, cur_1m_key) in self.attempted_minutes:
+                    provider, entry, _ = preview_15s_entries[symbol]
+                    self._15s_confirm_streak.pop(symbol, None)
+                    self._log_buy_analysis(
+                        minute_key,
+                        symbol,
+                        provider,
+                        entry,
+                        "SKIPPED",
+                        "already_attempted_minute",
+                        cadence=cadence,
+                    )
+                    continue
+                provider, entry, recent_history = preview_15s_entries[symbol]
+            else:
+                dedup_key = (symbol, minute_key)
+                if dedup_key in self.attempted_minutes:
+                    provider, entry = self._select_kinematics_entry(symbol)
+                    self._log_buy_analysis(
+                        minute_key,
+                        symbol,
+                        provider,
+                        entry,
+                        "SKIPPED",
+                        "already_attempted_minute",
+                        cadence=cadence,
+                    )
+                    continue
+
                 provider, entry = self._select_kinematics_entry(symbol)
-                self._log_buy_analysis(
-                    minute_key,
-                    symbol,
-                    provider,
-                    entry,
-                    "SKIPPED",
-                    "already_attempted_minute",
-                )
-                continue
+                if not entry:
+                    self._log_buy_analysis(
+                        minute_key,
+                        symbol,
+                        provider,
+                        entry,
+                        "REJECTED",
+                        "no_kinematics_entry",
+                        cadence=cadence,
+                    )
+                    continue
 
-            provider, entry = self._select_kinematics_entry(symbol)
-            if not entry:
-                self._log_buy_analysis(
-                    minute_key,
-                    symbol,
-                    provider,
-                    entry,
-                    "REJECTED",
-                    "no_kinematics_entry",
+                recent_history = (
+                    self.coordinator.kinematics_history.get((provider, symbol))
+                    if provider is not None
+                    else None
                 )
-                continue
 
-            recent_history = (
-                self.coordinator.kinematics_history.get((provider, symbol))
-                if provider is not None
-                else None
-            )
             qualifies, desired_right, reason = self._evaluate_kinematics(
                 entry, recent_history=recent_history
             )
             if not qualifies:
+                if is_15s:
+                    self.attempted_15s_slots.add((symbol, minute_key))
+                    self._15s_confirm_streak.pop(symbol, None)
                 self._log_buy_analysis(
                     minute_key,
                     symbol,
@@ -1691,10 +1900,14 @@ class OptionBuyer:
                     entry,
                     "REJECTED",
                     reason,
+                    cadence=cadence,
                 )
                 continue
 
-            self.attempted_minutes.add(dedup_key)
+            if is_15s:
+                self.attempted_15s_slots.add((symbol, minute_key))
+            else:
+                self.attempted_minutes.add(dedup_key)
 
             # Ex-ante gate: NASDAQ must be positive vs. previous trading day's close
             if _cfg.NASDAQ_MUST_BE_POSITIVE:
@@ -1707,6 +1920,8 @@ class OptionBuyer:
                         {"symbol": _cfg.NASDAQ_SYMBOL},
                     )
                 if not nq_ok:
+                    if is_15s:
+                        self._15s_confirm_streak.pop(symbol, None)
                     self._log_buy_analysis(
                         minute_key,
                         symbol,
@@ -1714,6 +1929,7 @@ class OptionBuyer:
                         entry,
                         "REJECTED",
                         nq_reason,
+                        cadence=cadence,
                     )
                     self.logger.info(
                         "OPTION_BUY_SKIPPED symbol=%s reason=nasdaq_down detail=%s "
@@ -1748,6 +1964,8 @@ class OptionBuyer:
                         rsi_30d_f = None
                 if rsi_30d_f is None:
                     r30_reason = f"rsi_30d_unavailable(min>{_cfg.RSI_30D_MIN:.1f})"
+                    if is_15s:
+                        self._15s_confirm_streak.pop(symbol, None)
                     self._log_buy_analysis(
                         minute_key,
                         symbol,
@@ -1755,6 +1973,7 @@ class OptionBuyer:
                         entry,
                         "REJECTED",
                         r30_reason,
+                        cadence=cadence,
                     )
                     self.logger.info(
                         "OPTION_BUY_SKIPPED symbol=%s reason=rsi_30d_unavailable "
@@ -1767,6 +1986,8 @@ class OptionBuyer:
                     continue
                 if rsi_30d_f <= float(_cfg.RSI_30D_MIN):
                     r30_reason = f"rsi_30d_below_min({rsi_30d_f:.2f}<={_cfg.RSI_30D_MIN:.1f})"
+                    if is_15s:
+                        self._15s_confirm_streak.pop(symbol, None)
                     self._log_buy_analysis(
                         minute_key,
                         symbol,
@@ -1774,6 +1995,7 @@ class OptionBuyer:
                         entry,
                         "REJECTED",
                         r30_reason,
+                        cadence=cadence,
                     )
                     self.logger.info(
                         "OPTION_BUY_SKIPPED symbol=%s reason=rsi_30d_below_min "
@@ -1792,6 +2014,8 @@ class OptionBuyer:
                 and _cfg.OPTION_BUY_COOLDOWN_MINUTES > 0
                 and (now - last_buy).total_seconds() < _cfg.OPTION_BUY_COOLDOWN_MINUTES * 60
             ):
+                if is_15s:
+                    self._15s_confirm_streak.pop(symbol, None)
                 self._log_buy_analysis(
                     minute_key,
                     symbol,
@@ -1799,6 +2023,7 @@ class OptionBuyer:
                     entry,
                     "REJECTED",
                     "cooldown_active",
+                    cadence=cadence,
                 )
                 self.logger.info(
                     "OPTION_BUY_SKIPPED symbol=%s reason=cooldown_active minute=%s",
@@ -1810,6 +2035,8 @@ class OptionBuyer:
             try:
                 await ensure_open_positions()
             except Exception as exc:
+                if is_15s:
+                    self._15s_confirm_streak.pop(symbol, None)
                 self._log_buy_analysis(
                     minute_key,
                     symbol,
@@ -1817,6 +2044,7 @@ class OptionBuyer:
                     entry,
                     "REJECTED",
                     f"positions_check_failed({type(exc).__name__})",
+                    cadence=cadence,
                 )
                 self.logger.warning(
                     "OPTION_BUY_POSITIONS_CHECK_FAILED symbol=%s error_type=%s detail=%s",
@@ -1827,6 +2055,8 @@ class OptionBuyer:
                 continue
 
             if open_option_count >= _cfg.OPTION_BUY_MAX_OPEN_CONTRACTS:
+                if is_15s:
+                    self._15s_confirm_streak.pop(symbol, None)
                 self._log_buy_analysis(
                     minute_key,
                     symbol,
@@ -1834,6 +2064,7 @@ class OptionBuyer:
                     entry,
                     "REJECTED",
                     f"max_open_contracts({open_option_count}/{_cfg.OPTION_BUY_MAX_OPEN_CONTRACTS})",
+                    cadence=cadence,
                 )
                 self.logger.info(
                     "OPTION_BUY_SKIPPED symbol=%s reason=max_open_contracts count=%d limit=%d",
@@ -1844,6 +2075,8 @@ class OptionBuyer:
                 continue
 
             if not _cfg.OPTION_BUY_ALLOW_DUPLICATE_UNDERLYING and symbol in open_underlyings:
+                if is_15s:
+                    self._15s_confirm_streak.pop(symbol, None)
                 self._log_buy_analysis(
                     minute_key,
                     symbol,
@@ -1851,6 +2084,7 @@ class OptionBuyer:
                     entry,
                     "REJECTED",
                     "underlying_option_already_held",
+                    cadence=cadence,
                 )
                 self.logger.info(
                     "OPTION_BUY_SKIPPED symbol=%s reason=underlying_option_already_held",
@@ -1868,6 +2102,8 @@ class OptionBuyer:
             if contract is None and _cfg.OPTION_BUY_FETCH_IF_MISSING:
                 if chain_prov == "tastytrade":
                     if tt_chain_client_shared is None:
+                        if is_15s:
+                            self._15s_confirm_streak.pop(symbol, None)
                         self._log_buy_analysis(
                             minute_key,
                             symbol,
@@ -1875,6 +2111,7 @@ class OptionBuyer:
                             entry,
                             "REJECTED",
                             "missing_tastytrade_prod_credentials",
+                            cadence=cadence,
                         )
                         self.logger.warning(
                             "OPTION_BUY_SKIPPED provider=tastytrade symbol=%s reason=missing_tastytrade_prod_credentials",
@@ -1884,6 +2121,8 @@ class OptionBuyer:
                 elif not self.credentials.get("alpaca_key") or not self.credentials.get(
                     "alpaca_secret"
                 ):
+                    if is_15s:
+                        self._15s_confirm_streak.pop(symbol, None)
                     self._log_buy_analysis(
                         minute_key,
                         symbol,
@@ -1891,6 +2130,7 @@ class OptionBuyer:
                         entry,
                         "REJECTED",
                         "missing_alpaca_credentials",
+                        cadence=cadence,
                     )
                     self.logger.warning(
                         "OPTION_BUY_SKIPPED provider=alpaca symbol=%s reason=missing_alpaca_credentials",
@@ -1955,6 +2195,8 @@ class OptionBuyer:
                     except RuntimeError:
                         pass
                 except Exception as exc:
+                    if is_15s:
+                        self._15s_confirm_streak.pop(symbol, None)
                     self._log_buy_analysis(
                         minute_key,
                         symbol,
@@ -1962,6 +2204,7 @@ class OptionBuyer:
                         entry,
                         "REJECTED",
                         f"option_chain_failed({type(exc).__name__}:{str(exc)[:100]})",
+                        cadence=cadence,
                     )
                     self.logger.error(
                         "OPTION_BUY_CHAIN_FAILED provider=%s chain_provider=%s symbol=%s error_type=%s detail=%s",
@@ -1980,6 +2223,8 @@ class OptionBuyer:
                     if chain_err
                     else "no_contract_from_collect_option_chain"
                 )
+                if is_15s:
+                    self._15s_confirm_streak.pop(symbol, None)
                 self._log_buy_analysis(
                     minute_key,
                     symbol,
@@ -1987,6 +2232,7 @@ class OptionBuyer:
                     entry,
                     "REJECTED",
                     reject_reason,
+                    cadence=cadence,
                 )
                 self.logger.info(
                     "OPTION_BUY_SKIPPED symbol=%s reason=%s trigger=%s",
@@ -2048,6 +2294,8 @@ class OptionBuyer:
                 )
                 if sel_contract is None:
                     reject_reason = sel_reject or f"no_candidate_matched(mode={_cfg.OPTION_BUY_CONTRACT_SELECTION_MODE})"
+                    if is_15s:
+                        self._15s_confirm_streak.pop(symbol, None)
                     self._log_buy_analysis(
                         minute_key,
                         symbol,
@@ -2055,6 +2303,7 @@ class OptionBuyer:
                         entry,
                         "REJECTED",
                         reject_reason,
+                        cadence=cadence,
                     )
                     self.logger.info(
                         "OPTION_BUY_SKIPPED symbol=%s reason=%s mode=%s",
@@ -2087,6 +2336,8 @@ class OptionBuyer:
                     if chain_err
                     else "unparseable_contract"
                 )
+                if is_15s:
+                    self._15s_confirm_streak.pop(symbol, None)
                 self._log_buy_analysis(
                     minute_key,
                     symbol,
@@ -2094,6 +2345,7 @@ class OptionBuyer:
                     entry,
                     "REJECTED",
                     reject_reason,
+                    cadence=cadence,
                 )
                 self.logger.warning(
                     "OPTION_BUY_SKIPPED symbol=%s reason=%s raw_contract=%s",
@@ -2104,6 +2356,8 @@ class OptionBuyer:
                 continue
 
             if _cfg.OPTIONS_ONLY and not _is_option_contract_symbol(contract_symbol):
+                if is_15s:
+                    self._15s_confirm_streak.pop(symbol, None)
                 self._log_buy_analysis(
                     minute_key,
                     symbol,
@@ -2112,6 +2366,7 @@ class OptionBuyer:
                     "REJECTED",
                     f"options_only_non_option_contract(contract={contract_symbol})",
                     contract_symbol=contract_symbol,
+                    cadence=cadence,
                 )
                 self.logger.info(
                     "OPTION_BUY_SKIPPED symbol=%s contract=%s reason=options_only_non_option_contract",
@@ -2125,6 +2380,8 @@ class OptionBuyer:
                 and inferred_right is not None
                 and inferred_right != desired_right
             ):
+                if is_15s:
+                    self._15s_confirm_streak.pop(symbol, None)
                 self._log_buy_analysis(
                     minute_key,
                     symbol,
@@ -2133,6 +2390,7 @@ class OptionBuyer:
                     "REJECTED",
                     f"right_mismatch(expected={desired_right},got={inferred_right})",
                     contract_symbol=contract_symbol,
+                    cadence=cadence,
                 )
                 self.logger.info(
                     "OPTION_BUY_SKIPPED symbol=%s contract=%s reason=right_mismatch expected=%s got=%s",
@@ -2144,6 +2402,8 @@ class OptionBuyer:
                 continue
 
             if contract_symbol in open_contracts:
+                if is_15s:
+                    self._15s_confirm_streak.pop(symbol, None)
                 self._log_buy_analysis(
                     minute_key,
                     symbol,
@@ -2152,6 +2412,7 @@ class OptionBuyer:
                     "REJECTED",
                     "contract_already_held",
                     contract_symbol=contract_symbol,
+                    cadence=cadence,
                 )
                 self.logger.info(
                     "OPTION_BUY_SKIPPED symbol=%s contract=%s reason=contract_already_held",
@@ -2244,6 +2505,8 @@ class OptionBuyer:
                     _cfg.OPTION_BUY_MAX_SPREAD_PCT > 0
                     and spread_pct > _cfg.OPTION_BUY_MAX_SPREAD_PCT
                 ):
+                    if is_15s:
+                        self._15s_confirm_streak.pop(symbol, None)
                     self._log_buy_analysis(
                         minute_key,
                         symbol,
@@ -2252,6 +2515,7 @@ class OptionBuyer:
                         "REJECTED",
                         f"spread_too_wide({spread_pct:.2f}%>{_cfg.OPTION_BUY_MAX_SPREAD_PCT:.2f}%)",
                         contract_symbol=contract_symbol,
+                        cadence=cadence,
                     )
                     self.logger.info(
                         "OPTION_BUY_SKIPPED symbol=%s contract=%s reason=spread_too_wide "
@@ -2265,6 +2529,8 @@ class OptionBuyer:
                     )
                     continue
             elif _cfg.OPTION_BUY_MAX_SPREAD_PCT > 0:
+                if is_15s:
+                    self._15s_confirm_streak.pop(symbol, None)
                 self._log_buy_analysis(
                     minute_key,
                     symbol,
@@ -2273,6 +2539,7 @@ class OptionBuyer:
                     "REJECTED",
                     f"missing_quote_for_spread_check(bid={contract_bid},ask={contract_ask})",
                     contract_symbol=contract_symbol,
+                    cadence=cadence,
                 )
                 self.logger.info(
                     "OPTION_BUY_SKIPPED symbol=%s contract=%s reason=missing_quote_for_spread_check bid=%s ask=%s",
@@ -2364,6 +2631,8 @@ class OptionBuyer:
                 if rem_b is not None:
                     reject_detail += f",rem_budget=${rem_b:.2f},withhold={_cfg.OPTION_BUY_INVEST_BUFFER_WITHHOLD_PCT:.1f}%"
                 reject_detail += ")"
+                if is_15s:
+                    self._15s_confirm_streak.pop(symbol, None)
                 self._log_buy_analysis(
                     minute_key,
                     symbol,
@@ -2372,6 +2641,7 @@ class OptionBuyer:
                     "REJECTED",
                     reject_detail,
                     contract_symbol=contract_symbol,
+                    cadence=cadence,
                 )
                 self.logger.info(
                     "OPTION_BUY_SKIPPED symbol=%s contract=%s reason=%s desired_qty=%d "
@@ -2409,6 +2679,63 @@ class OptionBuyer:
             total_purchase = _compute_order_total(
                 est_unit_price, order_qty, is_option=True
             )
+
+            if is_15s:
+                if log_only:
+                    preview_price_str = (
+                        f"${float(est_unit_price):.2f}"
+                        if est_unit_price is not None and math.isfinite(float(est_unit_price))
+                        else "n/a"
+                    )
+                    self._log_buy_analysis(
+                        minute_key,
+                        symbol,
+                        provider,
+                        entry,
+                        "PREVIEW_PASS",
+                        f"{reason}|preview_15s(est={preview_price_str},qty={order_qty})",
+                        contract_symbol=contract_symbol,
+                        cadence=cadence,
+                    )
+                    continue
+                req_ticks = max(
+                    1, int(getattr(_cfg, "OPTION_BUY_EVAL_15S_CONFIRM_TICKS", 2) or 2)
+                )
+                prev_streak = self._15s_confirm_streak.get(symbol)
+                if (
+                    isinstance(prev_streak, tuple)
+                    and len(prev_streak) == 2
+                    and prev_streak[0] is not None
+                    and (now - prev_streak[0]).total_seconds() <= 35.0
+                ):
+                    confirm_count = int(prev_streak[1]) + 1
+                else:
+                    confirm_count = 1
+                if confirm_count < req_ticks:
+                    self._15s_confirm_streak[symbol] = (now, confirm_count)
+                    self._log_buy_analysis(
+                        minute_key,
+                        symbol,
+                        provider,
+                        entry,
+                        f"PREVIEW_CONFIRM({confirm_count}/{req_ticks})",
+                        f"{reason}|confirm_15s({confirm_count}/{req_ticks})",
+                        contract_symbol=contract_symbol,
+                        cadence=cadence,
+                    )
+                    continue
+                self._15s_confirm_streak.pop(symbol, None)
+                self.attempted_minutes.add((symbol, cur_1m_key))
+                entry_dt_15s = _opt_parse_utc(
+                    entry.get("minute") or entry.get("timestamp")
+                )
+                if entry_dt_15s is not None:
+                    self.attempted_minutes.add(
+                        (symbol, format_display_iso(minute_utc(entry_dt_15s)))
+                    )
+                reason = f"{reason}|cadence=15s(confirm={confirm_count}/{req_ticks})"
+            else:
+                self._15s_confirm_streak.pop(symbol, None)
 
             if _cfg.OPTION_BUY_DRY_RUN:
                 tt_dry_info = "local"
@@ -2451,11 +2778,12 @@ class OptionBuyer:
                     "QUALIFIED_DRY_RUN",
                     reason,
                     contract_symbol=contract_symbol,
+                    cadence=cadence,
                 )
                 self.logger.info(
                     "OPTION_BUY_DRY_RUN tx_provider=%s dry_mode=%s provider=%s symbol=%s contract=%s qty=%d "
                     "order_type=%s bid=%s ask=%s limit_price=%s total_purchase=%s "
-                    "right=%s contract_source=%s trigger=%s p_hat=%s rsi=%s",
+                    "right=%s contract_source=%s trigger=%s p_hat=%s rsi=%s cadence=%s",
                     self.transaction_provider,
                     tt_dry_info,
                     provider,
@@ -2476,10 +2804,11 @@ class OptionBuyer:
                     reason,
                     entry.get("projected_price_next"),
                     entry.get("rsi"),
+                    cadence,
                 )
                 logging.info(
                     "OPTION_BUY_DRY_RUN tx_provider=%s dry_mode=%s symbol=%s contract=%s qty=%d order_type=%s "
-                    "bid=%s ask=%s total_purchase=%s trigger=%s",
+                    "bid=%s ask=%s total_purchase=%s trigger=%s cadence=%s",
                     self.transaction_provider,
                     tt_dry_info,
                     symbol,
@@ -2490,6 +2819,7 @@ class OptionBuyer:
                     _fmt_log_price(contract_ask),
                     _fmt_log_total(total_purchase),
                     reason,
+                    cadence,
                 )
                 continue
 
@@ -2685,11 +3015,12 @@ class OptionBuyer:
                     "QUALIFIED_SUBMITTED",
                     reason,
                     contract_symbol=contract_symbol,
+                    cadence=cadence,
                 )
                 self.logger.info(
                     "OPTION_BUY_SUBMITTED order_id=%s status=%s provider=%s symbol=%s "
                     "contract=%s qty=%d order_type=%s bid=%s ask=%s limit_price=%s "
-                    "total_purchase=%s right=%s contract_source=%s trigger=%s p_hat=%s rsi=%s",
+                    "total_purchase=%s right=%s contract_source=%s trigger=%s p_hat=%s rsi=%s cadence=%s",
                     order_id,
                     order_status,
                     provider,
@@ -2710,10 +3041,11 @@ class OptionBuyer:
                     reason,
                     entry.get("projected_price_next"),
                     entry.get("rsi"),
+                    cadence,
                 )
                 logging.info(
                     "OPTION_BUY_SUBMITTED order_id=%s symbol=%s contract=%s qty=%d "
-                    "order_type=%s bid=%s ask=%s total_purchase=%s trigger=%s",
+                    "order_type=%s bid=%s ask=%s total_purchase=%s trigger=%s cadence=%s",
                     order_id,
                     symbol,
                     contract_symbol,
@@ -2723,6 +3055,7 @@ class OptionBuyer:
                     _fmt_log_price(contract_ask),
                     _fmt_log_total(actual_total_purchase),
                     reason,
+                    cadence,
                 )
             except Exception as exc:
                 self.last_status = f"order_error: {type(exc).__name__}"
@@ -2737,6 +3070,7 @@ class OptionBuyer:
                     "QUALIFIED_ORDER_FAILED",
                     f"{type(exc).__name__}:{str(exc)[:120]}",
                     contract_symbol=contract_symbol,
+                    cadence=cadence,
                 )
                 self.logger.error(
                     "OPTION_BUY_FAILED provider=%s symbol=%s contract=%s error_type=%s detail=%s",
@@ -2747,13 +3081,14 @@ class OptionBuyer:
                     exc,
                 )
 
-        # Schedule orphan limit-buy cleanup AFTER evaluating buys so it never delays entries
-        self._schedule_orphan_limit_buy_cleanup(now)
+        if not (is_15s and log_only):
+            # Schedule orphan limit-buy cleanup AFTER evaluating buys so it never delays entries
+            self._schedule_orphan_limit_buy_cleanup(now)
 
-        if not str(self.last_status).startswith("order_error"):
-            self.last_status = (
-                "watching_dry_run" if _cfg.OPTION_BUY_DRY_RUN else "watching_live"
-            )
+            if not str(self.last_status).startswith("order_error"):
+                self.last_status = (
+                    "watching_dry_run" if _cfg.OPTION_BUY_DRY_RUN else "watching_live"
+                )
 
     @staticmethod
     def _compute_suggested_limit_price(
@@ -4016,9 +4351,11 @@ class OptionBuyer:
 
         self.last_status = "watching_dry_run" if _cfg.OPTION_BUY_DRY_RUN else "watching_live"
         self.logger.info(
-            "OPTION_BUYER_START mode=%s options_only=%s entry_mode=%s sel_mode=%s win_et=%s..%s rsi_low<=%.2f lookback=%dm bounce_rsi<=%.2f qty=%d order_type=%s aggr=%.2f "
+            "OPTION_BUYER_START mode=%s buy_eval_cadence=%s(confirm=%d) options_only=%s entry_mode=%s sel_mode=%s win_et=%s..%s rsi_low<=%.2f lookback=%dm bounce_rsi<=%.2f qty=%d order_type=%s aggr=%.2f "
             "limit_cancel=%ds max_spread=%.2f%% pos_vel=%s max_per_min=%d cooldown_min=%d max_open=%d allowed=%s",
             self.mode,
+            _cfg.OPTION_BUY_EVAL_CADENCE,
+            _cfg.OPTION_BUY_EVAL_15S_CONFIRM_TICKS,
             _cfg.OPTIONS_ONLY,
             _cfg.OPTION_BUY_ENTRY_MODE,
             _cfg.OPTION_BUY_CONTRACT_SELECTION_MODE,
@@ -4046,12 +4383,23 @@ class OptionBuyer:
             while True:
                 try:
                     now = datetime.now(UTC)
-                    next_wake = (
+                    next_1m_wake = (
                         now.replace(second=0, microsecond=0)
                         + MINUTE
                         + self.coordinator.delay
                         + timedelta(seconds=1)
                     )
+                    cad_mode = (
+                        str(_cfg.OPTION_BUY_EVAL_CADENCE or "15s_log_only")
+                        .strip()
+                        .lower()
+                    )
+                    if cad_mode in {"15s_log_only", "15s"}:
+                        next_15s_wake = self._next_15s_slot_utc(now)
+                        next_wake = min(next_1m_wake, next_15s_wake)
+                    else:
+                        next_15s_wake = None
+                        next_wake = next_1m_wake
                     wait_sec = max(1.0, (next_wake - now).total_seconds())
                     try:
                         await asyncio.wait_for(wake_event.wait(), timeout=wait_sec)
@@ -4063,6 +4411,16 @@ class OptionBuyer:
                     if cur_finalized is not None and cur_finalized != last_processed_minute:
                         await self.evaluate_and_buy(cur_finalized)
                         last_processed_minute = cur_finalized
+                    elif (
+                        cad_mode in {"15s_log_only", "15s"}
+                        and next_15s_wake is not None
+                        and datetime.now(UTC) >= next_15s_wake - timedelta(milliseconds=500)
+                        and (time.monotonic() - self._last_1m_eval_mono) >= 5.0
+                    ):
+                        await self.evaluate_and_buy_15s_candidates(
+                            slot_dt=datetime.now(UTC),
+                            log_only=(cad_mode == "15s_log_only"),
+                        )
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:

@@ -60,6 +60,7 @@ __all__ = [
     "_write_png_file_atomic",
     "build_kinematics_snapshot_data",
     "build_symbol_kinematics_history",
+    "select_live_preview_kinematics_entry",
     "set_kinematics_runtime",
 ]
 
@@ -350,6 +351,131 @@ def _resolve_live_preview_candidate(
             return cand_b
         return cand_a
     return cand_b or cand_a
+
+
+def select_live_preview_kinematics_entry(
+    coordinator, symbol, *, max_quote_age_seconds=90.0
+):
+    """Return (provider, entry, recent_history, is_live_preview) using non-mutating live ticks.
+
+    Combines pending 1m candidates and fresh sub-minute quotes without mutating SessionRSI
+    or kinematics_history, ranked with _kinematics_entry_rank in provider priority order.
+    """
+    from lib.multistream.execution.position_monitor import (
+        _has_complete_kinematics,
+        _kinematics_entry_rank,
+    )
+
+    sym = str(symbol or "").strip().upper()
+    if coordinator is None or not sym:
+        return None, None, [], False
+
+    latest_pending = {}
+    for (p_prov, p_sym, p_min), p_cand in list(
+        getattr(coordinator, "pending", {}).items()
+    ):
+        if str(p_sym or "").strip().upper() != sym:
+            continue
+        existing = latest_pending.get(p_prov)
+        if existing is None or p_min > existing[0]:
+            latest_pending[p_prov] = (p_min, p_cand)
+
+    live_quotes_map = (
+        coordinator.get_all_live_quotes(
+            symbol=sym, max_age_seconds=max_quote_age_seconds
+        )
+        if hasattr(coordinator, "get_all_live_quotes")
+        else {}
+    )
+
+    providers = list(
+        dict.fromkeys(
+            [
+                p
+                for (p, s) in getattr(coordinator, "kinematics_history", {}).keys()
+                if s == sym
+            ]
+            + list(latest_pending.keys())
+            + [p for (p, s) in live_quotes_map.keys() if s == sym]
+        )
+    )
+    if not providers:
+        return None, None, [], False
+
+    candidates = []
+    for provider in providers:
+        hist = list(
+            getattr(coordinator, "kinematics_history", {}).get((provider, sym), []) or []
+        )
+        pending_pair = latest_pending.get(provider)
+        live_quote_entry = live_quotes_map.get((provider, sym))
+        preview_choice = _resolve_live_preview_candidate(
+            provider,
+            sym,
+            hist,
+            pending_pair,
+            live_quote_entry,
+            include_live_ticks=True,
+        )
+        if preview_choice is not None:
+            p_min, p_cand, p_tick_dt, p_is_tick = preview_choice
+            preview_cur = _preview_pending_candidate_point(
+                provider,
+                hist,
+                p_min,
+                p_cand,
+                coordinator=coordinator,
+                symbol=sym,
+                tick_time_utc=p_tick_dt,
+                is_live_tick=p_is_tick,
+            )
+            cand_entry = _build_provider_entry_from_state(
+                provider, sym, preview_cur, feed_status="PENDING"
+            )
+            is_live_preview = True
+        elif hist:
+            cand_entry = dict(hist[-1])
+            cand_entry["is_live_tick"] = False
+            cand_entry.setdefault("tick_time_utc", cand_entry.get("timestamp"))
+            is_live_preview = False
+        else:
+            continue
+        candidates.append((provider, cand_entry, hist, is_live_preview, _hist_minute_utc(cand_entry)))
+
+    if not candidates:
+        return None, None, [], False
+
+    ref_min = getattr(coordinator, "last_finalized", None)
+    if ref_min is not None:
+        ref_min = minute_utc(as_utc(ref_min))
+    else:
+        valid_mins = [
+            cm for _, c, _, _, cm in candidates if cm is not None and _has_complete_kinematics(c)
+        ] or [cm for _, _, _, _, cm in candidates if cm is not None]
+        ref_min = max(valid_mins) if valid_mins else None
+
+    connected_map = getattr(coordinator, "connected", None) or {}
+    best = (None, None, [], False)
+    best_rank = None
+    for provider, cand_entry, hist, is_live_preview, cand_min in candidates:
+        if ref_min is not None and cand_min is not None:
+            is_current = cand_min >= ref_min
+            is_recent = cand_min >= (ref_min - MINUTE)
+        else:
+            is_current = True
+            is_recent = True
+        is_connected = bool(connected_map.get(provider, True))
+        rank = _kinematics_entry_rank(
+            provider,
+            cand_entry,
+            is_current=is_current,
+            is_recent=is_recent,
+            is_connected=is_connected,
+        )
+        if best_rank is None or rank > best_rank:
+            best_rank = rank
+            best = (provider, cand_entry, hist, is_live_preview)
+    return best
 
 
 # _hist_minute_utc lives in lib/multistream/trackers/history_tracker.py.
@@ -1166,6 +1292,10 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20, include_live_t
             "bounce_rsi_max": float(_cfg.OPTION_BUY_BOUNCE_RSI_MAX),
             "oversold_lookback_minutes": int(
                 _cfg.OPTION_BUY_OVERSOLD_LOOKBACK_MINUTES or 0
+            ),
+            "buy_eval_cadence": str(_cfg.OPTION_BUY_EVAL_CADENCE),
+            "buy_eval_15s_confirm_ticks": int(
+                _cfg.OPTION_BUY_EVAL_15S_CONFIRM_TICKS or 2
             ),
         },
         "nasdaq_market": (

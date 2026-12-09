@@ -94,3 +94,86 @@ code, pre, .mono { font-family: 'JetBrains Mono', monospace; }
 .buy-now-urgent-btn:not(:disabled):hover .buy-now-bolt-icon {
     animation: buyNowBoltSurge 0.48s ease-in-out infinite;
 }
+
+/* Candidate BUY LOG row live-update flash / brightening */
+@keyframes candBuyFlashRose {
+    0%, 35% {
+        background-color: rgba(225, 29, 72, 0.58);
+        border-color: rgba(251, 113, 133, 0.95);
+        box-shadow: 0 0 0 1px rgba(251, 113, 133, 0.55), 0 0 22px rgba(244, 63, 94, 0.50);
+    }
+    65% {
+        background-color: rgba(190, 18, 60, 0.46);
+        border-color: rgba(244, 63, 94, 0.78);
+        box-shadow: 0 0 0 1px rgba(244, 63, 94, 0.34), 0 0 14px rgba(244, 63, 94, 0.28);
+    }
+    100% {
+        background-color: rgba(76, 5, 25, 0.35);
+        border-color: rgba(244, 63, 94, 0.25);
+        box-shadow: inset 0 2px 4px 0 rgba(0, 0, 0, 0.05);
+    }
+}
+@keyframes candBuyFlashEmerald {
+    0%, 35% {
+        background-color: rgba(16, 185, 129, 0.48);
+        border-color: rgba(110, 231, 183, 0.95);
+        box-shadow: 0 0 0 1px rgba(110, 231, 183, 0.52), 0 0 22px rgba(16, 185, 129, 0.46);
+    }
+    65% {
+        background-color: rgba(5, 150, 105, 0.38);
+        border-color: rgba(52, 211, 153, 0.75);
+        box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.32), 0 0 14px rgba(16, 185, 129, 0.26);
+    }
+    100% {
+        background-color: rgba(2, 44, 34, 0.45);
+        border-color: rgba(16, 185, 129, 0.30);
+        box-shadow: inset 0 2px 4px 0 rgba(0, 0, 0, 0.05);
+    }
+}
+@keyframes candBuyFlashAmber {
+    0%, 35% {
+        background-color: rgba(245, 158, 11, 0.46);
+        border-color: rgba(252, 211, 77, 0.95);
+        box-shadow: 0 0 0 1px rgba(252, 211, 77, 0.50), 0 0 22px rgba(245, 158, 11, 0.44);
+    }
+    65% {
+        background-color: rgba(217, 119, 6, 0.36);
+        border-color: rgba(251, 191, 36, 0.74);
+        box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.30), 0 0 14px rgba(245, 158, 11, 0.24);
+    }
+    100% {
+        background-color: rgba(69, 26, 3, 0.35);
+        border-color: rgba(245, 158, 11, 0.25);
+        box-shadow: inset 0 2px 4px 0 rgba(0, 0, 0, 0.05);
+    }
+}
+@keyframes candBuyFlashCyan {
+    0%, 35% {
+        background-color: rgba(6, 182, 212, 0.40);
+        border-color: rgba(103, 232, 249, 0.90);
+        box-shadow: 0 0 0 1px rgba(103, 232, 249, 0.48), 0 0 20px rgba(34, 211, 238, 0.40);
+    }
+    65% {
+        background-color: rgba(8, 145, 178, 0.30);
+        border-color: rgba(34, 211, 238, 0.68);
+        box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.28), 0 0 12px rgba(34, 211, 238, 0.22);
+    }
+    100% {
+        background-color: rgba(15, 23, 42, 0.85);
+        border-color: rgba(6, 182, 212, 0.25);
+        box-shadow: inset 0 2px 4px 0 rgba(0, 0, 0, 0.05);
+    }
+}
+.cand-buy-flash-rose {
+    animation: candBuyFlashRose 2.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.cand-buy-flash-emerald {
+    animation: candBuyFlashEmerald 2.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.cand-buy-flash-amber {
+    animation: candBuyFlashAmber 2.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.cand-buy-flash-cyan {
+    animation: candBuyFlashCyan 2.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+

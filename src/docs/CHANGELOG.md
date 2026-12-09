@@ -17,6 +17,29 @@
 
 ---
 
+## `v0.1.158` — 2026-12-09
+
+- **15-Second Buy-Zone Re-Evaluation & Display Cadence (`multiStreamRSI.py`, `lib/parms.ini`, `lib/multistream/config.py`, `lib/multistream/parms_snapshots.py`, `lib/multistream/analytics/kinematics_snapshot.py`, `lib/multistream/analytics/option_logs.py`, `lib/multistream/execution/buyer.py`, `lib/multistream/web/admin_server.py`, `lib/multistream/templates/static/app.js`, `lib/multistream/templates/static/trade_modals.js`, `docs/OPTION_BUYER_GUIDE.md`, `docs/CONFIGURATION_AND_API_REFERENCE.md`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Configurable 15s Cadence with Legacy Buying Default (`lib/parms.ini`, `config.py`, `parms_snapshots.py`, `admin_server.py`):** Added `[option_buyer] buy_eval_cadence = 15s_log_only` (valid: `1m | 15s_log_only | 15s`, env `OPTION_BUY_EVAL_CADENCE`) and `buy_eval_15s_confirm_ticks = 2` (min `1`, env `OPTION_BUY_EVAL_15S_CONFIRM_TICKS`). `15s_log_only` *(default)* keeps all order execution strictly on finalized `1m` bars while enabling 15-second intra-minute decision log updates; `1m` restores minute-only logging; `15s` opts into intra-minute buying.
+  - **Non-Mutating 15s Live Preview & Guarded Execution (`kinematics_snapshot.py`, `execution/buyer.py`):** Added `select_live_preview_kinematics_entry()` combining `pending` and `MinuteCoordinator.get_all_live_quotes()` without mutating `1m` bars/history. On aligned `:02 / :17 / :32 / :47` UTC wakes (skipped within `5s` of a finalized `1m` evaluation), `OptionBuyer.evaluate_and_buy_15s_candidates()` filters strictly to active RSI buy-zone symbols with fresh (`<= 120s`) live ticks (zero work/logs for out-of-zone symbols), re-evaluates identical ex-ante/chain/spread/budget checks with `_eval_lock`, emits `OPTION_BUY_ANALYSIS ... cadence=15s` (`PREVIEW_PASS` or `REJECTED` in `15s_log_only`), and when opted into `buy_eval_cadence = 15s` requires `buy_eval_15s_confirm_ticks` consecutive qualifying ticks (`PREVIEW_CONFIRM(k/N)`) plus duplicate-buy protection (`attempted_minutes`, `last_buy_by_symbol`, `open_underlyings`).
+  - **Parser & Live UI 15s Telemetry (`option_logs.py`, `app.js`, `trade_modals.js`):** Parsed optional `cadence=15s` cleanly (preserving `cadence = "1m"` for legacy lines and keeping `PREVIEW_PASS` / `PREVIEW_CONFIRM` excluded from `QUALIFIED` order counts and `BUY TRIGGER`), added `rec.cadence` to `_candidateBuyDecisionSignature()` so Candidate `BUY LOG` rows update & flash every 15s, rendered cyan **`PREVIEW_*`** & **`15s`** badges in Candidate `BUY LOG` and Buy/Sell Log modals, and surfaced active `buy_eval_cadence` in Option Buyer tooltips. Zero changes to `_evaluate_kinematics` math, RSI/velocity/acceleration thresholds, sizing, or order routing.
+
+## `v0.1.157` — 2026-12-09
+
+- **Flash Candidate `BUY LOG` on First Presentation (`multiStreamRSI.py`, `lib/multistream/templates/static/app.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Initial & Toggle-On Presentation Flash (`app.js`):** Removed the initial-load guard in `_applyCandidateBuyDecisionsPayload()` and reset cached signatures when toggling `Candidate` off in `toggleCandidateBuyRows()`, so `BUY LOG` rows flash for `~2.9s` on first presentation (page load, toggle-on, or newly qualifying symbols) as well as on every subsequent line update. Zero changes to live trading/risk logic or `lib/parms.ini`.
+
+## `v0.1.156` — 2026-12-09
+
+- **Double Candidate `BUY LOG` Flash Hold Duration (`multiStreamRSI.py`, `lib/multistream/templates/static/dashboard.css`, `lib/multistream/templates/static/app.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **2.9s Peak-Hold Flash (`dashboard.css`, `app.js`):** Extended `.cand-buy-flash-*` keyframes and `_CANDIDATE_BUY_FLASH_MS` from `1.45s` (`1450ms`) to `2.9s` (`2900ms`) with a `0%–35%` peak-brightness plateau hold before fading back down to the resting tint. Zero changes to live trading/risk logic or `lib/parms.ini`.
+
+## `v0.1.155` — 2026-12-09
+
+- **Brief Background Brightening Flash on Candidate `BUY LOG` Line Updates (`multiStreamRSI.py`, `lib/multistream/templates/static/dashboard.css`, `lib/multistream/templates/static/app.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **CSS Brightening Animations (`dashboard.css`):** Added `candBuyFlashRose` (vivid rose/crimson background brightening + border glow fading smoothly over `1.45s` back to the dark rose resting state) along with matching `candBuyFlashEmerald`, `candBuyFlashAmber`, and `candBuyFlashCyan` transitions (`cand-buy-flash-*`).
+  - **Change-Only Flash Detection & Animation Sync (`app.js`):** Added per-symbol BUY LOG content fingerprinting (`_candidateBuyDecisionSignature()`) inside `_applyCandidateBuyDecisionsPayload()` so only symbols whose decision line actually updated on a live poll receive `_candidateBuyFlashStateBySymbol` (`~1.45s` window), tagged via `_buildCandidateBuyDecisionRow()`, playback-synchronized across mid-flash table re-renders (`_syncCandidateBuyFlashAnimations()`), and cleanly removed on expiration (`_scheduleCandidateBuyFlashCleanup()`). Zero changes to live trading/risk logic or `lib/parms.ini`.
+
 ## `v0.1.154` — 2026-12-09
 
 - **Fix `45s` Timeout in Overall Analysis via Portfolio Replay Caching, Tuple Hot-Loops & `90s` Client Budget (`multiStreamRSI.py`, `lib/multistream/analytics/day_analysis.py`, `lib/multistream/templates/static/analytics_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**

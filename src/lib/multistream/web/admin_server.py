@@ -1580,6 +1580,10 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 "limit_order_cancel_seconds": int(
                     _cfg.OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS or 0
                 ),
+                "buy_eval_cadence": str(_cfg.OPTION_BUY_EVAL_CADENCE or "15s_log_only"),
+                "buy_eval_15s_confirm_ticks": int(
+                    _cfg.OPTION_BUY_EVAL_15S_CONFIRM_TICKS or 2
+                ),
                 "max_spread_pct": float(_cfg.OPTION_BUY_MAX_SPREAD_PCT or 0.0),
                 "max_open_contracts": int(_cfg.OPTION_BUY_MAX_OPEN_CONTRACTS or 0),
                 "orders_submitted": ob.orders_submitted if ob else 0,
