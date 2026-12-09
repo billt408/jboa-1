@@ -112,6 +112,8 @@ def _build_active_trading_parms_dict() -> dict:
         "stop_loss_hard_pct": round(float(_cfg.OPTION_SELL_STOP_LOSS_HARD_PCT), 2),
         "min_hold_minutes": int(_cfg.OPTION_SELL_MIN_HOLD_MINUTES),
         "buy_max_spread_pct": round(float(_cfg.OPTION_BUY_MAX_SPREAD_PCT), 2),
+        "entry_window_start_et": str(_cfg.OPTION_BUY_ENTRY_WINDOW_START_ET or "").strip(),
+        "entry_window_end_et": str(_cfg.OPTION_BUY_ENTRY_WINDOW_END_ET or "").strip(),
         "open_position_capture_mode": str(_cfg.OPTION_SELL_OPEN_POSITION_CAPTURE_MODE),
         "dynamic_rules_mode": str(_cfg.OPTION_SELL_DYNAMIC_RULES_MODE),
         "dynamic_ratchet_tiers": str(_cfg.OPTION_SELL_DYNAMIC_RATCHET_TIERS_RAW),

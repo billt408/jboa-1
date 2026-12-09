@@ -10,6 +10,7 @@ const ANALYZE_DAY_ENABLED = Boolean(_DASH_CFG.analyzeDayEnabled);
 const HIDE_LEGACY_MAIN_PNL = _DASH_CFG.hideLegacyMainPnl !== false;
 const RSI_30D_ENABLED = Boolean(_DASH_CFG.rsi30dEnabled);
 const RSI_30D_MIN = Number(_DASH_CFG.rsi30dMin) || 30.0;
+const OPTION_BUY_RSI_LOW = Number(_DASH_CFG.optionBuyRsiLow) || 35.0;
 const NASDAQ_MUST_BE_POSITIVE = Boolean(_DASH_CFG.nasdaqMustBePositive);
 const NASDAQ_SYMBOL = _DASH_CFG.nasdaqSymbol || 'QQQ';
 const _ACTIVITY_STORAGE_KEY = 'msi_dashboard_last_activity';
@@ -19,8 +20,11 @@ let _idleRedirecting = false;
 let _idleWatchTimer = null;
 let _fetchDataTimer = null;
 let _fetchSummariesTimer = null;
+let _tracker5sTimer = null;
 let _fetchAllInFlight = false;
 let _fetchSummariesInFlight = false;
+let _kinematicsInFlight = false;
+let _queuedKinematicsRefresh = false;
 let _engineStatusPollFailures = 0;
 
 if (DASHBOARD_AUTH_ENABLED) {
@@ -249,6 +253,10 @@ function _stopPollingTimers() {
         clearInterval(_fetchSummariesTimer);
         _fetchSummariesTimer = null;
     }
+    if (_tracker5sTimer) {
+        clearInterval(_tracker5sTimer);
+        _tracker5sTimer = null;
+    }
     if (countdownTimer) {
         clearInterval(countdownTimer);
         countdownTimer = null;
@@ -378,12 +386,33 @@ if (DASHBOARD_AUTH_ENABLED && DASHBOARD_INACTIVITY_MINUTES > 0) {
 
 let currentFilter = 'all';
 let currentViewMode = 'consolidated'; // 'consolidated' or 'streams'
-let tableSortKey = null;
-let tableSortDir = null; // 'asc' | 'desc' | null
+let tableSortKey = 'rsi';
+let tableSortDir = 'asc'; // 'asc' | 'desc' | null (default shows RSI BUY candidates at top)
+let candidateBuyRowsEnabled = (() => {
+    try {
+        return Boolean(window.localStorage && window.localStorage.getItem('jboa_tracker_candidate_rows') === '1');
+    } catch (_) {
+        return false;
+    }
+})();
+let latestBuyDecisionsBySymbol = {};
+let _candidateBuyLogsLoaded = false;
+let _candidateBuyLogsInFlight = false;
+let _candidateBuyLogsReqSeq = 0;
 let selectedSymbol = null;
 let userSelectedSymbol = false;
 let chartCaptureEnabledState = null;
 let latestData = null;
+window._trackerUpdateCadence = (() => {
+    try {
+        return window.localStorage && window.localStorage.getItem('jboa_tracker_cadence') === '5s'
+            ? '5s'
+            : '1m';
+    } catch (_) {
+        return '1m';
+    }
+})();
+let _lastTracker5sKinFetchMs = 0;
 let latestOptionBuyerStatus = null;
 let _buyNowTargetSymbol = null;
 let _buyNowSelectedSide = 'CALL';
@@ -853,6 +882,120 @@ function setFilter(regime) {
     applyFilters();
 }
 
+function _getBuyRsiThreshold() {
+    const cfgVal = latestData && latestData.buy_threshold_config && safeNum(latestData.buy_threshold_config.rsi_low);
+    if (cfgVal !== null) return cfgVal;
+    return OPTION_BUY_RSI_LOW;
+}
+
+function _isRsiBuyCandidate(item) {
+    if (!item) return false;
+    const rsi = safeNum(item.rsi);
+    return rsi !== null && rsi <= _getBuyRsiThreshold();
+}
+
+function _collectCurrentCandidateSymbols() {
+    if (!latestData) return [];
+    const seen = new Set();
+    const out = [];
+    const pools = [
+        ...(latestData.consolidated_symbols || []),
+        ...(latestData.instruments || []),
+    ];
+    for (const row of pools) {
+        if (!_isRsiBuyCandidate(row)) continue;
+        const sym = String(row.symbol || '').trim().toUpperCase();
+        if (!sym || seen.has(sym)) continue;
+        seen.add(sym);
+        out.push(sym);
+    }
+    return out;
+}
+
+function syncCandidateToggleButton(explicitCount = null) {
+    const btn = document.getElementById('btnCandidateToggle');
+    const dot = document.getElementById('candidateToggleDot');
+    const cntEl = document.getElementById('candidateToggleCount');
+    const rsiLow = _getBuyRsiThreshold();
+    let candCount = explicitCount;
+    if (candCount === null && latestData) {
+        const list = currentViewMode === 'consolidated'
+            ? (latestData.consolidated_symbols || [])
+            : (latestData.instruments || []);
+        candCount = list.filter(_isRsiBuyCandidate).length;
+    }
+    if (cntEl && candCount !== null && candCount !== undefined) {
+        cntEl.textContent = String(candCount);
+    }
+    if (!btn) return;
+    btn.setAttribute('aria-pressed', candidateBuyRowsEnabled ? 'true' : 'false');
+    btn.title = candidateBuyRowsEnabled
+        ? `Showing live latest BUY decision log row beneath each symbol with RSI <= ${rsiLow.toFixed(1)} (click to hide)`
+        : `Show live latest BUY decision log row beneath each symbol with RSI <= ${rsiLow.toFixed(1)}`;
+    if (candidateBuyRowsEnabled) {
+        btn.className = 'px-2.5 py-1 rounded-lg border font-semibold transition bg-emerald-600/25 text-emerald-200 border-emerald-500/60 hover:bg-emerald-600/35 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-sm mr-1';
+        if (dot) dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0';
+        if (cntEl) cntEl.className = 'mono text-[10px] px-1 rounded bg-emerald-950/80 text-emerald-200 tabular-nums';
+    } else {
+        btn.className = 'px-2.5 py-1 rounded-lg border font-semibold transition bg-slate-800 text-slate-300 border-slate-700 hover:text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer mr-1';
+        if (dot) dot.className = 'w-1.5 h-1.5 rounded-full bg-slate-500 shrink-0';
+        if (cntEl) cntEl.className = 'mono text-[10px] px-1 rounded bg-slate-900/90 text-slate-400 tabular-nums';
+    }
+}
+
+function _applyCandidateBuyDecisionsPayload(entriesMap) {
+    if (entriesMap && typeof entriesMap === 'object') {
+        latestBuyDecisionsBySymbol = entriesMap;
+    } else {
+        latestBuyDecisionsBySymbol = {};
+    }
+    _candidateBuyLogsLoaded = true;
+}
+
+async function refreshCandidateBuyLogs(force = false) {
+    if (_idleRedirecting || !candidateBuyRowsEnabled) return;
+    if (_candidateBuyLogsInFlight && !force) return;
+    const candSyms = _collectCurrentCandidateSymbols();
+    if (candSyms.length === 0) {
+        _candidateBuyLogsLoaded = true;
+        return;
+    }
+    const seq = ++_candidateBuyLogsReqSeq;
+    _candidateBuyLogsInFlight = true;
+    try {
+        const params = new URLSearchParams();
+        params.set('symbols', candSyms.join(','));
+        params.set('_ts', String(Date.now()));
+        const res = await _fetchWithTimeout(`/api/option-logs/latest-buy?${params.toString()}`, { cache: 'no-store' }, 8000);
+        if (_idleRedirecting || seq !== _candidateBuyLogsReqSeq || !candidateBuyRowsEnabled) return;
+        if (!res || !res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (!data || data.status !== 'ok' || seq !== _candidateBuyLogsReqSeq) return;
+        _applyCandidateBuyDecisionsPayload(data.entries || {});
+        applyFilters();
+    } catch (_) {
+        // Ignore transient poll error; next poll tick will retry
+    } finally {
+        if (seq === _candidateBuyLogsReqSeq) {
+            _candidateBuyLogsInFlight = false;
+        }
+    }
+}
+
+function toggleCandidateBuyRows() {
+    candidateBuyRowsEnabled = !candidateBuyRowsEnabled;
+    try {
+        if (window.localStorage) {
+            window.localStorage.setItem('jboa_tracker_candidate_rows', candidateBuyRowsEnabled ? '1' : '0');
+        }
+    } catch (_) {}
+    syncCandidateToggleButton();
+    applyFilters();
+    if (candidateBuyRowsEnabled) {
+        refreshCandidateBuyLogs(true);
+    }
+}
+
 function onSearchInput() {
     const val = (document.getElementById('symbolSearch').value || '').trim().toUpperCase();
     document.getElementById('btnClearSearch').classList.toggle('hidden', !val);
@@ -890,6 +1033,84 @@ function injectForSelectedSymbol() {
     } else {
         toggleInjectModal();
     }
+}
+
+function syncTrackerCadenceButtons() {
+    const is5s = window._trackerUpdateCadence === '5s';
+    const b5 = document.getElementById('btnTrackerCadence5s');
+    const b1m = document.getElementById('btnTrackerCadence1m');
+    const act5sCls = 'px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-200 font-semibold transition cursor-pointer';
+    const act1mCls = 'px-2 py-0.5 rounded bg-indigo-600 text-white font-semibold transition cursor-pointer';
+    const idleCls = 'px-2 py-0.5 rounded text-slate-400 hover:text-white transition cursor-pointer';
+    if (b5) b5.className = is5s ? act5sCls : idleCls;
+    if (b1m) b1m.className = !is5s ? act1mCls : idleCls;
+}
+
+async function _fetchTracker5sSnapshot(force = false) {
+    if (_idleRedirecting) return;
+    if (_kinematicsInFlight) {
+        if (force) _queuedKinematicsRefresh = true;
+        return;
+    }
+    _kinematicsInFlight = true;
+    _lastTracker5sKinFetchMs = Date.now();
+    try {
+        const is5sCadence = window._trackerUpdateCadence === '5s';
+        const kinParams = [];
+        if (is5sCadence) kinParams.push('include_live_ticks=1');
+        if (candidateBuyRowsEnabled) kinParams.push('include_candidate_logs=1');
+        kinParams.push(`_ts=${Date.now()}`);
+        const kinUrl = `/api/kinematics?${kinParams.join('&')}`;
+        const res = await _fetchWithTimeout(kinUrl, { cache: 'no-store' }, 10000);
+        const kinRes = (res && res.ok) ? await res.json().catch(() => null) : null;
+        if (_idleRedirecting) return;
+        if (kinRes && kinRes.status === 'ok') {
+            if (candidateBuyRowsEnabled && kinRes.latest_buy_decisions !== undefined) {
+                _applyCandidateBuyDecisionsPayload(kinRes.latest_buy_decisions);
+            }
+            latestData = kinRes;
+            renderKinematics(kinRes);
+            renderSymbolDeepDive();
+        }
+    } catch (_) {
+        // ignore transient kinematics poll error; next 5s tick will retry
+    } finally {
+        _kinematicsInFlight = false;
+        if (_queuedKinematicsRefresh) {
+            _queuedKinematicsRefresh = false;
+            _fetchTracker5sSnapshot(false);
+        }
+    }
+}
+
+function syncTracker5sTimer() {
+    if (_tracker5sTimer) {
+        clearInterval(_tracker5sTimer);
+        _tracker5sTimer = null;
+    }
+    if (window._trackerUpdateCadence === '5s' && !_idleRedirecting) {
+        _tracker5sTimer = setInterval(() => {
+            _fetchTracker5sSnapshot(false);
+        }, 5000);
+    }
+}
+
+function setTrackerUpdateCadence(mode) {
+    const next = mode === '5s' ? '5s' : '1m';
+    window._trackerUpdateCadence = next;
+    try {
+        if (window.localStorage) {
+            window.localStorage.setItem('jboa_tracker_cadence', next);
+        }
+    } catch (_) {}
+    window._cxHistoryCache = {};
+    _lastTracker5sKinFetchMs = 0;
+    syncTrackerCadenceButtons();
+    syncTracker5sTimer();
+    if (typeof refreshDetailBuySellMiniLog === 'function' && selectedSymbol) {
+        refreshDetailBuySellMiniLog(true);
+    }
+    _fetchTracker5sSnapshot(true);
 }
 
 function selectSymbolFromDropdown(sym) {
@@ -1091,12 +1312,12 @@ function updateCountdown() {
                 ? 'flex items-center gap-1.5 px-2.5 py-1 bg-indigo-950/35 border border-indigo-500/40 rounded-lg text-xs whitespace-nowrap'
                 : 'flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs whitespace-nowrap');
         fastChip.title = pmDisabled
-            ? `Position Monitor ${positionMonitorStatus}${positionMonitorError ? ': ' + positionMonitorError : ''}`
-            : `Position Monitor (${positionMonitorStatus || 'active'}) · Countdown to next ${effIntervalSec}s broker position poll`;
+            ? `Broker Position Monitor ${positionMonitorStatus}${positionMonitorError ? ': ' + positionMonitorError : ''}`
+            : `Broker account & position poll (${positionMonitorStatus || 'active'}) · Next ${effIntervalSec}s broker check (15s idle, switches to 5s Live during RTH with open option contracts; independent from Tracker 5s/1m stream)`;
     }
     const pollLblPrefix = pmDisabled
-        ? 'Poll:'
-        : (fastPollActiveState ? `${effIntervalSec}s Live:` : `${effIntervalSec}s Poll:`);
+        ? 'Pos Poll:'
+        : (fastPollActiveState ? `Pos ${effIntervalSec}s Live:` : `Pos ${effIntervalSec}s Poll:`);
     ['fastPollCountdownLabel', 'optDrilldownPollLabel', 'dynExitMapPollLabel'].forEach((id) => {
         const el = document.getElementById(id);
         if (el) {
@@ -1162,9 +1383,21 @@ async function fetchAllData(manual = false) {
 
     try {
         const _jsonIfOk = (r) => (r && r.ok ? r.json() : null);
+        const is5sCadence = window._trackerUpdateCadence === '5s';
+        // In 5s mode, the dedicated _tracker5sTimer drives /api/kinematics?include_live_ticks=1
+        // independently so slow option-history/log polls cannot stall live ticks.
+        const shouldFetchKin = !is5sCadence || manual || !latestData;
+        const kinParams = [];
+        if (is5sCadence) kinParams.push('include_live_ticks=1');
+        if (candidateBuyRowsEnabled) kinParams.push('include_candidate_logs=1');
+        kinParams.push(`_ts=${Date.now()}`);
+        const kinUrl = `/api/kinematics?${kinParams.join('&')}`;
+        const candLogRefreshNeeded = candidateBuyRowsEnabled && !shouldFetchKin;
         const jobs = [
             _fetchWithTimeout('/cli/status', { cache: 'no-store' }, 12000).then(_jsonIfOk).catch(() => null),
-            _fetchWithTimeout('/api/kinematics', { cache: 'no-store' }, 12000).then(_jsonIfOk).catch(() => null)
+            shouldFetchKin
+                ? _fetchWithTimeout(kinUrl, { cache: 'no-store' }, 12000).then(_jsonIfOk).catch(() => null)
+                : Promise.resolve(null)
         ];
         const contractsModal = document.getElementById('optionDrilldownModal');
         const contractsOpen = contractsModal && !contractsModal.classList.contains('hidden');
@@ -1185,8 +1418,18 @@ async function fetchAllData(manual = false) {
         } else {
             jobs.push(Promise.resolve(null));
         }
+        if (candLogRefreshNeeded) {
+            const cSyms = _collectCurrentCandidateSymbols();
+            if (cSyms.length > 0) {
+                jobs.push(_fetchWithTimeout(`/api/option-logs/latest-buy?symbols=${encodeURIComponent(cSyms.join(','))}&_ts=${Date.now()}`, { cache: 'no-store' }, 8000).then(_jsonIfOk).catch(() => null));
+            } else {
+                jobs.push(Promise.resolve(null));
+            }
+        } else {
+            jobs.push(Promise.resolve(null));
+        }
 
-        const [statusRes, kinRes, optRes, optLogsRes] = await Promise.all(jobs);
+        const [statusRes, kinRes, optRes, optLogsRes, candLogsRes] = await Promise.all(jobs);
         if (_idleRedirecting) return;
 
         if (statusRes && statusRes.metrics) {
@@ -1202,8 +1445,19 @@ async function fetchAllData(manual = false) {
             if (_engineStatusPollFailures >= 2) _renderEngineActiveBadge(false);
         }
 
+        if (candLogsRes && candLogsRes.status === 'ok') {
+            _applyCandidateBuyDecisionsPayload(candLogsRes.entries || {});
+            if (!kinRes && latestData) {
+                applyFilters();
+            }
+        }
+
         if (kinRes && kinRes.status === 'ok') {
             try {
+                if (is5sCadence) _lastTracker5sKinFetchMs = Date.now();
+                if (candidateBuyRowsEnabled && kinRes.latest_buy_decisions !== undefined) {
+                    _applyCandidateBuyDecisionsPayload(kinRes.latest_buy_decisions);
+                }
                 latestData = kinRes;
                 renderKinematics(kinRes);
                 renderSymbolDeepDive();
@@ -1442,10 +1696,12 @@ function renderStatusMetrics(m) {
         const obSum = ob.history_summary || {};
         const cnt = obSum.open_count ?? 0;
         const overallBuys = obSum.overall_buy_orders ?? cnt;
+        const todayOpen = obSum.today_open_count ?? 0;
+        const todayBuys = obSum.today_buy_orders ?? todayOpen;
         const runOpen = obSum.run_open_count ?? 0;
         const obTitle = ob.last_error_detail
             ? `${obStatusLabel} — ${ob.last_error_detail}`
-            : `${obStatusLabel} · Overall: ${cnt} open, ${overallBuys} buys · This Run: ${runOpen} open, ${obRunBuys} buys (${obRunDry} dry)`;
+            : `${obStatusLabel} · Overall: ${cnt} open, ${overallBuys} buys · Today: ${todayOpen} open, ${todayBuys} buys · This Run: ${runOpen} open, ${obRunBuys} buys (${obRunDry} dry)`;
         const obCls = `mono font-semibold truncate text-right min-w-0 ${
             String(ob.status || '').includes('error')
                 ? 'text-rose-400'
@@ -1486,6 +1742,23 @@ function renderStatusMetrics(m) {
         _getPairedEls('optionBuyerOverallCounts').forEach(el => {
             el.textContent = `${cnt} open · ${overallBuys} ${overallBuys === 1 ? 'buy' : 'buys'}`;
             el.title = 'Total currently open contracts and total filled buy orders across broker history + this run';
+        });
+        const todayOpenPnl = safeNum(obSum.today_open_pnl_dollars);
+        const todayOpenPct = safeNum(obSum.today_open_pnl_pct);
+        const todayOpenCost = safeNum(obSum.today_open_cost_basis);
+        const todayBuyLabel = `${todayOpen} open · ${todayBuys} ${todayBuys === 1 ? 'buy' : 'buys'}`;
+        const todayBuyTitle = `Today (${obSum.today_market_date || 'ET'}): ${todayOpen} open purchased today, ${todayBuys} live ${todayBuys === 1 ? 'buy' : 'buys'}`
+            + (todayOpenCost ? ` · Open cost: $${todayOpenCost.toFixed(2)}` : '')
+            + (todayOpen > 0 && todayOpenPnl !== null ? ` · Open P/L: ${todayOpenPnl >= 0 ? '+' : '-'}$${Math.abs(todayOpenPnl).toFixed(2)} (${(todayOpenPct ?? 0) >= 0 ? '+' : ''}${(todayOpenPct ?? 0).toFixed(2)}%)` : '');
+        _getPairedEls('optionBuyerTodayCounts').forEach(el => {
+            if (todayOpen > 0 && todayOpenPnl !== null) {
+                const plCls = todayOpenPnl >= 0 ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold';
+                const plStr = `${todayOpenPnl >= 0 ? '+' : '-'}$${Math.abs(todayOpenPnl).toFixed(2)}`;
+                el.innerHTML = `${todayBuyLabel} · <span class="${plCls}">${plStr}</span>`;
+            } else {
+                el.textContent = todayBuyLabel;
+            }
+            el.title = todayBuyTitle;
         });
         _getPairedEls('optionBuyerRunCounts').forEach(el => {
             el.textContent = `${runOpen} open · ${obRunBuys} ${obRunBuys === 1 ? 'buy' : 'buys'} · ${obRunDry} dry`;
@@ -1533,10 +1806,12 @@ function renderStatusMetrics(m) {
         const osSum = os.history_summary || {};
         const cnt = osSum.closed_count ?? 0;
         const overallSells = osSum.overall_sell_orders ?? cnt;
+        const todayClosed = osSum.today_closed_count ?? 0;
+        const todaySells = osSum.today_sell_orders ?? todayClosed;
         const runClosed = osSum.run_closed_count ?? 0;
         const osTitle = os.last_error_detail
             ? `${osStatusLabel} — ${os.last_error_detail}`
-            : `${osStatusLabel} · Overall: ${cnt} closed, ${overallSells} sells · This Run: ${runClosed} closed, ${osRunSells} sells (${osRunDry} dry)`;
+            : `${osStatusLabel} · Overall: ${cnt} closed, ${overallSells} sells · Today: ${todayClosed} closed, ${todaySells} sells · This Run: ${runClosed} closed, ${osRunSells} sells (${osRunDry} dry)`;
         const osCls = `mono font-semibold truncate text-right min-w-0 ${
             String(os.status || '').includes('error')
                 ? 'text-rose-400'
@@ -1577,6 +1852,26 @@ function renderStatusMetrics(m) {
         _getPairedEls('optionSellerOverallCounts').forEach(el => {
             el.textContent = `${cnt} closed · ${overallSells} ${overallSells === 1 ? 'sell' : 'sells'}`;
             el.title = 'Total closed contracts and total filled sell orders across broker history + this run';
+        });
+        const todayPnlD = safeNum(osSum.today_pnl_dollars);
+        const todayPnlP = safeNum(osSum.today_pnl_pct);
+        const todayWins = osSum.today_win_count ?? 0;
+        const todayLosses = osSum.today_loss_count ?? 0;
+        const todaySellBase = `${todayClosed} closed · ${todaySells} ${todaySells === 1 ? 'sell' : 'sells'}`;
+        const todayPnlVal = todayPnlD ?? 0;
+        const todayPlSigned = todayClosed > 0
+            ? `${todayPnlVal >= 0 ? '+' : '-'}$${Math.abs(todayPnlVal).toFixed(2)}`
+            : '$0.00';
+        const todayPctSigned = `${(todayPnlP ?? 0) >= 0 ? '+' : ''}${(todayPnlP ?? 0).toFixed(2)}%`;
+        const todaySellTitle = `Today (${osSum.today_market_date || 'ET'}): ${todayClosed} closed, ${todaySells} ${todaySells === 1 ? 'sell' : 'sells'} · Realized P/L: ${todayPlSigned} (${todayPctSigned}) · W/L: ${todayWins}W/${todayLosses}L`;
+        _getPairedEls('optionSellerTodayCounts').forEach(el => {
+            if (todayClosed > 0 && todayPnlD !== null) {
+                const plCls = todayPnlVal >= 0 ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold';
+                el.innerHTML = `${todaySellBase} · <span class="${plCls}">${todayPlSigned}</span>`;
+            } else {
+                el.textContent = `${todaySellBase} · $0.00`;
+            }
+            el.title = todaySellTitle;
         });
         _getPairedEls('optionSellerRunCounts').forEach(el => {
             el.textContent = `${runClosed} closed · ${osRunSells} ${osRunSells === 1 ? 'sell' : 'sells'} · ${osRunDry} dry`;
@@ -1857,7 +2152,8 @@ function renderKinematics(data) {
     // 5. Render Quadrant Matrix
     renderQuadrantMatrix(consolidated);
 
-    // 6. Render Table
+    // 6. Sync Candidate count & render Table
+    syncCandidateToggleButton();
     applyFilters();
 }
 
@@ -2067,7 +2363,19 @@ function applyFilters() {
 
     // Apply symbol search
     if (search) {
-        dataset = dataset.filter(i => i.symbol.includes(search));
+        if (search.length === 1 && /^[A-Z]$/.test(search)) {
+            const exactMatches = dataset.filter(i => String(i.symbol || '').toUpperCase() === search);
+            if (exactMatches.length > 0) {
+                dataset = exactMatches;
+            } else {
+                const prefixMatches = dataset.filter(i => String(i.symbol || '').toUpperCase().startsWith(search));
+                dataset = prefixMatches.length > 0
+                    ? prefixMatches
+                    : dataset.filter(i => String(i.symbol || '').toUpperCase().includes(search));
+            }
+        } else {
+            dataset = dataset.filter(i => String(i.symbol || '').toUpperCase().includes(search));
+        }
     }
 
     // Apply column sorting
@@ -2143,8 +2451,94 @@ function _buildKinematicsRowActionDropdown(symbol, menuId) {
     `;
 }
 
+function _buildCandidateBuyDecisionRow(item) {
+    if (!candidateBuyRowsEnabled || !_isRsiBuyCandidate(item)) return '';
+    const sym = String(item.symbol || '').trim().toUpperCase();
+    const safeSymAttr = escSvg(sym);
+    const rsi = safeNum(item.rsi);
+    const rsiLow = _getBuyRsiThreshold();
+    const logRec = latestBuyDecisionsBySymbol ? latestBuyDecisionsBySymbol[sym] : null;
+    const { tzAbbr: browserTzAbbr } = _getBrowserLocalTzInfo();
+
+    if (!logRec) {
+        const msg = _candidateBuyLogsLoaded
+            ? `No option_buyer decision log recorded yet for ${sym} (RSI ${rsi !== null ? rsi.toFixed(1) : '--'} <= ${rsiLow.toFixed(1)} — awaiting evaluation)`
+            : `Loading latest BUY decision log for ${sym} (RSI ${rsi !== null ? rsi.toFixed(1) : '--'} <= ${rsiLow.toFixed(1)})...`;
+        return `
+            <tr onclick="event.stopPropagation(); openOptionLogsPanel('${safeSymAttr}')" class="bg-slate-950/95 hover:bg-slate-900/95 border-l-2 border-l-cyan-400/75 border-b-2 border-b-slate-700/80 text-[11px] cursor-pointer transition" title="Click to open full Buy/Sell Decision Log for ${safeSymAttr}">
+                <td colspan="10" class="px-4 py-2 pl-7">
+                    <div class="flex flex-wrap items-center gap-2 mono rounded-lg px-3 py-1.5 bg-slate-900/85 border border-cyan-500/25 shadow-inner">
+                        <span class="text-cyan-400 font-bold">&crarr;</span>
+                        <span class="px-1.5 py-0.5 rounded border text-[9.5px] font-bold bg-cyan-500/15 text-cyan-300 border-cyan-500/35">CANDIDATE</span>
+                        <span class="text-slate-300">${escSvg(msg)}</span>
+                    </div>
+                </td>
+            </tr>
+        `;
+    }
+
+    const dec = String(logRec.decision || logRec.event || 'INFO');
+    const decUpper = dec.toUpperCase();
+    let decCls = 'bg-slate-800 text-slate-300 border-slate-700';
+    let rowBorderCls = 'border-l-cyan-400/75';
+    let innerBoxCls = 'bg-slate-900/85 border-cyan-500/25';
+    if (decUpper.includes('QUALIFIED_SUBMITTED') || decUpper.includes('QUALIFIED_DRY_RUN') || decUpper.includes('ORDER_SUBMITTED') || decUpper.includes('DRY_RUN_ORDER') || decUpper.includes('SUBMITTED') || decUpper.includes('DRY_RUN')) {
+        decCls = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/45';
+        rowBorderCls = 'border-l-emerald-400/85';
+        innerBoxCls = 'bg-emerald-950/45 border-emerald-500/30';
+    } else if (decUpper.includes('REJECTED') || decUpper.includes('FAILED')) {
+        decCls = 'bg-rose-500/15 text-rose-300 border-rose-500/40';
+        rowBorderCls = 'border-l-rose-400/80';
+        innerBoxCls = 'bg-rose-950/35 border-rose-500/25';
+    } else if (decUpper.includes('HOLD') || decUpper.includes('WATCH') || decUpper.includes('SKIPPED') || decUpper.includes('CANCELED')) {
+        decCls = 'bg-amber-500/15 text-amber-300 border-amber-500/40';
+        rowBorderCls = 'border-l-amber-400/80';
+        innerBoxCls = 'bg-amber-950/35 border-amber-500/25';
+    }
+
+    const timeFmt = (typeof _formatDetailMiniLogTime === 'function')
+        ? _formatDetailMiniLogTime(logRec)
+        : { shortLabel: String(logRec.timestamp_short || '--'), title: String(logRec.timestamp || '') };
+    const logRsi = logRec.rsi && logRec.rsi !== 'n/a' ? String(logRec.rsi) : '';
+    const logV = logRec.v && logRec.v !== 'n/a' ? String(logRec.v) : '';
+    const logA = logRec.a && logRec.a !== 'n/a' ? String(logRec.a) : '';
+    const logPd = logRec.projected_delta && logRec.projected_delta !== 'n/a' ? String(logRec.projected_delta) : '';
+    const contractTag = logRec.contract && logRec.contract !== 'n/a' && logRec.contract !== 'none' && logRec.contract !== sym
+        ? `<span class="text-indigo-300 font-semibold">[${escSvg(logRec.contract)}]</span>`
+        : '';
+    const rawReasonText = String(logRec.reason || logRec.raw_message || logRec.event || '').trim();
+    const reasonText = (typeof _formatReasonInBrowserTz === 'function')
+        ? _formatReasonInBrowserTz(rawReasonText, logRec.timestamp_epoch_ms, browserTzAbbr)
+        : rawReasonText;
+    const metricBits = [
+        logRsi ? `RSI ${logRsi}` : '',
+        logV ? `v=${logV}` : '',
+        logA ? `a=${logA}` : '',
+        logPd ? `Proj &Delta;=${escSvg(logPd)}` : '',
+    ].filter(Boolean);
+    const metricsHtml = metricBits.length > 0
+        ? `<span class="text-slate-300 shrink-0">(${metricBits.join(' &middot; ')})</span>`
+        : '';
+
+    return `
+        <tr onclick="event.stopPropagation(); openOptionLogsPanel('${safeSymAttr}')" class="bg-slate-950/95 hover:bg-slate-900/95 border-l-2 ${rowBorderCls} border-b-2 border-b-slate-700/80 text-[11px] cursor-pointer transition" title="${escSvg(`${timeFmt.title} · BUY · ${dec}\n${reasonText || ''}`)}">
+            <td colspan="10" class="px-4 py-2 pl-7">
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-1 mono leading-snug rounded-lg px-3 py-1.5 border ${innerBoxCls} shadow-inner">
+                    <span class="text-cyan-400 font-bold shrink-0">&crarr;</span>
+                    <span class="px-1.5 py-0.5 rounded border text-[9.5px] font-bold bg-blue-500/15 text-blue-300 border-blue-500/30 shrink-0">BUY LOG</span>
+                    <span class="text-slate-200 shrink-0 tabular-nums">${escSvg(timeFmt.shortLabel)}</span>
+                    <span class="px-1.5 py-0.5 rounded border text-[9.5px] font-semibold shrink-0 ${decCls}">${escSvg(dec)}</span>
+                    ${contractTag}
+                    ${metricsHtml}
+                    <span class="text-slate-100 break-words min-w-0">${escSvg(reasonText || '--')}</span>
+                </div>
+            </td>
+        </tr>
+    `;
+}
+
 function renderConsolidatedTableRows(tbody, symbolsList) {
-    const html = symbolsList.map(item => {
+    const html = symbolsList.map((item, idx) => {
         const rConf = REGIME_CONFIG[item.regime] || REGIME_CONFIG.neutral;
         const fConf = FORECAST_CONFIG[item.forecast_direction] || FORECAST_CONFIG.neutral;
         const priceFormatted = fmtPrice(item.close);
@@ -2183,6 +2577,12 @@ function renderConsolidatedTableRows(tbody, symbolsList) {
 
         const isExpanded = expandedSymbols.has(item.symbol);
         const isSelected = selectedSymbol === item.symbol;
+        const hasCandRow = candidateBuyRowsEnabled && _isRsiBuyCandidate(item);
+        const rowToneCls = isSelected
+            ? 'bg-indigo-950/40'
+            : (hasCandRow
+                ? `${idx % 2 === 0 ? 'bg-slate-800/55' : 'bg-slate-800/35'} border-l-2 border-l-cyan-400/65`
+                : (idx % 2 === 0 ? 'bg-slate-900/15' : 'bg-slate-800/30'));
 
         const totalProvs = item.configured_providers_count || item.providers_count;
         const hasTv = Array.isArray(item.providers) && item.providers.includes('TRADINGVIEW');
@@ -2191,7 +2591,7 @@ function renderConsolidatedTableRows(tbody, symbolsList) {
             : '';
 
         let rowHtml = `
-            <tr class="hover:bg-slate-800/40 transition cursor-pointer ${isSelected ? 'bg-indigo-950/20' : ''}" onclick="selectAndInspectSymbol('${item.symbol}')">
+            <tr class="hover:bg-slate-800/60 transition cursor-pointer ${rowToneCls}" onclick="selectAndInspectSymbol('${item.symbol}')">
                 <td class="px-4 py-2.5">
                     <div class="flex items-center gap-2">
                         <span class="font-bold text-white mono text-xs">${item.symbol}</span>
@@ -2235,6 +2635,8 @@ function renderConsolidatedTableRows(tbody, symbolsList) {
             </tr>
         `;
 
+        rowHtml += _buildCandidateBuyDecisionRow(item);
+
         // If expanded, show nested rows for each provider
         if (isExpanded && item.provider_entries) {
             item.provider_entries.forEach(sub => {
@@ -2266,16 +2668,22 @@ function renderConsolidatedTableRows(tbody, symbolsList) {
 }
 
 function renderStreamTableRows(tbody, streamList) {
-    const html = streamList.map(inst => {
+    const html = streamList.map((inst, idx) => {
         const fConf = FORECAST_CONFIG[inst.forecast_direction] || FORECAST_CONFIG.neutral;
         const pv = safeNum(inst.price_velocity);
         const rv = safeNum(inst.rsi_velocity);
         const ra = safeNum(inst.rsi_acceleration);
         const rsi = safeNum(inst.rsi);
         const isSelected = selectedSymbol === inst.symbol;
+        const hasCandRow = candidateBuyRowsEnabled && _isRsiBuyCandidate(inst);
+        const rowToneCls = isSelected
+            ? 'bg-indigo-950/40'
+            : (hasCandRow
+                ? `${idx % 2 === 0 ? 'bg-slate-800/55' : 'bg-slate-800/35'} border-l-2 border-l-cyan-400/65`
+                : (idx % 2 === 0 ? 'bg-slate-900/15' : 'bg-slate-800/30'));
 
         return `
-            <tr class="hover:bg-slate-800/40 transition cursor-pointer ${isSelected ? 'bg-indigo-950/20' : ''}" onclick="selectAndInspectSymbol('${inst.symbol}')">
+            <tr class="hover:bg-slate-800/60 transition cursor-pointer ${rowToneCls}" onclick="selectAndInspectSymbol('${inst.symbol}')">
                 <td class="px-4 py-2.5">
                     <div class="font-bold text-white mono">${inst.symbol}</div>
                     <div class="text-[10px] text-slate-500 uppercase">${inst.provider}</div>
@@ -2294,6 +2702,7 @@ function renderStreamTableRows(tbody, streamList) {
                     ${_buildKinematicsRowActionDropdown(inst.symbol, `rowActionsMenu_stream_${String(inst.provider || '').replace(/[^A-Za-z0-9_-]/g, '_')}_${String(inst.symbol || '').replace(/[^A-Za-z0-9_-]/g, '_')}`)}
                 </td>
             </tr>
+            ${_buildCandidateBuyDecisionRow(inst)}
         `;
     }).join('');
     _setTbodyHtmlPreservingScroll(tbody, html);
@@ -2331,7 +2740,10 @@ function renderSymbolDeepDive() {
     document.getElementById('detailSymbolTitle').textContent = `${sym} Multi-Stream Kinematics Analysis`;
     const totalProvs = symbolData.configured_providers_count || symbolData.providers_count;
     const subRsi30Part = ` • 30D RSI ${fmtNum(symbolData.rsi_30d, 1)}`;
-    document.getElementById('detailSymbolSubtitle').textContent = `Synthesized consensus across ${symbolData.providers_count}/${totalProvs} reporting feeds (${(symbolData.providers || []).join(', ') || 'none'}) • Close ${fmtPrice(symbolData.close)} • RSI ${fmtNum(symbolData.rsi, 1)}${subRsi30Part}`;
+    const subTickPart = (window._trackerUpdateCadence === '5s' && symbolData.has_live_tick && symbolData.latest_tick_time_utc)
+        ? ` • Tick ${fmtTzClock(symbolData.latest_tick_time_utc, { second: '2-digit' })} ${displayTzAbbr}`
+        : '';
+    document.getElementById('detailSymbolSubtitle').textContent = `Synthesized consensus across ${symbolData.providers_count}/${totalProvs} reporting feeds (${(symbolData.providers || []).join(', ') || 'none'}) • Close ${fmtPrice(symbolData.close)} • RSI ${fmtNum(symbolData.rsi, 1)}${subRsi30Part}${subTickPart}`;
     
     const badgeEl = document.getElementById('detailRegimeBadge');
     badgeEl.className = `text-[10px] px-2 py-0.5 rounded-full font-semibold border ${rConf.badgeClass}`;
@@ -2339,8 +2751,11 @@ function renderSymbolDeepDive() {
 
     // Next-step projection & forecast cards
     const scfg = latestData.smooth_config || {};
-    const smoothLabel = (scfg.method || 'hma').toUpperCase() + `(${scfg.period || 14}) Synced`;
-    document.getElementById('detailSmoothTag').textContent = smoothLabel;
+    const is5sMode = window._trackerUpdateCadence === '5s';
+    const smoothLabel = (scfg.method || 'hma').toUpperCase() + `(${scfg.period || 14}) ` + (is5sMode ? '· 5s Live' : 'Synced');
+    const smoothTagEl = document.getElementById('detailSmoothTag');
+    smoothTagEl.textContent = smoothLabel;
+    smoothTagEl.className = is5sMode ? 'text-[10px] mono text-cyan-300 font-semibold' : 'text-[10px] mono text-indigo-300';
     document.getElementById('detailProjectedPrice').textContent = fmtPrice(symbolData.projected_price_next);
     const pDeltaPct = safeNum(symbolData.projected_delta_pct);
     const deltaEl = document.getElementById('detailProjectedDelta');
@@ -3660,6 +4075,10 @@ async function executeBuyNowOrder() {
 
 // Initialize engine telemetry loop once all dashboard script modules are loaded
 function initDashboardApp() {
+    syncTrackerCadenceButtons();
+    syncTracker5sTimer();
+    updateSortHeaderIndicators();
+    syncCandidateToggleButton();
     openWorkspaceView(_resolveInitialWorkspaceView(), false);
     fetchAllData();
     fetchMinuteSummaries();

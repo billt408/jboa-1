@@ -26,6 +26,7 @@ from lib.multistream.config import (
     update_chart_capture_ini,
 )
 from lib.multistream.indicators import (
+    MinuteCandidate,
     classify_kinematic_regime,
     compute_kinematic_forecast,
     compute_smoothed_series,
@@ -118,19 +119,37 @@ def _build_provider_entry_from_state(provider, symbol, cur, feed_status="LIVE"):
         "ema_slope": cur.get("ema_slope"),
         "regime": regime,
         "timestamp": cur.get("timestamp"),
+        "tick_time_utc": cur.get("tick_time_utc"),
+        "is_live_tick": bool(cur.get("is_live_tick")),
         "feed_status": feed_status,
     }
 
 
 def _preview_pending_candidate_point(
-    provider, hist, p_minute, cand, coordinator=None, symbol=None
+    provider,
+    hist,
+    p_minute,
+    cand,
+    coordinator=None,
+    symbol=None,
+    tick_time_utc=None,
+    is_live_tick=None,
 ):
     """Build a non-mutating live preview bar state from a pending MinuteCandidate."""
     curr_close = cand.close
     if provider == "TRADINGVIEW":
         curr_rsi = cand.reported_rsi
     else:
-        curr_rsi = hist[-1].get("rsi") if hist else None
+        curr_rsi = None
+        if coordinator is not None and symbol and curr_close is not None:
+            tracker = (getattr(coordinator, "trackers", None) or {}).get((provider, symbol))
+            if tracker is not None and hasattr(tracker, "preview_rsi"):
+                try:
+                    curr_rsi = tracker.preview_rsi(curr_close)
+                except Exception:
+                    curr_rsi = None
+        if curr_rsi is None and hist:
+            curr_rsi = hist[-1].get("rsi")
     curr_rsi_30d = None
     if (
         coordinator is not None
@@ -243,11 +262,22 @@ def _preview_pending_candidate_point(
         active_pv,
         active_pa,
     )
+    raw_tick_ts = tick_time_utc if tick_time_utc is not None else getattr(cand, "event_time", None)
+    if raw_tick_ts is not None:
+        try:
+            tick_ts_iso = as_utc(raw_tick_ts).isoformat()
+        except Exception:
+            tick_ts_iso = str(raw_tick_ts)
+    else:
+        tick_ts_iso = p_minute.isoformat() if hasattr(p_minute, "isoformat") else str(p_minute)
+    eff_is_live_tick = bool(getattr(cand, "kind", None) == "tick") if is_live_tick is None else bool(is_live_tick)
+
     return {
         "minute": p_minute,
         "timestamp": (
             p_minute.isoformat() if hasattr(p_minute, "isoformat") else str(p_minute)
         ),
+        "tick_time_utc": tick_ts_iso,
         "close": curr_close,
         "smoothed_close": smoothed_close,
         "rsi": curr_rsi,
@@ -268,7 +298,58 @@ def _preview_pending_candidate_point(
         "trading_action": forecast["trading_action"],
         "crossover_signal": forecast["crossover_signal"],
         "regime": regime,
+        "is_live_tick": eff_is_live_tick,
     }
+
+
+def _resolve_live_preview_candidate(
+    provider, symbol, hist, pending_pair, live_quote_entry, include_live_ticks
+):
+    """Select the freshest non-mutating preview candidate for (provider, symbol).
+
+    In 1m mode (include_live_ticks=False), live_quote_entry is ignored so 1m snapshots
+    and PNG chart captures retain exact legacy bar semantics.
+    In 5s mode (include_live_ticks=True), whichever of the pending MinuteCandidate or
+    DXLink live_quote_entry has the newer event timestamp strictly after the last
+    finalized history minute wins.
+    """
+    last_hist_min = _hist_minute_utc(hist[-1]) if hist else None
+
+    cand_a = None
+    if pending_pair is not None:
+        p_min, p_cand = pending_pair
+        is_newer = last_hist_min is None or p_min > last_hist_min
+        should_preview = bool(include_live_ticks) or p_cand.kind != "tick" or not hist
+        if is_newer and should_preview:
+            p_ev_dt = as_utc(getattr(p_cand, "event_time", None) or p_min)
+            cand_a = (p_min, p_cand, p_ev_dt, bool(getattr(p_cand, "kind", None) == "tick"))
+
+    cand_b = None
+    if include_live_ticks and isinstance(live_quote_entry, dict):
+        q_min = live_quote_entry.get("minute_utc")
+        q_ev = live_quote_entry.get("event_time")
+        q_px = live_quote_entry.get("price")
+        if q_min is not None and q_ev is not None and q_px is not None:
+            q_min_utc = as_utc(q_min)
+            q_ev_utc = as_utc(q_ev)
+            if last_hist_min is None or q_min_utc > last_hist_min:
+                q_recv_utc = as_utc(live_quote_entry.get("received_at") or q_ev_utc)
+                q_cand = MinuteCandidate(
+                    close=float(q_px),
+                    source=f"dxlink_{live_quote_entry.get('source_kind', 'quote')}",
+                    kind="tick",
+                    event_time=q_ev_utc,
+                    received_at=q_recv_utc,
+                )
+                cand_b = (q_min_utc, q_cand, q_ev_utc, True)
+
+    if cand_a is not None and cand_b is not None:
+        if cand_b[0] > cand_a[0]:
+            return cand_b
+        if cand_b[0] == cand_a[0] and cand_b[2] >= cand_a[2]:
+            return cand_b
+        return cand_a
+    return cand_b or cand_a
 
 
 # _hist_minute_utc lives in lib/multistream/trackers/history_tracker.py.
@@ -702,7 +783,7 @@ def _gather_symbol_trade_events(coordinator, symbol, include_cancels=False):
     return buys, sells
 
 
-def build_kinematics_snapshot_data(coordinator, history_limit=20):
+def build_kinematics_snapshot_data(coordinator, history_limit=20, include_live_ticks=False):
     """Build unified per-symbol and per-provider kinematics snapshot for both UI and PNG capture."""
     latest = {}
     records_flat = []
@@ -721,38 +802,48 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20):
         if existing is None or p_min > existing[0]:
             latest_pending[(p_prov, p_sym)] = (p_min, p_cand)
 
+    live_quotes_map = (
+        coordinator.get_all_live_quotes()
+        if include_live_ticks and hasattr(coordinator, "get_all_live_quotes")
+        else {}
+    )
+
     tv_entry = _get_provider_registry().get("TRADINGVIEW", {})
     tv_router = tv_entry.get("router") if isinstance(tv_entry, dict) else None
     tv_latest_map = getattr(tv_router, "latest", {}) if tv_router is not None else {}
 
     all_stream_keys = list(
         dict.fromkeys(
-            list(coordinator.kinematics_history.keys()) + list(latest_pending.keys())
+            list(coordinator.kinematics_history.keys())
+            + list(latest_pending.keys())
+            + list(live_quotes_map.keys())
         )
     )
 
     for provider, symbol in all_stream_keys:
         hist = list(coordinator.kinematics_history.get((provider, symbol), []) or [])
         pending_pair = latest_pending.get((provider, symbol))
+        live_quote_entry = live_quotes_map.get((provider, symbol))
         feed_status = "LIVE"
         eff_hist = hist
 
-        if pending_pair is not None:
-            p_min, p_cand = pending_pair
-            last_hist_min = _hist_minute_utc(hist[-1]) if hist else None
-            is_newer = last_hist_min is None or p_min > last_hist_min
-            should_preview = p_cand.kind != "tick" or not hist
-            if is_newer and should_preview:
-                preview_cur = _preview_pending_candidate_point(
-                    provider,
-                    hist,
-                    p_min,
-                    p_cand,
-                    coordinator=coordinator,
-                    symbol=symbol,
-                )
-                eff_hist = hist + [preview_cur]
-                feed_status = "PENDING"
+        preview_choice = _resolve_live_preview_candidate(
+            provider, symbol, hist, pending_pair, live_quote_entry, include_live_ticks
+        )
+        if preview_choice is not None:
+            p_min, p_cand, p_tick_dt, p_is_tick = preview_choice
+            preview_cur = _preview_pending_candidate_point(
+                provider,
+                hist,
+                p_min,
+                p_cand,
+                coordinator=coordinator,
+                symbol=symbol,
+                tick_time_utc=p_tick_dt,
+                is_live_tick=p_is_tick,
+            )
+            eff_hist = hist + [preview_cur]
+            feed_status = "PENDING"
 
         if not eff_hist:
             continue
@@ -786,26 +877,40 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20):
                 "regimes": [],
                 "best_history": [],
                 "best_history_total_bars": 0,
-                "best_history_score": (-1, -1, ""),
+                "best_history_score": (-1, -1, "", ""),
                 "latest_timestamps": [],
+                "tick_timestamps": [],
+                "has_live_tick": False,
             },
         )
         sym_group["providers"].append(provider)
         sym_group["entries"].append(entry)
         if entry["timestamp"]:
             sym_group["latest_timestamps"].append(str(entry["timestamp"]))
+        if entry.get("tick_time_utc"):
+            sym_group["tick_timestamps"].append(str(entry["tick_time_utc"]))
+        elif entry["timestamp"]:
+            sym_group["tick_timestamps"].append(str(entry["timestamp"]))
+        if entry.get("is_live_tick"):
+            sym_group["has_live_tick"] = True
         window_slice = eff_hist[-hist_cap:]
         window_rsi_count = sum(1 for h in window_slice if h.get("rsi") is not None)
         window_last_ts = (
             str(window_slice[-1].get("timestamp") or "") if window_slice else ""
         )
-        window_score = (window_rsi_count, len(window_slice), window_last_ts)
+        window_last_tick = (
+            str(window_slice[-1].get("tick_time_utc") or window_last_ts)
+            if window_slice
+            else ""
+        )
+        window_score = (window_rsi_count, len(window_slice), window_last_ts, window_last_tick)
         if window_score > sym_group["best_history_score"]:
             sym_group["best_history_score"] = window_score
             sym_group["best_history_total_bars"] = len(eff_hist)
             sym_group["best_history"] = [
                 {
                     "timestamp": h.get("timestamp"),
+                    "tick_time_utc": h.get("tick_time_utc"),
                     "close": h.get("close"),
                     "smoothed_close": h.get("smoothed_close"),
                     "price_velocity": h.get("price_velocity"),
@@ -815,6 +920,7 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20):
                     "rsi": h.get("rsi"),
                     "rsi_30d": h.get("rsi_30d"),
                     "crossover_signal": h.get("crossover_signal"),
+                    "is_live_tick": bool(h.get("is_live_tick")),
                 }
                 for h in window_slice
             ]
@@ -964,6 +1070,7 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20):
             coordinator, sym, include_cancels=True
         )
         latest_ts = max(g["latest_timestamps"]) if g["latest_timestamps"] else None
+        latest_tick_ts = max(g["tick_timestamps"]) if g["tick_timestamps"] else latest_ts
         consolidated_symbols.append(
             {
                 "symbol": sym,
@@ -972,6 +1079,8 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20):
                 "providers": sorted(g["providers"]),
                 "configured_providers": configured_providers,
                 "latest_bar_timestamp": latest_ts,
+                "latest_tick_time_utc": latest_tick_ts,
+                "has_live_tick": bool(g["has_live_tick"]),
                 "close": round(c_close, 2) if c_close is not None else None,
                 "smoothed_close": round(c_smooth, 2) if c_smooth is not None else None,
                 "rsi": round(c_rsi, 2) if c_rsi is not None else None,
@@ -1051,6 +1160,14 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20):
             "enabled": bool(_cfg.RSI_30D_ENABLED),
             "min_threshold": float(_cfg.RSI_30D_MIN),
         },
+        "buy_threshold_config": {
+            "enabled": bool(_cfg.OPTION_BUY_ENABLED),
+            "rsi_low": float(_cfg.OPTION_CHAIN_RSI_LOW),
+            "bounce_rsi_max": float(_cfg.OPTION_BUY_BOUNCE_RSI_MAX),
+            "oversold_lookback_minutes": int(
+                _cfg.OPTION_BUY_OVERSOLD_LOOKBACK_MINUTES or 0
+            ),
+        },
         "nasdaq_market": (
             coordinator.nasdaq_tracker.get_status()
             if getattr(coordinator, "nasdaq_tracker", None) is not None
@@ -1069,7 +1186,7 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20):
     }
 
 
-def build_symbol_kinematics_history(coordinator, symbol, history_limit=None):
+def build_symbol_kinematics_history(coordinator, symbol, history_limit=None, include_live_ticks=False):
     """Return extended chronological bar history (up to KINEMATICS_HISTORY_MAX_BARS) for one symbol."""
     target_sym = str(symbol or "").strip().upper()
     cap = max(
@@ -1102,6 +1219,12 @@ def build_symbol_kinematics_history(coordinator, symbol, history_limit=None):
         if existing is None or p_min > existing[0]:
             latest_pending[p_prov] = (p_min, p_cand)
 
+    live_quotes_sym = (
+        coordinator.get_all_live_quotes(symbol=target_sym)
+        if include_live_ticks and hasattr(coordinator, "get_all_live_quotes")
+        else {}
+    )
+
     stream_providers = list(
         dict.fromkeys(
             [
@@ -1110,10 +1233,11 @@ def build_symbol_kinematics_history(coordinator, symbol, history_limit=None):
                 if str(sym or "").strip().upper() == target_sym
             ]
             + list(latest_pending.keys())
+            + [prov for (prov, _sym) in live_quotes_sym.keys()]
         )
     )
 
-    best_score = (-1, -1, -1, "")
+    best_score = (-1, -1, -1, "", "")
     best_provider = None
     best_eff_hist = []
 
@@ -1121,21 +1245,23 @@ def build_symbol_kinematics_history(coordinator, symbol, history_limit=None):
         hist = list(coordinator.kinematics_history.get((prov, target_sym), []) or [])
         eff_hist = hist
         pending_pair = latest_pending.get(prov)
-        if pending_pair is not None:
-            p_min, p_cand = pending_pair
-            last_hist_min = _hist_minute_utc(hist[-1]) if hist else None
-            is_newer = last_hist_min is None or p_min > last_hist_min
-            should_preview = p_cand.kind != "tick" or not hist
-            if is_newer and should_preview:
-                preview_cur = _preview_pending_candidate_point(
-                    prov,
-                    hist,
-                    p_min,
-                    p_cand,
-                    coordinator=coordinator,
-                    symbol=target_sym,
-                )
-                eff_hist = hist + [preview_cur]
+        live_quote_entry = live_quotes_sym.get((prov, target_sym))
+        preview_choice = _resolve_live_preview_candidate(
+            prov, target_sym, hist, pending_pair, live_quote_entry, include_live_ticks
+        )
+        if preview_choice is not None:
+            p_min, p_cand, p_tick_dt, p_is_tick = preview_choice
+            preview_cur = _preview_pending_candidate_point(
+                prov,
+                hist,
+                p_min,
+                p_cand,
+                coordinator=coordinator,
+                symbol=target_sym,
+                tick_time_utc=p_tick_dt,
+                is_live_tick=p_is_tick,
+            )
+            eff_hist = hist + [preview_cur]
 
         if not eff_hist:
             continue
@@ -1143,7 +1269,8 @@ def build_symbol_kinematics_history(coordinator, symbol, history_limit=None):
         tail_20 = eff_hist[-20:]
         rsi_count_tail = sum(1 for h in tail_20 if h.get("rsi") is not None)
         last_ts = str(eff_hist[-1].get("timestamp") or "")
-        score = (rsi_count_tail, len(eff_hist), len(tail_20), last_ts)
+        last_tick_ts = str(eff_hist[-1].get("tick_time_utc") or last_ts)
+        score = (rsi_count_tail, len(eff_hist), len(tail_20), last_ts, last_tick_ts)
         if score > best_score:
             best_score = score
             best_provider = prov
@@ -1153,6 +1280,7 @@ def build_symbol_kinematics_history(coordinator, symbol, history_limit=None):
     history_payload = [
         {
             "timestamp": h.get("timestamp"),
+            "tick_time_utc": h.get("tick_time_utc"),
             "close": h.get("close"),
             "smoothed_close": h.get("smoothed_close"),
             "price_velocity": h.get("price_velocity"),
@@ -1162,6 +1290,7 @@ def build_symbol_kinematics_history(coordinator, symbol, history_limit=None):
             "rsi": h.get("rsi"),
             "rsi_30d": h.get("rsi_30d"),
             "crossover_signal": h.get("crossover_signal"),
+            "is_live_tick": bool(h.get("is_live_tick")),
         }
         for h in sliced
     ]

@@ -225,10 +225,12 @@ function onCxChartMouseLeave() {
 
 function _mergeCxHistorySeries(deepPoints, liveWindow) {
     const byKey = new Map();
+    const allowLiveTick = window._trackerUpdateCadence === '5s';
     const addList = (arr) => {
         if (!Array.isArray(arr)) return;
         for (const pt of arr) {
             if (!pt || !pt.timestamp) continue;
+            if (!allowLiveTick && pt.is_live_tick) continue;
             byKey.set(String(pt.timestamp), pt);
         }
     };
@@ -281,21 +283,24 @@ function _mergeCxTradeEvents(cachedEvents, liveEvents) {
     return out;
 }
 
-async function ensureDeepHistoryForSymbol(sym, totalHint = 0) {
+async function ensureDeepHistoryForSymbol(sym, totalHint = 0, forceRefresh = false) {
     if (!sym) return;
+    const is5s = window._trackerUpdateCadence === '5s';
     const cache = window._cxHistoryCache[sym];
     const nowMs = Date.now();
     const cachedLen = cache && Array.isArray(cache.points) ? cache.points.length : 0;
     const needsInitial = !cache;
     const needsCatchup = totalHint > cachedLen + 1;
-    const isStale = cache && (nowMs - (cache.fetchedAtMs || 0) > 30000);
-    if (!needsInitial && !needsCatchup && !isStale) return;
+    const staleMs = is5s ? 4800 : 30000;
+    const isStale = cache && ((nowMs - (cache.fetchedAtMs || 0) > staleMs) || Boolean(cache.is5s) !== is5s);
+    if (!forceRefresh && !needsInitial && !needsCatchup && !isStale) return;
     if (window._cxHistoryInFlight[sym]) return;
 
     window._cxHistoryInFlight[sym] = true;
     try {
         const maxLimit = Math.max(60, Number((latestData && latestData.history_max_bars) || 2400));
-        const res = await fetch(`/api/kinematics/history?symbol=${encodeURIComponent(sym)}&limit=${maxLimit}`, { cache: 'no-store' });
+        const liveParam = is5s ? '&include_live_ticks=1' : '';
+        const res = await fetch(`/api/kinematics/history?symbol=${encodeURIComponent(sym)}&limit=${maxLimit}${liveParam}`, { cache: 'no-store' });
         if (!res || !res.ok) return;
         const data = await res.json();
         if (!data || data.status !== 'ok') return;
@@ -306,6 +311,7 @@ async function ensureDeepHistoryForSymbol(sym, totalHint = 0) {
             cancelEvents: Array.isArray(data.cancel_events) ? data.cancel_events : [],
             totalBars: Number(data.total_bars || 0),
             provider: data.provider || null,
+            is5s,
             fetchedAtMs: Date.now(),
         };
         if (selectedSymbol === sym && !window._cxDragState.active && !window._cxRangeDragging) {
@@ -350,9 +356,13 @@ function _updateCxToolbarControls(totalBars, visibleCount, maxOffset, offsetFrom
 
     const modeBadge = document.getElementById('cxModeBadge');
     if (modeBadge) {
+        const is5s = window._trackerUpdateCadence === '5s';
         if (offsetFromRight > 0) {
             modeBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span><span>HISTORY -${offsetFromRight}m</span>`;
             modeBadge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap bg-amber-500/15 text-amber-300 border-amber-500/40';
+        } else if (is5s) {
+            modeBadge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse shrink-0"></span><span>LIVE · 5s</span>';
+            modeBadge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap bg-cyan-500/15 text-cyan-300 border-cyan-500/40';
         } else {
             modeBadge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"></span><span>LIVE</span>';
             modeBadge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap bg-emerald-500/15 text-emerald-300 border-emerald-500/40';

@@ -4,6 +4,7 @@ from lib.multistream.analytics.buy_analysis import (
     analyze_buy_side,
 )
 from lib.multistream.analytics.day_analysis import (
+    _ANALYZE_DAY_PARAM_GROUPS,
     _ANALYZE_DAY_PARM_META,
     _ANALYZE_DAY_SMOOTH_METHODS,
     _ANALYZE_DAY_SMOOTH_PERIODS,
@@ -12,6 +13,7 @@ from lib.multistream.analytics.day_analysis import (
     _simulate_trade_with_parms,
     _synthesize_optimal_day_parms,
     analyze_day_trades,
+    build_day_analysis_param_catalog,
 )
 from lib.multistream.analytics.kinematics_snapshot import (
     ChartCaptureManager,
@@ -41,6 +43,7 @@ from lib.multistream.analytics.option_logs import (
     _parse_option_log_line,
     _parse_option_log_timestamp,
     _resolve_latest_option_log_file,
+    read_latest_buy_decisions_by_symbol,
     read_option_analysis_logs,
     read_option_trade_log_details,
 )
@@ -79,6 +82,7 @@ def set_analytics_runtime(*, provider_registry=None) -> None:
 
 __all__ = [
     "ChartCaptureManager",
+    "_ANALYZE_DAY_PARAM_GROUPS",
     "_ANALYZE_DAY_PARM_META",
     "_ANALYZE_DAY_SMOOTH_METHODS",
     "_ANALYZE_DAY_SMOOTH_PERIODS",
@@ -127,10 +131,12 @@ __all__ = [
     "analyze_buy_side",
     "analyze_day_ratchet",
     "analyze_day_trades",
+    "build_day_analysis_param_catalog",
     "analyze_findbest_contract",
     "analyze_option_chain_strikes",
     "build_kinematics_snapshot_data",
     "build_symbol_kinematics_history",
+    "read_latest_buy_decisions_by_symbol",
     "read_option_analysis_logs",
     "read_option_trade_log_details",
     "set_analytics_runtime",

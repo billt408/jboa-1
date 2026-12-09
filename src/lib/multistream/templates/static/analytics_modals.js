@@ -696,8 +696,440 @@ let _analyzeDayAbortCtrl = null;
 let _analyzeDayReqSeq = 0;
 let _analyzeDayOverallBounds = null;
 let _analyzeDayLastDates = [];
-const _ANALYZE_DAY_TIMEOUT_MS = 45000;
+let _analyzeDayParamCatalog = null;
+let _analyzeDaySelectedParms = null; // null => ALL parameters ON by default
+let _analyzeDayMinKeptPct = 40;
+let _analyzeDayObjective = 'total_pnl';
+let _analyzeDayDraftParms = null;
+let _analyzeDayDraftMinKeptPct = 40;
+let _analyzeDayDraftObjective = 'total_pnl';
+const _ANALYZE_DAY_TIMEOUT_MS = 90000;
 const _ANALYZE_BUY_TIMEOUT_MS = 90000;
+
+const _ANALYZE_DAY_FALLBACK_CATALOG = {
+    groups: [
+        {
+            id: 'exits_static',
+            label: 'Static Profit & Trailing Exits',
+            short_label: 'Static Exits',
+            sections: ['option_seller'],
+            accent: 'amber',
+            can_skip_trades: false,
+            description: 'Tiers 1-3 fixed profit target, overbought RSI take-profit, static trailing stop, and hold grace.',
+            params: [
+                { key: 'profit_target_enabled', section: 'option_seller', ini_key: 'profit_target_enabled', description: 'Enable/disable Tier 1 fixed profit target' },
+                { key: 'profit_target_pct', section: 'option_seller', ini_key: 'profit_target_pct', description: 'Tier 1 fixed profit target %' },
+                { key: 'rsi_high', section: 'option_seller', ini_key: 'rsi_high', description: 'Tier 2 overbought RSI exit threshold' },
+                { key: 'take_profit_require_profit', section: 'option_seller', ini_key: 'take_profit_require_profit', description: 'Require positive P/L on Tier 2 RSI take-profit' },
+                { key: 'take_profit_min_pnl_pct', section: 'option_seller', ini_key: 'take_profit_min_pnl_pct', description: 'Minimum P/L % floor for Tier 2 RSI take-profit' },
+                { key: 'trailing_stop_enabled', section: 'option_seller', ini_key: 'trailing_stop_enabled', description: 'Enable/disable Tier 3 peak-profit trailing stop' },
+                { key: 'trailing_activation_pct', section: 'option_seller', ini_key: 'trailing_activation_pct', description: 'Peak P/L % required to arm Tier 3 trailing stop' },
+                { key: 'trailing_drawdown_pct', section: 'option_seller', ini_key: 'trailing_drawdown_pct', description: 'Compound drawdown % from peak to trigger Tier 3 trailing stop' },
+                { key: 'trailing_require_negative_velocity', section: 'option_seller', ini_key: 'trailing_require_negative_velocity', description: 'Require negative underlying velocity (v < 0) on Tier 3 trailing stop' },
+                { key: 'min_hold_minutes', section: 'option_seller', ini_key: 'min_hold_minutes', description: 'Minimum holding grace period (minutes) for Tiers 2 & 4' },
+            ],
+        },
+        {
+            id: 'dynamic_ratchet',
+            label: 'Dynamic Ratchet, Breakeven & Stagnant',
+            short_label: 'Ratchet & BE',
+            sections: ['option_seller'],
+            accent: 'emerald',
+            can_skip_trades: false,
+            description: 'Peak-ratcheting drawdown ladder, dynamic +0.5% breakeven lock, volatility scaling, and Tier 5 stagnant exit.',
+            params: [
+                { key: 'dynamic_rules_mode', section: 'option_seller', ini_key: 'dynamic_rules_mode', description: 'Enable view_and_act peak-ratcheting trailing stops & breakeven lock' },
+                { key: 'dynamic_ratchet_tiers', section: 'option_seller', ini_key: 'dynamic_ratchet_tiers', description: 'Peak:drawdown ratchet ladder tightening drawdown as peak P/L climbs' },
+                { key: 'dynamic_breakeven_activation_pct', section: 'option_seller', ini_key: 'dynamic_breakeven_activation_pct', description: 'Arm +0.5% breakeven profit floor once peak P/L reaches threshold %' },
+                { key: 'dynamic_vol_adapt_enabled', section: 'option_seller', ini_key: 'dynamic_vol_adapt_enabled', description: 'Scale dynamic drawdown & soft stop-loss by realized 1m sigma & spread %' },
+                { key: 'stagnant_exit_enabled', section: 'option_seller', ini_key: 'stagnant_exit_enabled', description: 'Enable Tier 5 theta/dead-money time-stop for flat stalled contracts' },
+                { key: 'stagnant_exit_minutes', section: 'option_seller', ini_key: 'stagnant_exit_minutes', description: 'Minimum hold minutes before Tier 5 stagnant exit can fire' },
+                { key: 'stagnant_exit_min_pnl_pct', section: 'option_seller', ini_key: 'stagnant_exit_min_pnl_pct', description: 'Lower P/L % bound of the stagnant flat holding band' },
+                { key: 'stagnant_exit_max_pnl_pct', section: 'option_seller', ini_key: 'stagnant_exit_max_pnl_pct', description: 'Upper P/L % bound of the stagnant flat holding band' },
+                { key: 'stagnant_exit_require_nonpositive_velocity', section: 'option_seller', ini_key: 'stagnant_exit_require_nonpositive_velocity', description: 'Require velocity v <= 0 before Tier 5 stagnant exit triggers' },
+            ],
+        },
+        {
+            id: 'stop_loss',
+            label: 'Downside Stop-Loss Geometry',
+            short_label: 'Stop-Loss',
+            sections: ['option_seller'],
+            accent: 'rose',
+            can_skip_trades: false,
+            description: 'Tier 4a hard emergency stop and Tier 4b soft stop-loss threshold, consecutive bars, and kinematics check.',
+            params: [
+                { key: 'stop_loss_enabled', section: 'option_seller', ini_key: 'stop_loss_enabled', description: 'Enable/disable Tier 4 stop-loss guard' },
+                { key: 'stop_loss_pct', section: 'option_seller', ini_key: 'stop_loss_pct', description: 'Tier 4b soft stop-loss breach threshold %' },
+                { key: 'stop_loss_consecutive_minutes', section: 'option_seller', ini_key: 'stop_loss_consecutive_minutes', description: 'Contiguous minutes below -stop_loss_pct before Tier 4b fires' },
+                { key: 'stop_loss_require_kinematics', section: 'option_seller', ini_key: 'stop_loss_require_kinematics', description: 'Require downward underlying kinematics on Tier 4b soft stop' },
+                { key: 'stop_loss_hard_pct', section: 'option_seller', ini_key: 'stop_loss_hard_pct', description: 'Tier 4a immediate hard stop-loss floor %' },
+            ],
+        },
+        {
+            id: 'entry_gates',
+            label: 'Macro & Liquidity Entry Gates',
+            short_label: 'Entry Gates',
+            sections: ['general', 'option_buyer'],
+            accent: 'violet',
+            can_skip_trades: true,
+            description: 'NASDAQ (QQQ) direction gate, 30-day daily Wilder RSI minimum, and max entry bid-ask spread filter.',
+            params: [
+                { key: 'nasdaq_must_be_positive', section: 'general', ini_key: 'nasdaq_must_be_positive', description: 'Require NASDAQ change > 0 vs previous trading day close before entry' },
+                { key: 'rsi_30d_enabled', section: 'general', ini_key: 'rsi_30d_enabled', description: 'Enable 30-day daily Wilder RSI minimum entry gate' },
+                { key: 'rsi_30d_min', section: 'general', ini_key: 'rsi_30d_min', description: 'Minimum 30-day daily RSI required strictly above threshold on entry' },
+                { key: 'buy_max_spread_pct', section: 'option_buyer', ini_key: 'max_spread_pct', description: 'Maximum option bid-ask spread % allowed on entry' },
+            ],
+        },
+        {
+            id: 'time_window',
+            label: 'Trading Time Window & EOD Flatten',
+            short_label: 'Time Window',
+            sections: ['option_buyer', 'option_seller'],
+            accent: 'sky',
+            can_skip_trades: true,
+            description: 'US/Eastern entry start/end cutoffs (avoiding open chop or late decay) plus End-of-Day flatten rule.',
+            params: [
+                { key: 'entry_window_start_et', section: 'option_buyer', ini_key: 'entry_window_start_et', description: 'Earliest US/Eastern entry time (HH:MM) — blank allows 09:30 open' },
+                { key: 'entry_window_end_et', section: 'option_buyer', ini_key: 'entry_window_end_et', description: 'Latest US/Eastern entry time (HH:MM) — blank allows until close' },
+                { key: 'eod_flatten_enabled', section: 'option_seller', ini_key: 'eod_flatten_enabled', description: 'Flatten open contracts before closing bell to avoid overnight risk' },
+                { key: 'eod_flatten_time_et', section: 'option_seller', ini_key: 'eod_flatten_time_et', description: 'US/Eastern cutoff time (HH:MM) to flatten open positions' },
+            ],
+        },
+        {
+            id: 'kinematics',
+            label: 'Kinematics Smoothing',
+            short_label: 'Kinematics',
+            sections: ['kinematics'],
+            accent: 'cyan',
+            can_skip_trades: false,
+            description: 'Underlying price smoothing kernel (HMA/EMA/None) and lookback period driving exit velocity checks.',
+            params: [
+                { key: 'smooth_method', section: 'kinematics', ini_key: 'smooth_method', description: 'Underlying price smoothing method (hma, ema, none)' },
+                { key: 'smooth_period', section: 'kinematics', ini_key: 'smooth_period', description: 'Underlying price smoothing lookback period (bars)' },
+            ],
+        },
+    ],
+};
+
+function _getAnalyzeDayCatalog() {
+    return (_analyzeDayParamCatalog && Array.isArray(_analyzeDayParamCatalog.groups) && _analyzeDayParamCatalog.groups.length > 0)
+        ? _analyzeDayParamCatalog
+        : _ANALYZE_DAY_FALLBACK_CATALOG;
+}
+
+function _getAllAnalyzeDayParmKeys() {
+    const out = [];
+    for (const g of _getAnalyzeDayCatalog().groups) {
+        for (const p of (g.params || [])) out.push(p.key);
+    }
+    return out;
+}
+
+function _getAnalyzeDayActiveSet() {
+    const allKeys = _getAllAnalyzeDayParmKeys();
+    if (_analyzeDaySelectedParms === null) return new Set(allKeys);
+    const valid = new Set(allKeys);
+    const out = new Set();
+    for (const k of _analyzeDaySelectedParms) {
+        if (valid.has(k)) out.add(k);
+    }
+    return out;
+}
+
+function _getAnalyzeDaySelectionCounts(selSet) {
+    const cat = _getAnalyzeDayCatalog();
+    let selParms = 0;
+    let totParms = 0;
+    let selGroups = 0;
+    const totGroups = cat.groups.length;
+    for (const g of cat.groups) {
+        const ps = g.params || [];
+        totParms += ps.length;
+        const cnt = ps.filter(p => selSet.has(p.key)).length;
+        selParms += cnt;
+        if (cnt > 0) selGroups += 1;
+    }
+    return { selParms, totParms, selGroups, totGroups };
+}
+
+function _analyzeDayObjLabel(obj) {
+    if (obj === 'expectancy') return 'Expectancy $/Trade';
+    if (obj === 'risk_adjusted') return 'Risk-Adjusted (P/L - ½ DD)';
+    if (obj === 'profit_factor') return 'Profit Factor';
+    return 'Total P/L ($)';
+}
+
+function openAnalyzeDayParmsPopup() {
+    if (!ANALYZE_DAY_ENABLED) return;
+    _analyzeDayDraftParms = _getAnalyzeDayActiveSet();
+    _analyzeDayDraftMinKeptPct = _analyzeDayMinKeptPct;
+    _analyzeDayDraftObjective = _analyzeDayObjective;
+    renderAnalyzeDayParmsPopupBody();
+    const modal = document.getElementById('analyzeDayParmsSelectModal');
+    if (modal) modal.classList.remove('hidden');
+}
+
+function closeAnalyzeDayParmsPopup() {
+    const modal = document.getElementById('analyzeDayParmsSelectModal');
+    if (modal) modal.classList.add('hidden');
+}
+
+function toggleAnalyzeDayGroupSelection(groupId) {
+    const cat = _getAnalyzeDayCatalog();
+    const grp = cat.groups.find(g => g.id === groupId);
+    if (!grp) return;
+    if (!_analyzeDayDraftParms) _analyzeDayDraftParms = _getAnalyzeDayActiveSet();
+    const ps = grp.params || [];
+    const allOn = ps.length > 0 && ps.every(p => _analyzeDayDraftParms.has(p.key));
+    for (const p of ps) {
+        if (allOn) _analyzeDayDraftParms.delete(p.key);
+        else _analyzeDayDraftParms.add(p.key);
+    }
+    renderAnalyzeDayParmsPopupBody();
+}
+
+function soloAnalyzeDayGroupSelection(groupId) {
+    const cat = _getAnalyzeDayCatalog();
+    const grp = cat.groups.find(g => g.id === groupId);
+    if (!grp) return;
+    _analyzeDayDraftParms = new Set((grp.params || []).map(p => p.key));
+    if (!grp.can_skip_trades) {
+        _analyzeDayDraftMinKeptPct = 100;
+    } else if (_analyzeDayDraftMinKeptPct === 100) {
+        _analyzeDayDraftMinKeptPct = 40;
+    }
+    renderAnalyzeDayParmsPopupBody();
+}
+
+function toggleAnalyzeDaySingleParm(parmKey) {
+    if (!_analyzeDayDraftParms) _analyzeDayDraftParms = _getAnalyzeDayActiveSet();
+    if (_analyzeDayDraftParms.has(parmKey)) _analyzeDayDraftParms.delete(parmKey);
+    else _analyzeDayDraftParms.add(parmKey);
+    renderAnalyzeDayParmsPopupBody();
+}
+
+function setAnalyzeDayMinKeptPct(pct) {
+    _analyzeDayDraftMinKeptPct = Math.max(0, Math.min(100, Number(pct) || 0));
+    renderAnalyzeDayParmsPopupBody();
+}
+
+function setAnalyzeDayObjective(obj) {
+    _analyzeDayDraftObjective = ['total_pnl', 'expectancy', 'risk_adjusted', 'profit_factor'].includes(obj) ? obj : 'total_pnl';
+    renderAnalyzeDayParmsPopupBody();
+}
+
+function selectAllAnalyzeDayParmsDefault() {
+    _analyzeDayDraftParms = new Set(_getAllAnalyzeDayParmKeys());
+    _analyzeDayDraftMinKeptPct = 40;
+    _analyzeDayDraftObjective = 'total_pnl';
+    renderAnalyzeDayParmsPopupBody();
+}
+
+function selectAnalyzeDayPreset(presetName) {
+    const cat = _getAnalyzeDayCatalog();
+    if (presetName === 'exits_only') {
+        const next = new Set();
+        for (const g of cat.groups) {
+            if (!g.can_skip_trades) {
+                for (const p of (g.params || [])) next.add(p.key);
+            } else if (g.id === 'time_window') {
+                for (const p of (g.params || [])) {
+                    if (p.key === 'eod_flatten_enabled' || p.key === 'eod_flatten_time_et') next.add(p.key);
+                }
+            }
+        }
+        _analyzeDayDraftParms = next;
+        _analyzeDayDraftMinKeptPct = 100;
+    } else if (presetName === 'entries_only') {
+        const next = new Set();
+        for (const g of cat.groups) {
+            if (g.id === 'entry_gates' || g.id === 'time_window') {
+                for (const p of (g.params || [])) next.add(p.key);
+            }
+        }
+        _analyzeDayDraftParms = next;
+        if (_analyzeDayDraftMinKeptPct === 100) _analyzeDayDraftMinKeptPct = 40;
+    }
+    renderAnalyzeDayParmsPopupBody();
+}
+
+function clearAllAnalyzeDayParms() {
+    _analyzeDayDraftParms = new Set();
+    renderAnalyzeDayParmsPopupBody();
+}
+
+function applyAnalyzeDayParmsSelection(runAfterApply = false) {
+    const allKeys = _getAllAnalyzeDayParmKeys();
+    const draft = _analyzeDayDraftParms ? new Set(_analyzeDayDraftParms) : new Set(allKeys);
+    if (draft.size >= allKeys.length) {
+        _analyzeDaySelectedParms = null;
+    } else {
+        _analyzeDaySelectedParms = draft;
+    }
+    _analyzeDayMinKeptPct = _analyzeDayDraftMinKeptPct;
+    _analyzeDayObjective = _analyzeDayDraftObjective;
+    closeAnalyzeDayParmsPopup();
+
+    const { fromDate, toDate } = _getTradeAnalyzerStagedDates();
+    renderAnalyzeDayQuickDates(_analyzeDayLastDates, fromDate, toDate, _analyzeDayOverallBounds);
+    if (_tradeAnalyzerShowingReadyView && _tradeAnalyzerSelectedAction === 'overall') {
+        renderTradeAnalyzerActionReady('overall');
+    }
+    if (runAfterApply) {
+        runAnalyzeDay();
+    }
+}
+
+function _fmtCatalogVal(v) {
+    if (v === undefined || v === null) return '--';
+    if (v === '') return '"" (off)';
+    if (typeof v === 'boolean') return v ? 'true' : 'false';
+    return String(v);
+}
+
+function renderAnalyzeDayParmsPopupBody() {
+    const body = document.getElementById('analyzeDayParmsPopupBody');
+    const badge = document.getElementById('analyzeDayParmsPopupBadge');
+    const fb = document.getElementById('analyzeDayParmsLiveFeedback');
+    if (!body) return;
+
+    const cat = _getAnalyzeDayCatalog();
+    const selSet = _analyzeDayDraftParms || _getAnalyzeDayActiveSet();
+    const counts = _getAnalyzeDaySelectionCounts(selSet);
+
+    if (badge) {
+        badge.textContent = `${counts.selGroups}/${counts.totGroups} Groups · ${counts.selParms}/${counts.totParms} Parms · Min Keep ${ _analyzeDayDraftMinKeptPct }%`;
+    }
+
+    const mkBtn = (pct, label, tip) => {
+        const active = _analyzeDayDraftMinKeptPct === pct;
+        const cls = active
+            ? 'px-2.5 py-1 rounded border border-cyan-400 bg-cyan-600/35 text-white font-bold'
+            : 'px-2.5 py-1 rounded border border-slate-700/80 bg-slate-900 text-slate-300 hover:border-cyan-500/50 hover:text-white';
+        return `<button type="button" onclick="setAnalyzeDayMinKeptPct(${pct})" class="text-[10.5px] mono transition cursor-pointer ${cls}" title="${escSvg(tip)}">${escSvg(label)}</button>`;
+    };
+    const objBtn = (key, label, tip) => {
+        const active = _analyzeDayDraftObjective === key;
+        const cls = active
+            ? 'px-2.5 py-1 rounded border border-amber-400 bg-amber-600/30 text-white font-bold'
+            : 'px-2.5 py-1 rounded border border-slate-700/80 bg-slate-900 text-slate-300 hover:border-amber-500/50 hover:text-white';
+        return `<button type="button" onclick="setAnalyzeDayObjective('${escSvg(key)}')" class="text-[10.5px] mono transition cursor-pointer ${cls}" title="${escSvg(tip)}">${escSvg(label)}</button>`;
+    };
+
+    const guardrailsHtml = `
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-3 mono">
+            <div class="rounded-xl bg-slate-950/75 border border-slate-800 p-3 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-[10.5px] font-bold uppercase text-cyan-300">Min Kept Trades Guardrail</span>
+                    <span class="text-[10px] text-slate-400">Prevents 0-trade $0 shortcuts</span>
+                </div>
+                <div class="flex flex-wrap gap-1.5">
+                    ${mkBtn(0, '0% (Allow Skip All)', 'Allow entry/time filters to skip up to 100% of trades')}
+                    ${mkBtn(25, '25%', 'Require keeping at least 25% of trades')}
+                    ${mkBtn(40, '40% (Recommended)', 'Default: keep at least 40% of trades active so exit/ratchet improvements surface alongside filtering')}
+                    ${mkBtn(60, '60%', 'Require keeping at least 60% of trades')}
+                    ${mkBtn(100, '100% (No Skips)', 'Keep every trade; evaluate exits/ratchet/stops without skipping')}
+                </div>
+                <p class="text-[10px] font-sans text-slate-400 leading-relaxed">
+                    ${_analyzeDayDraftMinKeptPct === 0
+                        ? '<span class="text-amber-300">Warning:</span> On net-negative days, 0% allows entry gates (like high 30D RSI) to skip 100% of trades and report $0.00.'
+                        : `Requires keeping at least <strong class="text-slate-200">${_analyzeDayDraftMinKeptPct}%</strong> of closed trades in scope, while always displaying the 100%-kept Exits-Only benchmark.`}
+                </p>
+            </div>
+            <div class="rounded-xl bg-slate-950/75 border border-slate-800 p-3 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-[10.5px] font-bold uppercase text-amber-300">Optimization Objective</span>
+                    <span class="text-[10px] text-slate-400">${escSvg(_analyzeDayObjLabel(_analyzeDayDraftObjective))}</span>
+                </div>
+                <div class="flex flex-wrap gap-1.5">
+                    ${objBtn('total_pnl', 'Total P/L ($)', 'Maximize combined portfolio dollar P/L (tie-broken by kept trades & wins)')}
+                    ${objBtn('expectancy', 'Expectancy $/Trade', 'Maximize average dollar profit per kept trade')}
+                    ${objBtn('risk_adjusted', 'Risk-Adjusted', 'Maximize Total P/L minus 0.5x chronological max drawdown')}
+                    ${objBtn('profit_factor', 'Profit Factor', 'Maximize gross profit / gross loss ratio on kept trades')}
+                </div>
+                <p class="text-[10px] font-sans text-slate-400 leading-relaxed">
+                    All runs preserve live-trading guardrails (stop-loss enabled, realistic trailing drawdown floor above spread, and hard SL &ge; soft SL).
+                </p>
+            </div>
+        </div>
+    `;
+
+    const accentBorder = (acc, isOn) => {
+        if (!isOn) return 'border-slate-800 bg-slate-950/40 opacity-75';
+        const map = {
+            amber: 'border-amber-500/45 bg-slate-950/75',
+            emerald: 'border-emerald-500/45 bg-slate-950/75',
+            rose: 'border-rose-500/45 bg-slate-950/75',
+            violet: 'border-violet-500/45 bg-slate-950/75',
+            sky: 'border-sky-500/45 bg-slate-950/75',
+            cyan: 'border-cyan-500/45 bg-slate-950/75',
+        };
+        return map[acc] || 'border-cyan-500/45 bg-slate-950/75';
+    };
+
+    const cardsHtml = cat.groups.map(g => {
+        const ps = g.params || [];
+        const checkedCnt = ps.filter(p => selSet.has(p.key)).length;
+        const allOn = checkedCnt === ps.length && ps.length > 0;
+        const partial = checkedCnt > 0 && checkedCnt < ps.length;
+        const isOn = checkedCnt > 0;
+
+        const paramRows = ps.map(p => {
+            const pOn = selSet.has(p.key);
+            return `
+                <label class="flex items-start gap-2 px-2 py-1.5 rounded-lg border ${pOn ? 'border-slate-700/80 bg-slate-900/75' : 'border-slate-800/60 bg-slate-950/50 opacity-60'} hover:border-cyan-500/45 transition cursor-pointer">
+                    <input type="checkbox" ${pOn ? 'checked' : ''} onchange="toggleAnalyzeDaySingleParm('${escSvg(p.key)}')" class="mt-0.5 rounded border-slate-600 bg-slate-900 text-cyan-400 focus:ring-cyan-400 cursor-pointer shrink-0" />
+                    <div class="min-w-0 flex-1">
+                        <div class="flex flex-wrap items-center justify-between gap-1.5">
+                            <span class="text-[10.5px] font-bold text-white">[${escSvg(p.section)}] <span class="text-cyan-200">${escSvg(p.ini_key)}</span></span>
+                            <span class="text-[9.5px] text-amber-300/90 bg-slate-950 px-1.5 py-0.5 rounded border border-slate-800">cur: ${escSvg(_fmtCatalogVal(p.current_value))}</span>
+                        </div>
+                        <div class="text-[9.5px] font-sans text-slate-400 leading-snug mt-0.5">${escSvg(p.description || '')}</div>
+                    </div>
+                </label>
+            `;
+        }).join('');
+
+        return `
+            <div class="rounded-xl border ${accentBorder(g.accent, isOn)} p-3.5 space-y-2.5 mono">
+                <div class="flex flex-wrap items-start justify-between gap-2">
+                    <label class="flex items-start gap-2.5 cursor-pointer flex-1 min-w-0">
+                        <input type="checkbox" ${allOn ? 'checked' : ''} data-indeterminate="${partial ? '1' : '0'}" onchange="toggleAnalyzeDayGroupSelection('${escSvg(g.id)}')" class="mt-0.5 rounded border-slate-600 bg-slate-900 text-cyan-400 focus:ring-cyan-400 cursor-pointer shrink-0" />
+                        <div class="min-w-0">
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <span class="text-xs font-bold text-white">${escSvg(g.label)}</span>
+                                <span class="text-[9.5px] px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">${checkedCnt}/${ps.length}</span>
+                                ${g.can_skip_trades ? '<span class="text-[9px] px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-500/35 text-violet-200">Can Skip</span>' : ''}
+                            </div>
+                            <p class="text-[10px] font-sans text-slate-400 mt-0.5">${escSvg(g.description || '')}</p>
+                        </div>
+                    </label>
+                    <button type="button" onclick="soloAnalyzeDayGroupSelection('${escSvg(g.id)}')" class="px-2 py-0.5 rounded bg-slate-900 hover:bg-cyan-500/20 text-slate-300 hover:text-cyan-200 border border-slate-700 hover:border-cyan-500/50 text-[9.5px] font-semibold transition cursor-pointer shrink-0" title="Isolate only this parameter group">Solo</button>
+                </div>
+                <div class="grid grid-cols-1 gap-1.5 max-h-60 overflow-y-auto pr-0.5">
+                    ${paramRows}
+                </div>
+            </div>
+        `;
+    }).join('');
+
+    body.innerHTML = guardrailsHtml + `<div class="grid grid-cols-1 lg:grid-cols-2 gap-3">${cardsHtml}</div>`;
+    // Apply visual indeterminate state on partial groups
+    body.querySelectorAll('input[data-indeterminate="1"]').forEach(el => { el.indeterminate = true; });
+
+    if (fb) {
+        const skipActive = selSet.has('nasdaq_must_be_positive') || selSet.has('rsi_30d_enabled') || selSet.has('rsi_30d_min') || selSet.has('buy_max_spread_pct') || selSet.has('entry_window_start_et') || selSet.has('entry_window_end_et');
+        const tel = (latestAnalyzeDay && latestAnalyzeDay.telemetry_coverage) || null;
+        const telBit = (tel && tel.total_trades > 0)
+            ? ` · Data readiness (${tel.total_trades} trades): NASDAQ ${tel.nasdaq_count}/${tel.total_trades}, 30D RSI ${tel.rsi_30d_count}/${tel.total_trades}, Spread ${tel.spread_count}/${tel.total_trades}`
+            : '';
+        if (counts.selParms === 0) {
+            fb.innerHTML = '<span class="text-rose-300 font-bold">0 parameters selected:</span> Analyzer will replay baseline <code class="text-slate-200">parms.ini</code> with zero tuning.';
+        } else {
+            fb.innerHTML = `<span class="text-cyan-300 font-bold">${counts.selGroups}/${counts.totGroups} groups (${counts.selParms}/${counts.totParms} parms)</span> tunable · ${counts.totParms - counts.selParms} locked at baseline · ${skipActive ? `Entry/Time skips capped by Min Keep &ge;${_analyzeDayDraftMinKeptPct}%` : 'Zero entry skips (100% trade retention)'}${escSvg(telBit)}`;
+        }
+    }
+}
 
 function _analyzeDayTodayIso(offsetDays = 0) {
     const dt = new Date();
@@ -1002,14 +1434,23 @@ function renderTradeAnalyzerActionReady(actionName) {
         return;
     }
 
+    const selSet = _getAnalyzeDayActiveSet();
+    const selCounts = _getAnalyzeDaySelectionCounts(selSet);
+    const allSelected = selCounts.selParms === selCounts.totParms;
     pane.innerHTML = `
         <div class="max-w-2xl mx-auto my-8 rounded-2xl bg-slate-950/75 border border-cyan-500/35 p-6 text-center space-y-4 mono">
             <div class="text-[10.5px] uppercase tracking-wider text-slate-300 font-bold">Configure Parameters &amp; Run</div>
             <div class="flex flex-wrap items-center justify-center gap-2 text-xs">
                 <span class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700/80 text-slate-300"><span class="text-slate-400">Timeframe:</span> <strong class="text-slate-100">${escSvg(spanLabel)}</strong></span>
+                <button type="button" onclick="openAnalyzeDayParmsPopup()" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border ${allSelected ? 'border-cyan-500/45 text-cyan-200' : 'border-amber-400/60 text-amber-200'} transition cursor-pointer">
+                    <span class="text-slate-400">Parms:</span> <strong>${allSelected ? `All ${selCounts.totGroups}/${selCounts.totGroups} Groups (${selCounts.totParms})` : `${selCounts.selGroups}/${selCounts.totGroups} Groups (${selCounts.selParms}/${selCounts.totParms})`}</strong> &middot; Min Keep &ge;${_analyzeDayMinKeptPct}% &middot; ${_analyzeDayObjLabel(_analyzeDayObjective)} &#9881;
+                </button>
             </div>
-            <p class="text-xs text-slate-400 font-sans">Select <strong class="text-slate-200">Ranges</strong>, <strong class="text-slate-200">Single Days</strong>, or custom <strong class="text-slate-200">From / Through</strong> dates above, then click below to synthesize optimal <code class="mono text-slate-200">lib/parms.ini</code> settings.</p>
-            <div>
+            <p class="text-xs text-slate-400 font-sans">Select <strong class="text-slate-200">Ranges</strong>, <strong class="text-slate-200">Single Days</strong>, or click <strong class="text-cyan-200">Parms</strong> above to isolate specific parameter groups (Static Exits, Dynamic Ratchet/Breakeven/Stagnant, Stop-Loss, Entry Gates, Time Window, Kinematics) and guardrails.</p>
+            <div class="flex flex-wrap items-center justify-center gap-2.5">
+                <button type="button" onclick="openAnalyzeDayParmsPopup()" class="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-cyan-200 border border-slate-700 hover:border-cyan-400/60 text-xs font-semibold transition cursor-pointer inline-flex items-center gap-1.5">
+                    <span>Select Parameters...</span>
+                </button>
                 <button type="button" onclick="runAnalyzeDay()" class="px-4 py-2 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-200 border border-cyan-400/60 text-xs font-bold transition cursor-pointer inline-flex items-center gap-2">
                     <span>Run Overall Analysis</span><span>&rarr;</span>
                 </button>
@@ -1076,7 +1517,7 @@ async function openAnalyzeDayModal() {
     if (toInput && !toInput.value) toInput.value = todayIso;
     _syncTradeAnalyzerActionUi();
     renderTradeAnalyzerLanding();
-    // Fetch available trade dates & overall range bounds for quick presets without showing params prematurely
+    // Fetch available trade dates, bounds, and live parameter catalog
     try {
         const res = await fetch(`/api/analyze-day?list_dates=1&_ts=${Date.now()}`, { cache: 'no-store' });
         const payload = await res.json();
@@ -1084,6 +1525,9 @@ async function openAnalyzeDayModal() {
             const dates = Array.isArray(payload.available_dates) ? payload.available_dates : [];
             _analyzeDayLastDates = dates;
             _analyzeDayOverallBounds = payload.overall_date_bounds || null;
+            if (payload.param_catalog && Array.isArray(payload.param_catalog.groups)) {
+                _analyzeDayParamCatalog = payload.param_catalog;
+            }
             if (_tradeAnalyzerSelectedAction) {
                 const { fromDate, toDate } = _getTradeAnalyzerStagedDates();
                 renderAnalyzeDayQuickDates(dates, fromDate, toDate, _analyzeDayOverallBounds);
@@ -1308,6 +1752,20 @@ function renderAnalyzeDayQuickDates(dates, activeFrom, activeTo, overallBounds) 
         presetHtmlParts.push(presetBtn(`All Trades${tot > 0 ? ' (' + tot + ')' : ''}`, bounds.min_date, bounds.max_date));
     }
 
+    let parmsBtnHtml = '';
+    if (_tradeAnalyzerSelectedAction === 'overall') {
+        const selSet = _getAnalyzeDayActiveSet();
+        const cnts = _getAnalyzeDaySelectionCounts(selSet);
+        const allOn = cnts.selParms === cnts.totParms;
+        const pBtnCls = allOn
+            ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/30 hover:border-cyan-400'
+            : 'border-amber-400/70 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30';
+        const pLabel = allOn
+            ? `Parms (${cnts.selGroups}/${cnts.totGroups} · ≥${_analyzeDayMinKeptPct}%)`
+            : `Parms (${cnts.selParms}/${cnts.totParms} · ≥${_analyzeDayMinKeptPct}%)`;
+        parmsBtnHtml = `<button id="btnOpenAnalyzeDayParmsPopup" type="button" onclick="openAnalyzeDayParmsPopup()" class="px-2 py-0.5 rounded-md border text-[10px] font-semibold transition cursor-pointer inline-flex items-center gap-1 ${pBtnCls}" title="Select which parameter groups, individual lib/parms.ini settings, min-kept-trades floor, and scoring objective to include in Overall Analysis">${escSvg(pLabel)} <span class="text-[9px] opacity-85">&#9662;</span></button>`;
+    }
+
     let dayChipsHtml = '';
     if (Array.isArray(useDates) && useDates.length > 0) {
         const chips = useDates.slice(0, 10).map(d => {
@@ -1323,7 +1781,7 @@ function renderAnalyzeDayQuickDates(dates, activeFrom, activeTo, overallBounds) 
         dayChipsHtml = `<span class="text-slate-700 mx-1">|</span><span class="text-[10px] text-slate-500 uppercase font-bold mr-1">Single Days:</span>${chips}`;
     }
 
-    bar.innerHTML = `<span class="text-[10px] text-slate-500 uppercase font-bold mr-1">Ranges:</span>${presetHtmlParts.join('')}${dayChipsHtml}`;
+    bar.innerHTML = `<span class="text-[10px] text-slate-500 uppercase font-bold mr-1">Ranges:</span>${presetHtmlParts.join('')}${parmsBtnHtml}${dayChipsHtml}`;
 }
 
 async function runAnalyzeDay(explicitFrom, explicitTo) {
@@ -1355,11 +1813,13 @@ async function runAnalyzeDay(explicitFrom, explicitTo) {
     if (_analyzeDayLastDates.length > 0 || _analyzeDayOverallBounds) {
         renderAnalyzeDayQuickDates(_analyzeDayLastDates, fromDate, toDate, _analyzeDayOverallBounds);
     }
+    const selSet = _getAnalyzeDayActiveSet();
+    const cnts = _getAnalyzeDaySelectionCounts(selSet);
     const scopeLabel = fromDate === toDate ? fromDate : `${fromDate} → ${toDate}`;
     if (badge) badge.textContent = scopeLabel;
     _setAnalyzeDayActionsBusy('Analyzing...');
     if (pane) {
-        pane.innerHTML = `<div class="text-xs text-slate-400 text-center py-14 mono">Running Find Best timeline extraction &amp; portfolio parameter synthesis for <strong class="text-amber-300">${escSvg(scopeLabel)}</strong>...</div>`;
+        pane.innerHTML = `<div class="text-xs text-slate-400 text-center py-14 mono">Optimizing <strong class="text-cyan-300">${cnts.selGroups}/${cnts.totGroups} parameter groups (${cnts.selParms}/${cnts.totParms} parms)</strong> for <strong class="text-amber-300">${escSvg(scopeLabel)}</strong> (Min Keep &ge;${_analyzeDayMinKeptPct}%, ${_analyzeDayObjLabel(_analyzeDayObjective)})...</div>`;
     }
     if (_analyzeDayAbortCtrl) {
         try { _analyzeDayAbortCtrl.abort(); } catch (_) {}
@@ -1376,12 +1836,18 @@ async function runAnalyzeDay(explicitFrom, explicitTo) {
     try {
         const fetchOpts = { cache: 'no-store' };
         if (_analyzeDayAbortCtrl) fetchOpts.signal = _analyzeDayAbortCtrl.signal;
-        const url = `/api/analyze-day?from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}&_ts=${Date.now()}`;
+        const parmsParam = cnts.selParms >= cnts.totParms
+            ? 'all'
+            : (cnts.selParms === 0 ? 'none' : Array.from(selSet).join(','));
+        const url = `/api/analyze-day?from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}&parms=${encodeURIComponent(parmsParam)}&min_kept_pct=${encodeURIComponent(String(_analyzeDayMinKeptPct))}&objective=${encodeURIComponent(_analyzeDayObjective)}&_ts=${Date.now()}`;
         const res = await fetch(url, fetchOpts);
         const payload = await res.json();
         if (reqSeq !== _analyzeDayReqSeq) return;
         if (res.ok && payload && payload.status === 'ok') {
             latestAnalyzeDay = payload;
+            if (payload.param_catalog && Array.isArray(payload.param_catalog.groups)) {
+                _analyzeDayParamCatalog = payload.param_catalog;
+            }
             if (payload.overall_date_bounds) _analyzeDayOverallBounds = payload.overall_date_bounds;
             const normFrom = payload.from_date || fromDate;
             const normTo = payload.to_date || toDate;
@@ -1698,6 +2164,66 @@ function renderAnalyzeDayModal() {
     const peakDol = sum.theoretical_peak_pnl_dollars;
     const multiDayCount = Number(sum.multiday_trade_count || 0);
 
+    const aCfg = d.analysis_config || {};
+    const gfList = Array.isArray(d.group_feedback) ? d.group_feedback : [];
+    const eoBench = d.exits_only_benchmark || null;
+    const mfeDiag = d.mfe_diagnostic || null;
+
+    const minKeepCount = Number(aCfg.min_kept_count || 0);
+    const minKeepPctVal = aCfg.min_kept_pct != null ? Number(aCfg.min_kept_pct) : _analyzeDayMinKeptPct;
+    const objName = _analyzeDayObjLabel(aCfg.objective || _analyzeDayObjective);
+    const selParmCnt = Number(aCfg.selected_count != null ? aCfg.selected_count : _getAnalyzeDayActiveSet().size);
+    const totParmCnt = Number(aCfg.total_count || _getAllAnalyzeDayParmKeys().length);
+    const simKeptCnt = Number(sum.simulated_kept_count != null ? sum.simulated_kept_count : trades.length);
+    const simSkipCnt = Number(sum.simulated_skipped_count || 0);
+
+    const groupChipsHtml = gfList.map(g => {
+        if (!g.enabled) {
+            return `<span class="px-2 py-0.5 rounded bg-slate-900/70 border border-slate-800 text-slate-500 text-[10px]" title="${escSvg(g.label)}: Locked at baseline (${escSvg(g.readiness)})">🔒 ${escSvg(g.short_label)} (0/${g.total_count})</span>`;
+        }
+        const chipCls = g.solo_improved
+            ? 'bg-emerald-950/35 border-emerald-500/45 text-emerald-200'
+            : 'bg-cyan-950/25 border-cyan-500/35 text-cyan-200';
+        const deltaTxt = g.solo_improved
+            ? ` Solo ${fmtDol(g.solo_delta_vs_actual_dollars)}`
+            : ' Tied';
+        return `<span class="px-2 py-0.5 rounded border text-[10px] ${chipCls}" title="${escSvg(g.label)} (${g.selected_count}/${g.total_count} selected) · ${escSvg(g.readiness)} · Solo result: ${fmtDol(g.solo_pnl_dollars)} (${g.solo_kept_count}/${trades.length} kept)">${g.solo_improved ? '✓' : '●'} ${escSvg(g.short_label)} (${g.selected_count}/${g.total_count})${g.synth_changed_count > 0 ? ` · <strong class="text-amber-300">${g.synth_changed_count} chg</strong>` : ''}<span class="opacity-75">${escSvg(deltaTxt)}</span></span>`;
+    }).join('');
+
+    const selectionSummaryCardHtml = `
+        <div class="rounded-xl bg-slate-950/75 border border-cyan-500/30 p-3.5 mono space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span class="font-bold uppercase tracking-wider text-cyan-300">Parameter Selection &amp; Attribution Feedback</span>
+                    <span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-200 text-[10px]">${selParmCnt}/${totParmCnt} Parms Active</span>
+                    <span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-200 text-[10px]">Min Keep: &ge;${minKeepPctVal}% (${minKeepCount}/${trades.length})</span>
+                    <span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-200 text-[10px]">Obj: ${escSvg(objName)}</span>
+                </div>
+                <button type="button" onclick="openAnalyzeDayParmsPopup()" class="px-2.5 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/40 text-[10.5px] font-semibold transition cursor-pointer">&#9881; Edit Parameters &amp; Guardrails</button>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">${groupChipsHtml}</div>
+            ${mfeDiag ? `
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-2 pt-1.5 border-t border-slate-800/80 text-[10.5px]">
+                    <div class="rounded-lg bg-slate-900/70 border border-slate-800 px-3 py-2">
+                        <div class="text-[9.5px] uppercase text-emerald-300 font-bold">Green-Peak Giveback (Exit Opportunity)</div>
+                        <div class="text-slate-200 mt-0.5"><strong>${Number(mfeDiag.green_peak_giveback_count || 0)}</strong>/${trades.length} trades peaked &ge;+2% then gave back <strong class="text-amber-300">${fmtDol(mfeDiag.green_peak_giveback_dollars)}</strong></div>
+                        <div class="text-[9.5px] text-slate-400">Targeted by Static Exits, Ratchet &amp; Breakeven</div>
+                    </div>
+                    <div class="rounded-lg bg-slate-900/70 border border-slate-800 px-3 py-2">
+                        <div class="text-[9.5px] uppercase text-rose-300 font-bold">Never-Green Entries (Filter / Stop Opportunity)</div>
+                        <div class="text-slate-200 mt-0.5"><strong>${Number(mfeDiag.never_green_count || 0)}</strong>/${trades.length} trades never cleared +2% (<strong class="text-rose-300">${fmtDol(mfeDiag.never_green_loss_dollars)}</strong>)</div>
+                        <div class="text-[9.5px] text-slate-400">Targeted by Entry Gates, Time Window &amp; Stop-Loss</div>
+                    </div>
+                    <div class="rounded-lg bg-slate-900/70 border border-slate-800 px-3 py-2">
+                        <div class="text-[9.5px] uppercase text-cyan-300 font-bold">Exits-Only Benchmark (0 Skips · ${eoBench ? eoBench.kept_count : trades.length}/${trades.length} Kept)</div>
+                        <div class="text-slate-200 mt-0.5">${eoBench ? `<strong class="${valCls(eoBench.pnl_dollars)}">${fmtDol(eoBench.pnl_dollars)}</strong> (<span class="${valCls(eoBench.delta_dollars)}">${fmtDol(eoBench.delta_dollars)}</span> vs Actual · ${eoBench.wins}W/${eoBench.losses}L)` : '--'}</div>
+                        <div class="text-[9.5px] text-slate-400">${eoBench && eoBench.improved ? `${eoBench.changed_count} exit parm${eoBench.changed_count === 1 ? '' : 's'} lifted all-trade P/L` : `Baseline replay: ${fmtDol(sum.baseline_original_parms_pnl_dollars)}`}</div>
+                    </div>
+                </div>
+            ` : ''}
+        </div>
+    `;
+
     const kpiHtml = `
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mono">
             <div class="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
@@ -1713,7 +2239,7 @@ function renderAnalyzeDayModal() {
                 <div class="text-2xl font-extrabold mt-1 ${valCls(simDol)}">${fmtDol(simDol)}</div>
                 <div class="text-[11px] mt-0.5 flex items-center justify-between text-slate-400">
                     <span class="${valCls(sum.simulated_pnl_pct)} font-semibold">${fmtPct(sum.simulated_pnl_pct)}</span>
-                    <span>${sum.simulated_wins || 0}W / ${sum.simulated_losses || 0}L (${Number(sum.simulated_win_rate_pct || 0).toFixed(0)}%)</span>
+                    <span>${simKeptCnt}/${trades.length} kept (${sum.simulated_wins || 0}W/${sum.simulated_losses || 0}L${simSkipCnt > 0 ? `, ${simSkipCnt} skip` : ''})</span>
                 </div>
             </div>
             <div class="rounded-xl bg-slate-950/70 border ${impDol > 0 ? 'border-emerald-500/40' : 'border-slate-800'} p-3.5">
@@ -1756,44 +2282,53 @@ function renderAnalyzeDayModal() {
         `
         : `
             <div class="rounded-xl bg-amber-950/25 border border-amber-500/35 px-3.5 py-2 mono text-[11px] text-amber-200/95">
-                <strong>Historical Parms Notice:</strong> ${covRecorded === 0 ? `None of the ${covTotal} trade${covTotal === 1 ? '' : 's'} ${scopePhrase} recorded a <code class="text-amber-300">parms.ini</code> snapshot at trade time (pre-v0.1.33)` : `Only ${covRecorded} of ${covTotal} trades ${scopePhrase} recorded a <code class="text-amber-300">parms.ini</code> snapshot`}. Baseline diff is compared against your <strong>current</strong> <code class="text-amber-300">lib/parms.ini</code>; changes are only recommended if they strictly beat Actual Combined P/L (${fmtDol(actDol)}). New trades automatically snapshot the redacted full <code class="text-amber-300">lib/parms.ini</code> in <code class="text-amber-300">logs/parms_snapshots/</code>.
+                <strong>Historical Parms Notice:</strong> ${covRecorded === 0 ? `None of the ${covTotal} trade${covTotal === 1 ? '' : 's'} ${scopePhrase} recorded a <code class="text-amber-300">parms.ini</code> snapshot at trade time (pre-v0.1.33)` : `Only ${covRecorded} of ${covTotal} trades ${scopePhrase} recorded a <code class="text-amber-300">parms.ini</code> snapshot`}. Baseline diff is compared against your <strong>current</strong> <code class="text-amber-300">lib/parms.ini</code>; changes are only recommended if they strictly beat Actual Combined P/L (${fmtDol(actDol)}).
             </div>
         `;
 
     let parmsHtml = '';
     if (changed.length === 0) {
         const baseReplayDiffers = sum.baseline_original_parms_pnl_dollars != null && Math.abs(Number(sum.baseline_original_parms_pnl_dollars) - actDol) > 0.01;
-        const noChangeDetail = noImp
-            ? `No single <code class="text-slate-200">lib/parms.ini</code> rule combination strictly beat the Actual Combined P/L (${fmtDol(actDol)}) across all ${trades.length} contract${trades.length === 1 ? '' : 's'} ${scopePhrase}.`
-            : `Your ${escSvg(refLabel)} settings already achieved the highest simulated combined P/L across all trades ${scopePhrase}.`;
+        const noChangeDetail = selParmCnt === 0
+            ? 'Zero parameters were selected for tuning — replaying Recorded/Current baseline settings unchanged.'
+            : (noImp
+                ? `No valid combination across your <strong class="text-cyan-200">${selParmCnt}/${totParmCnt} selected parameters</strong> (keeping &ge;${minKeepCount}/${trades.length} trades) beat Actual Combined P/L (${fmtDol(actDol)}) ${scopePhrase}.`
+                : `Your ${escSvg(refLabel)} settings already achieved the highest P/L across the selected parameter scope.`);
         const replayNote = baseReplayDiffers
-            ? `<div class="text-slate-500 text-[10.5px] mt-1">Note: Replaying these trades under ${escSvg(refLabel)} yields ${fmtDol(sum.baseline_original_parms_pnl_dollars)}${covStatus !== 'all_recorded' ? ' (historical settings active during these trades were not recorded)' : ''}. No changes are suggested unless a unified rule set strictly beats Actual Combined P/L.</div>`
+            ? `<div class="text-slate-400 text-[10.5px] mt-1">Baseline deterministic replay yields <strong class="text-slate-200">${fmtDol(sum.baseline_original_parms_pnl_dollars)}</strong> vs Actual ${fmtDol(actDol)}${minKeepCount > 0 && actDol < 0 ? ' · Lowering <strong>Min Keep %</strong> or inspecting solo groups below shows which filters/exits isolate the losers.' : '.'}</div>`
             : '';
         parmsHtml = `
-            <div class="rounded-xl bg-emerald-950/25 border border-emerald-500/35 p-4 mono text-xs flex items-center justify-between gap-3">
+            <div class="rounded-xl bg-emerald-950/25 border border-emerald-500/35 p-4 mono text-xs flex flex-wrap items-center justify-between gap-3">
                 <div>
                     <div class="font-bold text-emerald-300">No lib/parms.ini Changes Recommended</div>
                     <div class="text-slate-300 text-[11px] mt-0.5">${noChangeDetail}</div>
                     ${replayNote}
                 </div>
+                <button type="button" onclick="openAnalyzeDayParmsPopup()" class="px-3 py-1.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/40 text-[11px] font-semibold transition cursor-pointer shrink-0">Adjust Parameters &amp; Min Keep % &rarr;</button>
             </div>
         `;
     } else {
-        const parmRows = changed.map(c => `
+        const parmRows = changed.map(c => {
+            const marg = c.marginal_delta_dollars != null ? Number(c.marginal_delta_dollars) : null;
+            const trAff = c.trades_affected != null ? Number(c.trades_affected) : null;
+            return `
             <tr class="border-b border-slate-800/60 hover:bg-slate-900/60">
                 <td class="px-3 py-2 text-indigo-300 font-semibold whitespace-nowrap">[${escSvg(c.section)}]</td>
                 <td class="px-3 py-2 text-white font-bold whitespace-nowrap">${escSvg(c.key)}</td>
                 <td class="px-3 py-2 text-right text-slate-400 line-through whitespace-nowrap">${escSvg(fmtVal(c.original))}</td>
                 <td class="px-3 py-2 text-right text-amber-300 font-extrabold whitespace-nowrap">${escSvg(fmtVal(c.recommended))}</td>
+                <td class="px-3 py-2 text-right text-cyan-200 whitespace-nowrap">${trAff != null ? `${trAff} tr` : '--'}</td>
+                <td class="px-3 py-2 text-right font-bold ${valCls(marg)} whitespace-nowrap" title="Leave-one-out P/L contribution of this single parameter">${marg != null ? fmtDol(marg) : '--'}</td>
                 <td class="px-3 py-2 text-slate-400 text-[10.5px]">${escSvg(c.reason || '')}</td>
             </tr>
-        `).join('');
+        `;
+        }).join('');
         parmsHtml = `
             <div class="grid grid-cols-1 lg:grid-cols-12 gap-3 mono">
                 <div class="lg:col-span-8 rounded-xl bg-slate-950/70 border border-amber-500/35 overflow-hidden">
-                    <div class="px-3.5 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+                    <div class="px-3.5 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2">
                         <span class="text-[11px] font-bold uppercase tracking-wider text-amber-300">Synthesized lib/parms.ini Updates (${changed.length} Changed From ${escSvg(refLabel)})</span>
-                        <span class="text-[10px] text-slate-400">Best overall profit across ${isRange ? 'date range' : 'day'}</span>
+                        <span class="text-[10px] text-slate-400">Trades &amp; leave-one-out Marginal &Delta; shown</span>
                     </div>
                     <div class="overflow-x-auto">
                         <table class="w-full text-left border-collapse text-[11px]">
@@ -1803,7 +2338,9 @@ function renderAnalyzeDayModal() {
                                     <th class="px-3 py-2">Parameter</th>
                                     <th class="px-3 py-2 text-right">${escSvg(refLabel)}</th>
                                     <th class="px-3 py-2 text-right">Recommended</th>
-                                    <th class="px-3 py-2">Impact</th>
+                                    <th class="px-3 py-2 text-right">Impacted</th>
+                                    <th class="px-3 py-2 text-right">Marginal &Delta;</th>
+                                    <th class="px-3 py-2">Description</th>
                                 </tr>
                             </thead>
                             <tbody>${parmRows}</tbody>
@@ -1816,6 +2353,53 @@ function renderAnalyzeDayModal() {
                         <button id="btnCopyAnalyzeDayIni" type="button" onclick="copyAnalyzeDayIniSnippet()" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">Copy INI</button>
                     </div>
                     <pre class="p-3 text-[11px] text-emerald-300 overflow-x-auto flex-1 leading-relaxed whitespace-pre">${escSvg(d.changed_ini_snippet || '')}</pre>
+                </div>
+            </div>
+        `;
+    }
+
+    let groupFeedbackTableHtml = '';
+    if (gfList.length > 0) {
+        const gfRows = gfList.map(g => {
+            const stBadge = !g.enabled
+                ? '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 text-[9.5px]">LOCKED</span>'
+                : (g.solo_improved
+                    ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9.5px] font-bold">IMPROVED SOLO</span>'
+                    : '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-200 border border-slate-700 text-[9.5px]">TIED BASELINE</span>');
+            const soloMoves = Array.isArray(g.solo_changed_keys) && g.solo_changed_keys.length > 0
+                ? escSvg(g.solo_changed_keys.join(', '))
+                : (g.enabled ? '<span class="text-slate-500">No solo lift over baseline</span>' : '<span class="text-slate-500">Excluded from optimization</span>');
+            return `
+                <tr class="border-b border-slate-800/50 hover:bg-slate-900/60">
+                    <td class="px-3 py-1.5 font-bold text-white whitespace-nowrap">${escSvg(g.label)} <span class="text-[10px] text-slate-400 font-normal">(${g.selected_count}/${g.total_count})</span></td>
+                    <td class="px-3 py-1.5 whitespace-nowrap">${stBadge}</td>
+                    <td class="px-3 py-1.5 text-slate-400 text-[10px] whitespace-nowrap">${escSvg(g.readiness || '--')}</td>
+                    <td class="px-3 py-1.5 text-right font-semibold ${valCls(g.solo_pnl_dollars)} whitespace-nowrap">${fmtDol(g.solo_pnl_dollars)} <span class="text-[10px] text-slate-400">(${g.solo_kept_count}/${trades.length})</span></td>
+                    <td class="px-3 py-1.5 text-right font-bold ${valCls(g.solo_delta_vs_actual_dollars)} whitespace-nowrap">${fmtDol(g.solo_delta_vs_actual_dollars)}</td>
+                    <td class="px-3 py-1.5 text-[10px] text-amber-200/90">${soloMoves}${g.synth_changed_count > 0 ? ` <span class="ml-1 px-1 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-500/40 text-[9px] font-bold">${g.synth_changed_count} in Final</span>` : ''}</td>
+                </tr>
+            `;
+        }).join('');
+        groupFeedbackTableHtml = `
+            <div class="rounded-xl bg-slate-950/60 border border-slate-800 overflow-hidden mono text-[11px]">
+                <div class="px-3.5 py-2 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                    <span class="text-[10.5px] font-bold uppercase text-cyan-300">Parameter Group Impact Breakdown (Solo-Group Attribution &amp; Telemetry Readiness)</span>
+                    <span class="text-[10px] text-slate-500">Tests each selected group isolated by itself against Actual Combined P/L (${fmtDol(actDol)})</span>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left border-collapse">
+                        <thead class="bg-slate-950/80 text-[9.5px] uppercase text-slate-400 border-b border-slate-800">
+                            <tr>
+                                <th class="px-3 py-1.5">Parameter Group</th>
+                                <th class="px-3 py-1.5">Solo Status</th>
+                                <th class="px-3 py-1.5">Telemetry Readiness</th>
+                                <th class="px-3 py-1.5 text-right">Solo P/L (Kept)</th>
+                                <th class="px-3 py-1.5 text-right">Solo &Delta; vs Actual</th>
+                                <th class="px-3 py-1.5">Top Solo Parameters / Contribution</th>
+                            </tr>
+                        </thead>
+                        <tbody>${gfRows}</tbody>
+                    </table>
                 </div>
             </div>
         `;
@@ -1873,8 +2457,18 @@ function renderAnalyzeDayModal() {
             trigBadge = '<span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[9.5px] font-bold">SKIPPED (NASDAQ)</span>';
         } else if (t.simulated_trigger === 'filtered_rsi_30d') {
             trigBadge = '<span class="px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 border border-violet-500/40 text-[9.5px] font-bold">SKIPPED (30D RSI)</span>';
+        } else if (t.simulated_trigger === 'filtered_window') {
+            trigBadge = '<span class="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-[9.5px] font-bold">SKIPPED (WINDOW)</span>';
         } else if (t.simulated_trigger === 'filtered_spread' || isSkipped) {
             trigBadge = '<span class="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 text-[9.5px] font-bold">SKIPPED (SPREAD)</span>';
+        } else if (t.simulated_trigger === 'dynamic_ratchet') {
+            trigBadge = '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9.5px] font-bold">dynamic_ratchet</span>';
+        } else if (t.simulated_trigger === 'dynamic_breakeven') {
+            trigBadge = '<span class="px-1.5 py-0.5 rounded bg-teal-500/20 text-teal-300 border border-teal-500/40 text-[9.5px] font-bold">dynamic_breakeven</span>';
+        } else if (t.simulated_trigger === 'stagnant_exit') {
+            trigBadge = '<span class="px-1.5 py-0.5 rounded bg-slate-700/70 text-slate-200 border border-slate-500/50 text-[9.5px] font-bold">stagnant_exit</span>';
+        } else if (t.simulated_trigger === 'eod_flatten') {
+            trigBadge = '<span class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-200 border border-sky-500/40 text-[9.5px] font-bold">eod_flatten</span>';
         } else if (t.simulated_trigger === 'actual_close') {
             trigBadge = '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 text-[9.5px]">actual_close</span>';
         } else {
@@ -1901,7 +2495,7 @@ function renderAnalyzeDayModal() {
     const tel = d.telemetry_coverage || {};
     const telTot = Number(tel.total_trades || trades.length);
     const telNote = telTot > 0
-        ? ` · Coverage: NASDAQ ${Number(tel.nasdaq_count || 0)}/${telTot}, 30D RSI ${Number(tel.rsi_30d_count || 0)}/${telTot}, Spread ${Number(tel.spread_count || 0)}/${telTot}, Smooth ${Number(tel.smooth_series_count || 0)}/${telTot}`
+        ? ` · Coverage: NASDAQ ${Number(tel.nasdaq_count || 0)}/${telTot}, 30D RSI ${Number(tel.rsi_30d_count || 0)}/${telTot}, Spread ${Number(tel.spread_count || 0)}/${telTot}, Smooth ${Number(tel.smooth_series_count || 0)}/${telTot}, ET Span ${tel.time_span_et || '--'}`
         : '';
 
     const tradesTableHtml = `
@@ -1931,7 +2525,7 @@ function renderAnalyzeDayModal() {
         </div>
     `;
 
-    pane.innerHTML = provenanceBannerHtml + kpiHtml + parmsHtml + dailyBreakdownHtml + tradesTableHtml;
+    pane.innerHTML = provenanceBannerHtml + selectionSummaryCardHtml + kpiHtml + parmsHtml + groupFeedbackTableHtml + dailyBreakdownHtml + tradesTableHtml;
 }
 
 function _spreadRatchetBadgeYs(items, minY, maxY, minGap) {
@@ -7097,6 +7691,11 @@ document.addEventListener('keydown', (e) => {
             if (typeof closeDynamicExitRulesModal === 'function') closeDynamicExitRulesModal();
             return;
         }
+        const contractParmsModal = document.getElementById('contractParmsModal');
+        if (contractParmsModal && !contractParmsModal.classList.contains('hidden')) {
+            if (typeof closeContractParmsModal === 'function') closeContractParmsModal();
+            return;
+        }
         const findBestModal = document.getElementById('findBestModal');
         if (findBestModal && !findBestModal.classList.contains('hidden')) {
             closeFindBestModal();
@@ -7105,6 +7704,11 @@ document.addEventListener('keydown', (e) => {
         const logDetailsModal = document.getElementById('optionLogDetailsModal');
         if (logDetailsModal && !logDetailsModal.classList.contains('hidden')) {
             closeOptionLogDetailsModal();
+            return;
+        }
+        const parmsSelectModal = document.getElementById('analyzeDayParmsSelectModal');
+        if (parmsSelectModal && !parmsSelectModal.classList.contains('hidden')) {
+            closeAnalyzeDayParmsPopup();
             return;
         }
         const ratchetScopeModal = document.getElementById('analyzeRatchetScopeModal');

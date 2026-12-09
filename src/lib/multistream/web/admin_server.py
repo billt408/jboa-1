@@ -39,6 +39,7 @@ from lib.multistream.analytics import (
     analyze_option_chain_strikes,
     build_kinematics_snapshot_data,
     build_symbol_kinematics_history,
+    read_latest_buy_decisions_by_symbol,
     read_option_analysis_logs,
     read_option_trade_log_details,
 )
@@ -640,6 +641,10 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     "__NASDAQ_SYMBOL__",
                     str(_cfg.NASDAQ_SYMBOL or "QQQ"),
                 )
+                .replace(
+                    "__OPTION_BUY_RSI_LOW__",
+                    f"{float(_cfg.OPTION_CHAIN_RSI_LOW):.2f}",
+                )
             )
             for _k, _v in owner_vars.items():
                 html = html.replace(_k, _v)
@@ -689,9 +694,33 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 hist_limit = max(2, min(_cfg.KINEMATICS_HISTORY_MAX_BARS, int(raw_limit)))
             except (TypeError, ValueError):
                 hist_limit = 20
+            inc_live = str(request.args.get("include_live_ticks") or "").strip().lower() in {
+                "1", "true", "yes", "on", "5s"
+            }
+            inc_cand_logs = str(request.args.get("include_candidate_logs") or "").strip().lower() in {
+                "1", "true", "yes", "on"
+            }
             snap = build_kinematics_snapshot_data(
-                self.coordinator, history_limit=hist_limit
+                self.coordinator,
+                history_limit=hist_limit,
+                include_live_ticks=inc_live,
             )
+            if inc_cand_logs:
+                rsi_low = float(_cfg.OPTION_CHAIN_RSI_LOW)
+                cand_syms = set()
+                for row in (snap.get("consolidated_symbols") or []):
+                    r_val = row.get("rsi")
+                    if r_val is not None and float(r_val) <= rsi_low and row.get("symbol"):
+                        cand_syms.add(str(row["symbol"]).strip().upper())
+                for row in (snap.get("instruments") or []):
+                    r_val = row.get("rsi")
+                    if r_val is not None and float(r_val) <= rsi_low and row.get("symbol"):
+                        cand_syms.add(str(row["symbol"]).strip().upper())
+                try:
+                    buy_res = read_latest_buy_decisions_by_symbol(symbols=cand_syms)
+                    snap["latest_buy_decisions"] = buy_res.get("entries") or {}
+                except Exception:
+                    snap["latest_buy_decisions"] = {}
             return jsonify(status="ok", run_id=_get_run_id(), **snap), 200
 
         @app.get("/api/kinematics/history")
@@ -704,8 +733,14 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 hist_limit = max(2, min(_cfg.KINEMATICS_HISTORY_MAX_BARS, int(raw_limit)))
             except (TypeError, ValueError):
                 hist_limit = _cfg.KINEMATICS_HISTORY_MAX_BARS
+            inc_live = str(request.args.get("include_live_ticks") or "").strip().lower() in {
+                "1", "true", "yes", "on", "5s"
+            }
             payload = build_symbol_kinematics_history(
-                self.coordinator, symbol, history_limit=hist_limit
+                self.coordinator,
+                symbol,
+                history_limit=hist_limit,
+                include_live_ticks=inc_live,
             )
             return jsonify(status="ok", run_id=_get_run_id(), **payload), 200
 
@@ -825,6 +860,20 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 200,
             )
 
+        @app.get("/api/option-logs/latest-buy")
+        def get_latest_buy_decisions_by_symbol():
+            raw_syms = str(request.args.get("symbols") or "").strip()
+            syms = (
+                [s.strip().upper() for s in raw_syms.split(",") if s.strip()]
+                if raw_syms
+                else None
+            )
+            try:
+                payload = read_latest_buy_decisions_by_symbol(symbols=syms)
+            except Exception as exc:
+                return jsonify(status="error", message=str(exc)), 500
+            return jsonify(status="ok", run_id=_get_run_id(), **payload), 200
+
         @app.get("/api/option-log-details")
         def get_option_log_details():
             sym = (request.args.get("symbol") or "").strip().upper()
@@ -933,12 +982,19 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     "true",
                     "yes",
                 }
+                raw_parms = request.args.get("parms")
+                raw_min_kept = request.args.get("min_kept_pct")
+                min_kept_v = float(raw_min_kept) if raw_min_kept not in (None, "") else 40.0
+                raw_obj = str(request.args.get("objective") or "total_pnl").strip().lower()
                 result = analyze_day_trades(
                     coordinator=self.coordinator,
                     date_str=raw_date,
                     from_date_str=raw_from,
                     to_date_str=raw_to,
                     list_dates_only=list_only,
+                    selected_parms=raw_parms,
+                    min_kept_pct=min_kept_v,
+                    objective=raw_obj,
                 )
                 return jsonify(status="ok", run_id=_get_run_id(), **result), 200
             except ValueError as exc:

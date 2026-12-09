@@ -885,7 +885,7 @@ def analyze_option_chain_strikes(
             # Actual exit horizon
             act_px = None
             if sold_min is not None:
-                if matched_con == con and tr.get("exit_price") and tr["exit_price"] > 0:
+                if matched_con == con and tr.get("exit_price") is not None and tr["exit_price"] >= 0:
                     act_px = float(tr["exit_price"])
                 else:
                     act_px = _lookup_bar_near(con_bars, sold_min)
@@ -1817,6 +1817,11 @@ def analyze_findbest_contract(
                     v_sp = _opt_safe_float(kin_s["smooth_period"], None)
                     if v_sp is not None and v_sp >= 2:
                         recorded_snap["smooth_period"] = int(round(v_sp))
+                ob_s = secs.get("option_buyer") if isinstance(secs.get("option_buyer"), dict) else {}
+                if "entry_window_start_et" not in recorded_snap and "entry_window_start_et" in ob_s:
+                    recorded_snap["entry_window_start_et"] = str(ob_s["entry_window_start_et"] or "").strip()
+                if "entry_window_end_et" not in recorded_snap and "entry_window_end_et" in ob_s:
+                    recorded_snap["entry_window_end_et"] = str(ob_s["entry_window_end_et"] or "").strip()
     if recorded_snap is not None:
         effective_params = dict(live_params)
         effective_params.update(recorded_snap)

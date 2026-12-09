@@ -7,6 +7,87 @@
 #   [vX.Y.Z] YYYY-MM-DD
 #   relative/path/to/file
 
+[v0.1.154] 2026-12-09
+multiStreamRSI.py
+lib/multistream/analytics/day_analysis.py
+lib/multistream/templates/static/analytics_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.153] 2026-12-08
+multiStreamRSI.py
+lib/multistream/parms_snapshots.py
+lib/multistream/analytics/__init__.py
+lib/multistream/analytics/strike_analysis.py
+lib/multistream/analytics/day_analysis.py
+lib/multistream/web/admin_server.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/analytics_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CONFIGURATION_AND_API_REFERENCE.md
+docs/CHANGELOG.md
+
+[v0.1.152] 2026-12-08
+multiStreamRSI.py
+lib/multistream/templates/static/app.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.151] 2026-12-08
+multiStreamRSI.py
+lib/multistream/analytics/__init__.py
+lib/multistream/analytics/option_logs.py
+lib/multistream/analytics/kinematics_snapshot.py
+lib/multistream/web/admin_server.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/app.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.150] 2026-12-08
+multiStreamRSI.py
+lib/multistream/templates/static/trade_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.149] 2026-12-08
+multiStreamRSI.py
+lib/multistream/engine/coordinator.py
+lib/multistream/engine/providers.py
+lib/multistream/analytics/kinematics_snapshot.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/app.js
+lib/multistream/templates/static/charts.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.148] 2026-12-08
+multiStreamRSI.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/trade_modals.js
+lib/multistream/templates/static/analytics_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.147] 2026-12-08
+multiStreamRSI.py
+lib/multistream/trackers/history_tracker.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/app.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.146] 2026-12-08
+multiStreamRSI.py
+lib/multistream/indicators.py
+lib/multistream/analytics/kinematics_snapshot.py
+lib/multistream/web/admin_server.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/app.js
+lib/multistream/templates/static/charts.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
 [v0.1.145] 2026-12-08
 multiStreamRSI.py
 lib/multistream/http_pool.py

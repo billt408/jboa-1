@@ -1255,11 +1255,33 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
         return true;
     };
 
+    const _matchesOptionLogExactSymbol = (e, targetSym) => {
+        const recSym = String((e && e.symbol) || '').trim().toUpperCase();
+        const recSymCompact = recSym.replace(/\s+/g, '');
+        if (recSym === targetSym || recSymCompact === targetSym) return true;
+        const tlen = targetSym.length;
+        if (recSymCompact.startsWith(targetSym) && recSymCompact.length > tlen && /^\d$/.test(recSymCompact[tlen])) {
+            return true;
+        }
+        const recCtCompact = String((e && e.contract) || '').trim().toUpperCase().replace(/\s+/g, '');
+        if ((!recSym || recSym === 'NONE' || recSym === 'N/A' || recSym === '--') && recCtCompact) {
+            if (recCtCompact === targetSym || (recCtCompact.startsWith(targetSym) && recCtCompact.length > tlen && /^\d$/.test(recCtCompact[tlen]))) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    const qIsSingleAlphaSym = q.length === 1 && /^[A-Z]$/.test(q);
     const searchMatched = allEntries.filter(e => {
         if (!matchesTimeFilter(e)) return false;
         if (q) {
-            const hay = `${e.symbol || ''} ${e.contract || ''} ${e.provider || ''} ${e.reason || ''} ${e.event || ''}`.toUpperCase();
-            if (!hay.includes(q)) return false;
+            if (qIsSingleAlphaSym) {
+                if (!_matchesOptionLogExactSymbol(e, q)) return false;
+            } else {
+                const hay = `${e.symbol || ''} ${e.contract || ''} ${e.provider || ''} ${e.reason || ''} ${e.event || ''}`.toUpperCase();
+                if (!hay.includes(q)) return false;
+            }
         }
         return true;
     });
@@ -1673,6 +1695,46 @@ function setContractWorkspaceLedgerTab(tab) {
     renderContractWorkspaceLedger();
 }
 
+function _buildContractLedgerInspectDropdown(mode, key, vizFocusKey, menuId) {
+    const safeMode = escSvg(mode || 'buyer');
+    const safeKey = escSvg(key || '');
+    const safeVizFocus = escSvg(vizFocusKey || '');
+    const safeId = escSvg(menuId || '');
+    const isOpen = (typeof _openActionMenuId === 'string' && _openActionMenuId === menuId);
+    return `
+        <div class="relative inline-block text-left shrink-0" data-action-menu-wrap="${safeId}" onclick="event.stopPropagation()">
+            <button type="button" onclick="toggleActionMenu('${safeId}', event)" aria-haspopup="menu" aria-expanded="${isOpen ? 'true' : 'false'}" class="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 hover:border-cyan-500/50 text-xs font-semibold transition inline-flex items-center gap-2 whitespace-nowrap shadow-sm cursor-pointer">
+                <svg class="w-3.5 h-3.5 text-cyan-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h7" /></svg>
+                <span>Inspect Actions</span>
+                <span class="text-[10px] text-cyan-300">&#9662;</span>
+            </button>
+            <div id="${safeId}" data-action-menu data-action-menu-float="true" role="menu" class="${isOpen ? '' : 'hidden '}w-52 rounded-xl bg-slate-950 border border-slate-700/90 shadow-2xl shadow-black/80 py-1.5 z-[120] text-xs text-left">
+                <button type="button" role="menuitem" onclick="event.stopPropagation(); closeAllActionMenus(); openOptionDrilldown('${safeMode}', '${safeKey}')" class="w-full text-left px-3.5 py-2 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer" title="Open Option Chart &amp; minute-by-minute drilldown">
+                    <span class="flex items-center gap-2">
+                        <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" /></svg>
+                        <span>Chart</span>
+                    </span>
+                    <span class="text-[10px] mono text-slate-500 shrink-0">drilldown</span>
+                </button>
+                <button type="button" role="menuitem" onclick="event.stopPropagation(); closeAllActionMenus(); openContractParmsModal('${safeMode}', '${safeKey}')" class="w-full text-left px-3.5 py-2 text-indigo-300 hover:bg-indigo-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer" title="Inspect recorded At-Trade vs. Active parms.ini parameters">
+                    <span class="flex items-center gap-2">
+                        <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" /></svg>
+                        <span>Parms</span>
+                    </span>
+                    <span class="text-[10px] mono text-slate-500 shrink-0">parms.ini</span>
+                </button>
+                <button type="button" role="menuitem" onclick="event.stopPropagation(); closeAllActionMenus(); openDynamicExitRulesModal('${safeVizFocus}')" class="w-full text-left px-3.5 py-2 text-emerald-300 hover:bg-emerald-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer" title="Visualize Trade in Dynamic Exit Rules &amp; Tier 0-5 map">
+                    <span class="flex items-center gap-2">
+                        <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z" /></svg>
+                        <span>Visualize Trades</span>
+                    </span>
+                    <span class="text-[10px] mono text-slate-500 shrink-0">Tier 0-5</span>
+                </button>
+            </div>
+        </div>
+    `;
+}
+
 function renderContractWorkspaceLedger() {
     const body = document.getElementById('wsContractLedgerBody');
     const tabOpen = document.getElementById('wsContractTabOpen');
@@ -1714,9 +1776,15 @@ function renderContractWorkspaceLedger() {
         return;
     }
 
-    const rowsHtml = items.map(c => {
+    const seenMenuIds = Object.create(null);
+    const rowsHtml = items.map((c, idx) => {
         const key = isOpenTab ? c.contract : c.trade_id;
         const mode = isOpenTab ? 'buyer' : 'seller';
+        const vizFocusKey = isOpenTab ? (`open:${c.contract}`) : (`closed:${c.trade_id || c.contract}`);
+        const baseId = `wsContractInspectMenu_${mode}_${String(key || idx).replace(/[^A-Za-z0-9_-]/g, '_')}`;
+        const dupCount = (seenMenuIds[baseId] || 0) + 1;
+        seenMenuIds[baseId] = dupCount;
+        const menuId = dupCount > 1 ? `${baseId}_${dupCount}` : baseId;
         const entryP = safeNum(c.entry_price) ?? 0;
         const exitOrCur = safeNum(isOpenTab ? c.current_price : c.exit_price) ?? 0;
         const pnlD = safeNum(isOpenTab ? c.pnl_dollars : c.total_pnl_dollars) ?? 0;
@@ -1745,10 +1813,7 @@ function renderContractWorkspaceLedger() {
                 </td>
                 <td class="px-3 py-2.5 text-[11px] mono text-slate-300 max-w-xs truncate" title="${escSvg(reason)}">${escSvg(reason)}</td>
                 <td class="px-4 py-2.5 text-right whitespace-nowrap" onclick="event.stopPropagation()">
-                    <div class="inline-flex items-center gap-1.5">
-                        <button type="button" onclick="openOptionDrilldown('${mode}', '${escSvg(key)}')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">Chart</button>
-                        <button type="button" onclick="openDynamicExitRulesModal('${escSvg(isOpenTab ? c.contract : (c.trade_id || c.contract))}')" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">Parms</button>
-                    </div>
+                    ${_buildContractLedgerInspectDropdown(mode, key, vizFocusKey, menuId)}
                 </td>
             </tr>
         `;
@@ -1763,15 +1828,25 @@ function renderContractWorkspaceLedger() {
                     <th class="px-3 py-2.5 text-right">Entry &rarr; ${isOpenTab ? 'Current' : 'Exit'}</th>
                     <th class="px-3 py-2.5 text-right">${isOpenTab ? 'Unrealized P/L' : 'Realized P/L'}</th>
                     <th class="px-3 py-2.5">${isOpenTab ? 'Buy Reason' : 'Closing Reason'}</th>
-                    <th class="px-4 py-2.5 text-right">Inspect</th>
+                    <th class="px-4 py-2.5 text-right">Inspect Actions</th>
                 </tr>
             </thead>
             <tbody class="divide-y divide-slate-800/50">${rowsHtml}</tbody>
         </table>
     `;
     if (body.dataset.lastHtml !== tableHtml) {
+        const prevLeft = body.scrollLeft || 0;
+        const prevTop = body.scrollTop || 0;
         body.innerHTML = tableHtml;
         body.dataset.lastHtml = tableHtml;
+        if (body.scrollLeft !== prevLeft) body.scrollLeft = prevLeft;
+        if (body.scrollTop !== prevTop) body.scrollTop = prevTop;
+        if (typeof _openActionMenuId === 'string' && _openActionMenuId && typeof _positionFloatingActionMenu === 'function') {
+            const openMenu = document.getElementById(_openActionMenuId);
+            if (openMenu && body.contains(openMenu)) {
+                _positionFloatingActionMenu(openMenu);
+            }
+        }
     }
 }
 
@@ -2940,9 +3015,11 @@ function _ensureFullParmsSnapshotLoaded(snapId) {
                 _dynExitParmsSnapshotCache[key] = { status: 'missing', snapshot: null };
             }
             renderDynamicExitRulesModal();
+            if (typeof renderContractParmsModal === 'function') renderContractParmsModal();
         })
         .catch(() => {
             _dynExitParmsSnapshotCache[key] = { status: 'missing', snapshot: null };
+            if (typeof renderContractParmsModal === 'function') renderContractParmsModal();
         });
 }
 
@@ -3145,6 +3222,255 @@ function closeDynamicExitRulesModal() {
     _dynExitRatchetPreviewTarget = null;
     _dynExitSyncBackButton();
     _ohShitTargetContract = null;
+}
+
+let _contractParmsTarget = null; // { mode: 'buyer'|'seller', key: string }
+let _contractParmsActiveTab = 'rules'; // 'rules' | 'ini'
+let _contractParmsLiveSnapId = null;
+let _contractParmsLastIniText = '';
+
+function _ensureLiveActiveParmsSnapshotId() {
+    if (_contractParmsLiveSnapId) {
+        _ensureFullParmsSnapshotLoaded(_contractParmsLiveSnapId);
+        return;
+    }
+    const cfg = _resolveActiveExitRulesConfig();
+    if (cfg && cfg.parms_snapshot_id) {
+        _contractParmsLiveSnapId = String(cfg.parms_snapshot_id).trim().toLowerCase();
+        _ensureFullParmsSnapshotLoaded(_contractParmsLiveSnapId);
+        return;
+    }
+    if (typeof fetch !== 'function' || window._fetchingActiveParmsSnapId) return;
+    window._fetchingActiveParmsSnapId = true;
+    fetch('/api/parms-snapshot', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+            window._fetchingActiveParmsSnapId = false;
+            if (data && data.active_snapshot_id) {
+                _contractParmsLiveSnapId = String(data.active_snapshot_id).trim().toLowerCase();
+                _ensureFullParmsSnapshotLoaded(_contractParmsLiveSnapId);
+                renderContractParmsModal();
+            }
+        })
+        .catch(() => {
+            window._fetchingActiveParmsSnapId = false;
+        });
+}
+
+function openContractParmsModal(mode, key) {
+    _contractParmsTarget = {
+        mode: mode === 'buyer' ? 'buyer' : 'seller',
+        key: String(key || ''),
+    };
+    _contractParmsActiveTab = 'rules';
+    const modal = document.getElementById('contractParmsModal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    _ensureLiveActiveParmsSnapshotId();
+    renderContractParmsModal();
+}
+
+function closeContractParmsModal() {
+    const modal = document.getElementById('contractParmsModal');
+    if (modal) modal.classList.add('hidden');
+    _contractParmsTarget = null;
+}
+
+function setContractParmsModalTab(tab) {
+    _contractParmsActiveTab = tab === 'ini' ? 'ini' : 'rules';
+    renderContractParmsModal();
+}
+
+function openVisualizeTradesFromParmsModal() {
+    if (!_contractParmsTarget) return;
+    const isBuyer = _contractParmsTarget.mode === 'buyer';
+    const targetVal = `${isBuyer ? 'open' : 'closed'}:${_contractParmsTarget.key}`;
+    openDynamicExitRulesModal(targetVal, {
+        returnToModalId: 'contractParmsModal',
+        returnLabel: 'Back to Parms',
+    });
+}
+
+function copyContractParmsIni() {
+    if (!_contractParmsLastIniText) return;
+    const btn = document.getElementById('btnCopyContractParmsIni');
+    const markCopied = () => {
+        if (!btn) return;
+        const orig = btn.textContent;
+        btn.textContent = 'Copied!';
+        setTimeout(() => { if (btn) btn.textContent = orig; }, 1600);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(_contractParmsLastIniText).then(markCopied).catch(() => {});
+    }
+}
+
+function renderContractParmsModal() {
+    const modal = document.getElementById('contractParmsModal');
+    const body = document.getElementById('contractParmsBody');
+    const titleEl = document.getElementById('contractParmsTitle');
+    const subEl = document.getElementById('contractParmsSubtitle');
+    if (!modal || !body || modal.classList.contains('hidden') || !_contractParmsTarget) return;
+
+    const data = latestOptionHistory || { open_contracts: [], closed_contracts: [] };
+    const isClosed = _contractParmsTarget.mode === 'seller';
+    const pool = isClosed ? (data.closed_contracts || []) : (data.open_contracts || []);
+    const contract = pool.find((c) => {
+        if (!c) return false;
+        return isClosed
+            ? (String(c.trade_id || '') === _contractParmsTarget.key || String(c.contract || '') === _contractParmsTarget.key)
+            : (String(c.contract || '') === _contractParmsTarget.key);
+    }) || null;
+
+    if (!contract) {
+        body.innerHTML = `<div class="text-slate-400 text-center py-8 mono">Contract record not found in current history.</div>`;
+        return;
+    }
+
+    const liveCfg = _resolveActiveExitRulesConfig();
+    const snapMeta = _extractContractParmsSnapshotMeta(contract, isClosed);
+    if (snapMeta.hasSnapshot && snapMeta.snapId) {
+        _ensureFullParmsSnapshotLoaded(snapMeta.snapId);
+    }
+    _ensureLiveActiveParmsSnapshotId();
+
+    const tradeSnapEntry = snapMeta.snapId ? _dynExitParmsSnapshotCache[snapMeta.snapId] : null;
+    const tradeFullSnap = (tradeSnapEntry && tradeSnapEntry.status === 'loaded') ? tradeSnapEntry.snapshot : null;
+    const liveSnapEntry = _contractParmsLiveSnapId ? _dynExitParmsSnapshotCache[_contractParmsLiveSnapId] : null;
+    const liveFullSnap = (liveSnapEntry && liveSnapEntry.status === 'loaded') ? liveSnapEntry.snapshot : null;
+
+    const tradeCfg = snapMeta.hasSnapshot
+        ? _buildExitRulesConfigFromSnapshot(snapMeta.inlineSnap, tradeFullSnap, liveCfg)
+        : liveCfg;
+
+    if (titleEl) {
+        titleEl.textContent = `${contract.contract || 'Contract'} — parms.ini Snapshot`;
+    }
+    if (subEl) {
+        subEl.textContent = snapMeta.hasSnapshot
+            ? `Recorded ${snapMeta.timingLabel || 'at trade time'}${snapMeta.snapId ? ` (#${snapMeta.snapId})` : ''} · Compared against active live lib/parms.ini`
+            : 'Legacy trade without trade-time parms snapshot · Showing active live lib/parms.ini configuration';
+    }
+
+    // Build cross-section diffs when both full snapshots are loaded, else fallback to seller exit-rules diff
+    const allDiffs = [];
+    if (tradeFullSnap && tradeFullSnap.sections && liveFullSnap && liveFullSnap.sections) {
+        const secs = Array.from(new Set([...Object.keys(tradeFullSnap.sections), ...Object.keys(liveFullSnap.sections)])).sort();
+        for (const sec of secs) {
+            const tSec = tradeFullSnap.sections[sec] || {};
+            const lSec = liveFullSnap.sections[sec] || {};
+            const keys = Array.from(new Set([...Object.keys(tSec), ...Object.keys(lSec)])).sort();
+            for (const k of keys) {
+                const tv = tSec[k] !== undefined ? String(tSec[k]) : '--';
+                const lv = lSec[k] !== undefined ? String(lSec[k]) : '--';
+                if (tv !== lv) {
+                    allDiffs.push({ section: sec, key: k, tradeVal: tv, liveVal: lv });
+                }
+            }
+        }
+    } else if (snapMeta.hasSnapshot) {
+        for (const d of _diffExitRulesConfigs(tradeCfg, liveCfg)) {
+            allDiffs.push({
+                section: 'option_seller',
+                key: d.key,
+                tradeVal: String(d.tradeVal ?? '--'),
+                liveVal: String(d.liveVal ?? '--'),
+            });
+        }
+    }
+
+    const effFullSnap = tradeFullSnap || liveFullSnap;
+    const iniText = (effFullSnap && effFullSnap.redacted_ini_text) ? String(effFullSnap.redacted_ini_text) : '';
+    _contractParmsLastIniText = iniText;
+
+    const statusBadge = snapMeta.hasSnapshot
+        ? `<span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/40 font-semibold">${escSvg((snapMeta.timingLabel || 'At-Trade').toUpperCase())}${snapMeta.snapId ? ` #${escSvg(snapMeta.snapId)}` : ''}</span>`
+        : `<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 font-semibold">LIVE FALLBACK (NO SNAPSHOT)</span>`;
+
+    const diffBannerHtml = snapMeta.hasSnapshot
+        ? (allDiffs.length > 0
+            ? `
+                <div class="rounded-xl border border-indigo-500/40 bg-indigo-950/20 overflow-hidden">
+                    <div class="px-3.5 py-2 bg-indigo-950/40 border-b border-indigo-500/30 flex items-center justify-between gap-2 mono">
+                        <span class="font-bold text-indigo-200">${allDiffs.length} Parameter${allDiffs.length === 1 ? '' : 's'} Changed Since Trade (At-Trade &rarr; Active Live)</span>
+                        ${tradeSnapEntry && tradeSnapEntry.status === 'loading' ? '<span class="text-[10px] text-slate-400">Loading full snapshot...</span>' : ''}
+                    </div>
+                    <div class="max-h-48 overflow-y-auto">
+                        <table class="w-full text-left text-[11px] mono">
+                            <thead class="bg-slate-950/60 text-slate-400 border-b border-slate-800/80">
+                                <tr>
+                                    <th class="px-3 py-1.5">Section &middot; Key</th>
+                                    <th class="px-3 py-1.5">At-Trade</th>
+                                    <th class="px-3 py-1.5">Active Live</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-800/50">
+                                ${allDiffs.map((d) => `
+                                    <tr>
+                                        <td class="px-3 py-1.5 text-slate-200">[${escSvg(d.section)}] ${escSvg(d.key)}</td>
+                                        <td class="px-3 py-1.5 text-amber-300">${escSvg(d.tradeVal)}</td>
+                                        <td class="px-3 py-1.5 text-cyan-300">${escSvg(d.liveVal)}</td>
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            `
+            : `<div class="px-3.5 py-2 rounded-xl border border-emerald-500/35 bg-emerald-950/20 text-emerald-200 mono font-semibold">Matches active live lib/parms.ini cleanly (0 changes).</div>`)
+        : '';
+
+    const sellerSection = (effFullSnap && effFullSnap.sections && effFullSnap.sections.option_seller) || null;
+    const buyerSection = (effFullSnap && effFullSnap.sections && effFullSnap.sections.option_buyer) || null;
+    const renderKeyTable = (title, obj) => {
+        const entries = Object.entries(obj || {}).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+        if (!entries.length) return '';
+        return `
+            <div class="rounded-xl border border-slate-800 bg-slate-950/60 overflow-hidden">
+                <div class="px-3.5 py-2 bg-slate-950/90 border-b border-slate-800 text-[11px] font-bold text-slate-200 mono">${escSvg(title)}</div>
+                <div class="divide-y divide-slate-800/50 max-h-64 overflow-y-auto mono text-[11px]">
+                    ${entries.map(([k, v]) => `
+                        <div class="px-3.5 py-1.5 flex items-center justify-between gap-4">
+                            <span class="text-slate-400 truncate">${escSvg(k)}</span>
+                            <span class="text-slate-100 font-semibold text-right break-all">${escSvg(String(v ?? ''))}</span>
+                        </div>
+                    `).join('')}
+                </div>
+            </div>
+        `;
+    };
+
+    const rulesTabHtml = (sellerSection || buyerSection)
+        ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">${renderKeyTable('[option_seller]', sellerSection)}${renderKeyTable('[option_buyer]', buyerSection)}</div>`
+        : renderKeyTable('[option_seller] (Active Rules)', tradeCfg);
+
+    const iniTabHtml = iniText
+        ? `
+            <div class="rounded-xl border border-slate-800 bg-slate-950/80 overflow-hidden">
+                <div class="px-3.5 py-2 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2 mono text-[11px]">
+                    <span class="text-slate-300">Redacted Snapshot ${effFullSnap && effFullSnap.snapshot_id ? `(#${escSvg(effFullSnap.snapshot_id)})` : ''}</span>
+                    <button id="btnCopyContractParmsIni" type="button" onclick="copyContractParmsIni()" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">Copy .ini</button>
+                </div>
+                <pre class="p-3.5 text-[11px] mono text-slate-200 overflow-x-auto max-h-[45vh] leading-relaxed">${escSvg(iniText)}</pre>
+            </div>
+        `
+        : `<div class="text-slate-400 text-center py-8 mono">${tradeSnapEntry && tradeSnapEntry.status === 'loading' ? 'Loading full redacted parms.ini...' : 'Full redacted parms.ini file is unavailable for this contract.'}</div>`;
+
+    body.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-950/75 border border-slate-800 mono text-[11px]">
+            <div class="flex flex-wrap items-center gap-2">
+                <span class="font-bold text-white">${escSvg(contract.contract || '--')}</span>
+                <span class="px-1.5 py-0.5 rounded ${isClosed ? 'bg-amber-500/15 text-amber-300 border border-amber-500/35' : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'} font-semibold">${isClosed ? 'CLOSED' : 'OPEN'}</span>
+                ${statusBadge}
+            </div>
+            <div class="inline-flex rounded-lg bg-slate-900 p-0.5 border border-slate-800 text-[10.5px] font-semibold">
+                <button type="button" onclick="setContractParmsModalTab('rules')" class="px-2.5 py-1 rounded-md transition cursor-pointer ${_contractParmsActiveTab !== 'ini' ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:text-white'}">Key Trading Rules</button>
+                <button type="button" onclick="setContractParmsModalTab('ini')" class="px-2.5 py-1 rounded-md transition cursor-pointer ${_contractParmsActiveTab === 'ini' ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:text-white'}">Full Redacted parms.ini</button>
+            </div>
+        </div>
+        ${diffBannerHtml}
+        ${_contractParmsActiveTab === 'ini' ? iniTabHtml : rulesTabHtml}
+    `;
 }
 
 function selectDynamicExitMapTarget(val) {

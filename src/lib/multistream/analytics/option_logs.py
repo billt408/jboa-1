@@ -29,6 +29,7 @@ __all__ = [
     "_parse_option_log_line",
     "_parse_option_log_timestamp",
     "_resolve_latest_option_log_file",
+    "read_latest_buy_decisions_by_symbol",
     "read_option_analysis_logs",
     "read_option_trade_log_details",
 ]
@@ -884,4 +885,71 @@ def read_option_trade_log_details(
             "total_rows": len(sell_pool),
             "entries": sell_entries,
         },
+    }
+
+
+_OCC_UNDERLYING_RE = re.compile(r"^([A-Z]{1,6})\d{6}[CP]\d{8}$")
+
+
+def _extract_buy_log_symbol(rec: dict) -> str:
+    """Resolve canonical underlying ticker from a parsed BUY log record."""
+    rec_sym = str(rec.get("symbol") or "").strip().upper().replace(" ", "")
+    if rec_sym and rec_sym not in {"NONE", "N/A", "--"}:
+        occ_m = _OCC_UNDERLYING_RE.match(rec_sym)
+        return occ_m.group(1) if occ_m else rec_sym
+    rec_ct = str(rec.get("contract") or "").strip().upper().replace(" ", "")
+    if rec_ct and rec_ct not in {"NONE", "N/A", "--"}:
+        occ_m = _OCC_UNDERLYING_RE.match(rec_ct)
+        return occ_m.group(1) if occ_m else rec_ct
+    return ""
+
+
+def read_latest_buy_decisions_by_symbol(
+    symbols=None,
+    limit_per_file: int = 50000,
+):
+    """Return the newest cached option_buyer log record keyed by underlying symbol."""
+    tx_tag = str(_cfg.OPTION_TRANSACTION_PROVIDER or "alpaca").strip().upper() or "ALPACA"
+    buyer_candidates = _list_provider_option_log_files_with_mtime(
+        "option_buyer", f"{tx_tag}-OPTION_BUYER-"
+    )
+    per_file_cap = max(1000, min(200000, int(limit_per_file or 50000)))
+    target_syms = None
+    if symbols is not None:
+        norm = {str(s or "").strip().upper() for s in symbols if str(s or "").strip()}
+        target_syms = norm
+
+    if target_syms is not None and len(target_syms) == 0:
+        return {
+            "provider": tx_tag,
+            "buyer_log_files": [p.name for p, _m in buyer_candidates],
+            "entries": {},
+        }
+
+    latest_by_sym = {}
+    active_files = []
+    for file_idx, (path, _file_mtime) in enumerate(reversed(buyer_candidates)):
+        records = _load_cached_option_log_file(path, "BUY", per_file_cap)
+        if not records:
+            continue
+        active_files.append(path)
+        for rec in records:
+            sym = _extract_buy_log_symbol(rec)
+            if not sym:
+                continue
+            if target_syms is not None and sym not in target_syms:
+                continue
+            rank = (rec["_epoch"], file_idx, rec["_line_seq"])
+            prev = latest_by_sym.get(sym)
+            if prev is None or rank > prev[0]:
+                latest_by_sym[sym] = (rank, rec)
+
+    exported = {
+        sym: _export_option_log_record(pair[1])
+        for sym, pair in sorted(latest_by_sym.items())
+    }
+    return {
+        "provider": tx_tag,
+        "buyer_log_files": [p.name for p in reversed(active_files)],
+        "entries": exported,
     }

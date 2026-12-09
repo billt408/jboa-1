@@ -55,8 +55,8 @@
                         <span id="minuteCountdown" class="mono font-semibold text-amber-300">--s</span>
                     </div>
 
-                    <div id="fastPollCountdownChip" class="flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs whitespace-nowrap" title="Countdown to next broker position &amp; live 5s option tick poll">
-                        <span id="fastPollCountdownLabel" class="text-slate-400">Poll:</span>
+                    <div id="fastPollCountdownChip" class="flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/70 border border-slate-700/60 rounded-lg text-xs whitespace-nowrap" title="Broker account &amp; option-position poll cadence (PositionMonitor: 15s idle, switches to 5s Live during RTH with open option contracts; independent from Tracker 5s/1m stream)">
+                        <span id="fastPollCountdownLabel" class="text-slate-400">Pos Poll:</span>
                         <span id="fastPollCountdown" class="mono font-semibold text-slate-200">--s</span>
                     </div>
                 </div>
@@ -412,6 +412,10 @@
                                         <span id="hubOptionBuyerOverallCounts" class="text-slate-300">0 open &middot; 0 buys</span>
                                     </div>
                                     <div class="flex justify-between items-center gap-2">
+                                        <span class="text-slate-500">Today</span>
+                                        <span id="hubOptionBuyerTodayCounts" class="text-slate-300">0 open &middot; 0 buys</span>
+                                    </div>
+                                    <div class="flex justify-between items-center gap-2">
                                         <span class="text-slate-500">This Run</span>
                                         <span id="hubOptionBuyerRunCounts" class="text-slate-200">0 open &middot; 0 buys &middot; 0 dry</span>
                                     </div>
@@ -435,6 +439,10 @@
                                     <div class="flex justify-between items-center gap-2">
                                         <span class="text-slate-500">Overall</span>
                                         <span id="hubOptionSellerOverallCounts" class="text-slate-300">0 closed &middot; 0 sells</span>
+                                    </div>
+                                    <div class="flex justify-between items-center gap-2">
+                                        <span class="text-slate-500">Today</span>
+                                        <span id="hubOptionSellerTodayCounts" class="text-slate-300">0 closed &middot; 0 sells &middot; $0.00</span>
                                     </div>
                                     <div class="flex justify-between items-center gap-2">
                                         <span class="text-slate-500">This Run</span>
@@ -628,6 +636,10 @@
                                 <span id="wsContractOptionBuyerOverallCounts" class="text-slate-200 tabular-nums">0 open &middot; 0 buys</span>
                             </div>
                             <div class="py-2 flex items-center justify-between gap-3">
+                                <span class="text-slate-400">Today</span>
+                                <span id="wsContractOptionBuyerTodayCounts" class="text-slate-200 tabular-nums">0 open &middot; 0 buys</span>
+                            </div>
+                            <div class="py-2 flex items-center justify-between gap-3">
                                 <span class="text-slate-400">This Run</span>
                                 <span id="wsContractOptionBuyerRunCounts" class="text-slate-200 tabular-nums">0 open &middot; 0 buys &middot; 0 dry</span>
                             </div>
@@ -655,6 +667,10 @@
                             <div class="py-2 flex items-center justify-between gap-3">
                                 <span class="text-slate-400">Overall</span>
                                 <span id="wsContractOptionSellerOverallCounts" class="text-slate-200 tabular-nums">0 closed &middot; 0 sells</span>
+                            </div>
+                            <div class="py-2 flex items-center justify-between gap-3">
+                                <span class="text-slate-400">Today</span>
+                                <span id="wsContractOptionSellerTodayCounts" class="text-slate-200 tabular-nums">0 closed &middot; 0 sells &middot; $0.00</span>
                             </div>
                             <div class="py-2 flex items-center justify-between gap-3">
                                 <span class="text-slate-400">This Run</span>
@@ -693,7 +709,7 @@
                             Closed Contracts (<span id="wsContractTabClosedCount">0</span>)
                         </button>
                     </div>
-                    <span id="wsContractLedgerHint" class="text-[11px] mono text-slate-400">Click any contract row to open full chart drill-down &amp; exit ladder</span>
+                    <span id="wsContractLedgerHint" class="text-[11px] mono text-slate-400">Click any row for Chart or use Inspect Actions (Chart &middot; Parms &middot; Visualize Trades)</span>
                 </div>
                 <div id="wsContractLedgerBody" class="overflow-x-auto">
                     <div class="px-5 py-8 text-center text-xs text-slate-500 mono">Loading contract positions &amp; closed trades...</div>
@@ -866,8 +882,14 @@
                 <span class="nasdaq-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy price &amp; daily % vs previous close"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>__NASDAQ_SYMBOL__ --</span></span>
             </div>
 
-            <!-- Regime Filter Buttons -->
+            <!-- Candidate Buy-Log Toggle + Regime Filter Buttons -->
             <div class="flex flex-wrap items-center gap-1 text-xs">
+                <button id="btnCandidateToggle" type="button" onclick="toggleCandidateBuyRows()" aria-pressed="false" class="px-2.5 py-1 rounded-lg border font-semibold transition bg-slate-800 text-slate-300 border-slate-700 hover:text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer mr-1" title="Show latest BUY decision log row beneath each symbol meeting RSI &le; __OPTION_BUY_RSI_LOW__">
+                    <span id="candidateToggleDot" class="w-1.5 h-1.5 rounded-full bg-slate-500 shrink-0"></span>
+                    <span>Candidate</span>
+                    <span id="candidateToggleCount" class="mono text-[10px] px-1 rounded bg-slate-900/90 text-slate-400 tabular-nums">0</span>
+                </button>
+                <span class="h-4 w-px bg-slate-800 hidden sm:inline-block mr-1"></span>
                 <button onclick="setFilter('all')" class="filter-btn px-2.5 py-1 rounded-lg border font-medium transition bg-indigo-600 text-white border-indigo-500" data-regime="all">All</button>
                 <button onclick="setFilter('accelerating_bullish')" class="filter-btn px-2 py-1 rounded-lg border font-medium transition bg-slate-800 text-slate-300 border-slate-700 hover:text-white" data-regime="accelerating_bullish">Acc Bull</button>
                 <button onclick="setFilter('decelerating_bullish')" class="filter-btn px-2 py-1 rounded-lg border font-medium transition bg-slate-800 text-slate-300 border-slate-700 hover:text-white" data-regime="decelerating_bullish">Dec Bull</button>
@@ -990,12 +1012,18 @@
                         </div>
                     </div>
 
-                    <!-- Symbol Selector Dropdown directly in bottom panel -->
-                    <div class="flex items-center gap-2">
-                        <span class="text-xs text-slate-400 font-medium">Inspect Symbol:</span>
-                        <select id="bottomSymbolSelect" onchange="selectSymbolFromDropdown(this.value)" class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-white mono focus:outline-none focus:border-indigo-500">
-                            <option value="">Loading symbols...</option>
-                        </select>
+                    <!-- Update Cadence Toggle & Symbol Selector Dropdown in bottom panel -->
+                    <div class="flex flex-wrap items-center gap-3">
+                        <div id="trackerCadenceToggle" class="inline-flex items-center rounded-lg bg-slate-950 border border-slate-800 p-0.5 text-[10px] mono" role="group" aria-label="Panel Update Cadence" title="Switch underlying stock price, RSI/kinematics &amp; chart update cadence between live 5-second ticks and finalized 1-minute bars (independent from header Pos Poll)">
+                            <button type="button" id="btnTrackerCadence5s" onclick="setTrackerUpdateCadence('5s')" class="px-2 py-0.5 rounded text-slate-400 hover:text-white transition cursor-pointer">5s</button>
+                            <button type="button" id="btnTrackerCadence1m" onclick="setTrackerUpdateCadence('1m')" class="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-200 font-semibold transition cursor-pointer">1m</button>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <span class="text-xs text-slate-400 font-medium">Inspect Symbol:</span>
+                            <select id="bottomSymbolSelect" onchange="selectSymbolFromDropdown(this.value)" class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-white mono focus:outline-none focus:border-indigo-500">
+                                <option value="">Loading symbols...</option>
+                            </select>
+                        </div>
                     </div>
                 </div>
 
@@ -1313,6 +1341,10 @@
                                     <span id="optionBuyerOverallCounts" class="text-slate-300">0 open · 0 buys</span>
                                 </div>
                                 <div class="flex justify-between items-center gap-2">
+                                    <span class="text-slate-500">Today</span>
+                                    <span id="optionBuyerTodayCounts" class="text-slate-300">0 open · 0 buys</span>
+                                </div>
+                                <div class="flex justify-between items-center gap-2">
                                     <span class="text-slate-500">This Run</span>
                                     <span id="optionBuyerRunCounts" class="text-slate-200">0 open · 0 buys · 0 dry</span>
                                 </div>
@@ -1342,6 +1374,10 @@
                                 <div class="flex justify-between items-center gap-2">
                                     <span class="text-slate-500">Overall</span>
                                     <span id="optionSellerOverallCounts" class="text-slate-300">0 closed · 0 sells</span>
+                                </div>
+                                <div class="flex justify-between items-center gap-2">
+                                    <span class="text-slate-500">Today</span>
+                                    <span id="optionSellerTodayCounts" class="text-slate-300">0 closed · 0 sells · $0.00</span>
                                 </div>
                                 <div class="flex justify-between items-center gap-2">
                                     <span class="text-slate-500">This Run</span>
@@ -1658,6 +1694,30 @@
             </div>
             <div id="dynExitMapBody" class="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
                 <div class="text-xs text-slate-500 text-center py-12 mono">Loading active [option_seller] exit rules and contract telemetry...</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Contract parms.ini Snapshot Inspector Modal -->
+    <div id="contractParmsModal" onclick="if(event.target===this) closeContractParmsModal()" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-[62] hidden flex items-center justify-center p-3 sm:p-5">
+        <div class="bg-slate-900 border border-cyan-500/35 rounded-2xl max-w-4xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+            <div class="px-5 py-3 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
+                <div class="flex items-center gap-2.5 min-w-0 flex-1">
+                    <span class="w-2.5 h-2.5 rounded-full bg-cyan-400 shrink-0"></span>
+                    <div class="min-w-0">
+                        <h3 id="contractParmsTitle" class="text-sm font-bold text-white truncate">Contract parms.ini Snapshot</h3>
+                        <p id="contractParmsSubtitle" class="text-[11px] text-slate-400 truncate">Recorded [option_buyer] &amp; [option_seller] parameters and diff against current live lib/parms.ini</p>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <button id="btnContractParmsVisualize" type="button" onclick="openVisualizeTradesFromParmsModal()" class="px-2.5 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[11px] font-semibold mono transition whitespace-nowrap cursor-pointer" title="Open Visualize Trades for this contract">
+                        Visualize Trades &rarr;
+                    </button>
+                    <button type="button" onclick="closeContractParmsModal()" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
+                </div>
+            </div>
+            <div id="contractParmsBody" class="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4 text-xs">
+                <div class="text-slate-400 text-center py-8 mono">Loading parms.ini snapshot...</div>
             </div>
         </div>
     </div>
@@ -2158,6 +2218,35 @@
         </div>
     </div>
 
+    <!-- Overall Analysis Parameter Selection & Guardrails Pop-up -->
+    <div id="analyzeDayParmsSelectModal" onclick="if(event.target===this) closeAnalyzeDayParmsPopup()" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-[66] hidden flex items-center justify-center p-3 sm:p-5">
+        <div class="bg-slate-900 border border-cyan-500/40 rounded-2xl max-w-5xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
+            <div class="px-5 py-3.5 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
+                <div class="flex flex-wrap items-center gap-2.5 min-w-0">
+                    <span class="w-2.5 h-2.5 rounded-full bg-cyan-400 shrink-0"></span>
+                    <h3 class="text-sm font-bold text-white">Overall Analysis &mdash; Select Parameters &amp; Guardrails</h3>
+                    <span id="analyzeDayParmsPopupBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/35">All Groups ON</span>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5 ml-auto">
+                    <button type="button" onclick="selectAllAnalyzeDayParmsDefault()" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/40 text-[10px] font-semibold mono transition cursor-pointer">All On (Default)</button>
+                    <button type="button" onclick="selectAnalyzeDayPreset('exits_only')" class="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/40 text-[10px] font-semibold mono transition cursor-pointer">Exits &amp; Ratchet Only</button>
+                    <button type="button" onclick="selectAnalyzeDayPreset('entries_only')" class="px-2 py-0.5 rounded bg-violet-500/15 hover:bg-violet-500/30 text-violet-200 border border-violet-500/40 text-[10px] font-semibold mono transition cursor-pointer">Entries &amp; Timing Only</button>
+                    <button type="button" onclick="clearAllAnalyzeDayParms()" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[10px] font-semibold mono transition cursor-pointer">Clear All</button>
+                </div>
+                <button type="button" onclick="closeAnalyzeDayParmsPopup()" class="shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition cursor-pointer" title="Close">&times;</button>
+            </div>
+            <div id="analyzeDayParmsPopupBody" class="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4"></div>
+            <div class="px-5 py-3 bg-slate-950/90 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                <div id="analyzeDayParmsLiveFeedback" class="text-[11px] mono text-slate-300 flex-1 min-w-[240px]"></div>
+                <div class="flex items-center gap-2 ml-auto">
+                    <button type="button" onclick="closeAnalyzeDayParmsPopup()" class="px-3 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] font-semibold mono transition cursor-pointer">Cancel</button>
+                    <button type="button" onclick="applyAnalyzeDayParmsSelection(false)" class="px-3 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/40 text-[11px] font-semibold mono transition cursor-pointer">Apply Selection</button>
+                    <button type="button" onclick="applyAnalyzeDayParmsSelection(true)" class="px-3.5 py-1 rounded bg-cyan-500/25 hover:bg-cyan-500/40 text-white border border-cyan-400/70 text-[11px] font-bold mono transition cursor-pointer">Apply &amp; Run Overall Analysis &rarr;</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- Right-Click Context Popup for Ratchet Boundary & Data Scatter -->
     <div id="ratchetScatterContextMenu" role="menu" class="hidden fixed z-[130] min-w-[238px] max-w-[320px] rounded-xl bg-slate-950/95 border border-slate-700/90 shadow-2xl shadow-black/85 py-1.5 text-xs mono backdrop-blur-sm"></div>
 
@@ -2214,6 +2303,7 @@
             hideLegacyMainPnl: ('__HIDE_LEGACY_MAIN_PNL__' !== 'false'),
             rsi30dEnabled: ('__RSI_30D_ENABLED__' === 'true'),
             rsi30dMin: Number('__RSI_30D_MIN__') || 30.0,
+            optionBuyRsiLow: Number('__OPTION_BUY_RSI_LOW__') || 35.0,
             nasdaqMustBePositive: ('__NASDAQ_MUST_BE_POSITIVE__' === 'true'),
             nasdaqSymbol: '__NASDAQ_SYMBOL__' || 'QQQ',
             displayTzIana: '__DISPLAY_TZ_IANA__',

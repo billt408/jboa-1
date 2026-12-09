@@ -566,3 +566,37 @@ class SessionRSI:
             logging.debug(message, *arguments)
 
         return observation
+
+    def preview_rsi(self, close):
+        """Return a non-mutating Wilder RSI estimate for a developing intra-minute close."""
+        fallback_rsi = (
+            self.previous_rsi
+            if self.previous_rsi is not None
+            else (self.latest.get("rsi") if isinstance(self.latest, dict) else None)
+        )
+        if close is None or self.previous_close is None:
+            return fallback_rsi
+        try:
+            c_val = positive_price(close)
+        except Exception:
+            return fallback_rsi
+        change = c_val - self.previous_close
+        gain = max(change, 0.0)
+        loss = max(-change, 0.0)
+        up = down = None
+        if self.mode == "since_open":
+            up = self.gain_sum + gain
+            down = self.loss_sum + loss
+        elif self.average_gain is not None and self.average_loss is not None:
+            up = (self.average_gain * (self.period - 1) + gain) / self.period
+            down = (self.average_loss * (self.period - 1) + loss) / self.period
+        elif (self.changes + 1) == self.period:
+            up = (self.gain_sum + gain) / self.period
+            down = (self.loss_sum + loss) / self.period
+        if up is None or down is None:
+            return fallback_rsi
+        if up == 0.0 and down == 0.0:
+            return 50.0
+        if down == 0.0:
+            return 100.0
+        return round(100.0 - 100.0 / (1.0 + up / down), 4)
