@@ -58,6 +58,7 @@ from lib.multistream.config import (
 )
 from lib.multistream.indicators import classify_kinematic_regime
 from lib.multistream.parms_watcher import (
+    ParmsValidationError,
     read_redacted_parms_ini,
     save_parms_ini_with_secret_preservation,
 )
@@ -1216,6 +1217,15 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 return resp
             except FileNotFoundError as exc:
                 return jsonify(status="error", message=str(exc)), 404
+            except ParmsValidationError as exc:
+                return (
+                    jsonify(
+                        status="error",
+                        message=str(exc),
+                        errors=exc.errors,
+                    ),
+                    400,
+                )
             except ValueError as exc:
                 return jsonify(status="error", message=str(exc)), 400
             except Exception as exc:

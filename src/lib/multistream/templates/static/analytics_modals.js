@@ -4605,8 +4605,8 @@ async function openExitDetailsFromRatchet(rowIdx) {
     const fmtDol = (v) => (v == null || !Number.isFinite(Number(v))) ? '--' : `${Number(v) >= 0 ? '+' : '-'}$${Math.abs(Number(v)).toFixed(2)}`;
     const trigNiceMap = {
         profit_target: 'Tier 1 · Fixed Profit Target',
-        dynamic_trailing_stop: 'Tier 3 · Dynamic Ratchet Stop',
-        dynamic_breakeven: 'Tier 3 · Dynamic Break-Even Floor',
+        dynamic_trailing_stop: 'Tier 3a · Dynamic Ratchet Stop',
+        dynamic_breakeven: 'Tier 3b · Break-Even Floor',
         hard_stop_loss: 'Tier 4a · Hard Stop-Loss',
         dynamic_adaptive_sl: 'Tier 4b · Dynamic Soft Stop-Loss',
         actual_close: 'Held to Actual Close',

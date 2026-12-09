@@ -553,6 +553,10 @@ function openWorkspaceView(viewName, updateHash = true) {
             applyFilters();
             renderSymbolDeepDive();
         }
+        _syncKinematicsTableWindowHeight();
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(_syncKinematicsTableWindowHeight);
+        }
         if (normalized === 'legacy' && typeof fetchMinuteSummaries === 'function') {
             fetchMinuteSummaries();
         }
@@ -2518,15 +2522,63 @@ function applyFilters() {
     }
 }
 
+function _syncKinematicsTableWindowHeight() {
+    if (typeof document === 'undefined') return;
+    const scrollWrap = document.getElementById('kinematicsTableScrollWrap');
+    const tbody = document.getElementById('kinematicsTableBody');
+    if (!scrollWrap || !tbody) return;
+    const candRows = tbody.querySelectorAll('tr[data-cand-row="1"]');
+    if (!candidateBuyRowsEnabled || !candRows || candRows.length === 0) {
+        scrollWrap.style.maxHeight = '';
+        return;
+    }
+    const tableEl = typeof tbody.closest === 'function' ? tbody.closest('table') : null;
+    const lastCandRow = candRows[candRows.length - 1];
+    let targetPx = 0;
+    if (tableEl && typeof tableEl.getBoundingClientRect === 'function' && lastCandRow && typeof lastCandRow.getBoundingClientRect === 'function') {
+        const tableRect = tableEl.getBoundingClientRect();
+        const lastRect = lastCandRow.getBoundingClientRect();
+        if (tableRect && lastRect && tableRect.height > 0 && lastRect.height > 0) {
+            targetPx = Math.ceil(lastRect.bottom - tableRect.top) + 14;
+        }
+    }
+    if (targetPx <= 0) {
+        const theadEl = tableEl && typeof tableEl.querySelector === 'function' ? tableEl.querySelector('thead') : null;
+        let candHeightSum = (theadEl && theadEl.offsetHeight > 0) ? theadEl.offsetHeight : 0;
+        let measuredCount = 0;
+        candRows.forEach(row => {
+            if (row && row.offsetHeight > 0) {
+                candHeightSum += row.offsetHeight;
+                measuredCount++;
+            }
+        });
+        if (measuredCount === candRows.length && candHeightSum > 0) {
+            targetPx = Math.ceil(candHeightSum) + 14;
+        } else {
+            const logRowCount = tbody.querySelectorAll('tr[data-cand-log="1"]').length;
+            const symRowCount = Math.max(0, candRows.length - logRowCount);
+            targetPx = 56 + symRowCount * 56 + logRowCount * 76 + 14;
+        }
+    }
+    scrollWrap.style.maxHeight = `${Math.max(380, targetPx)}px`;
+}
+
 function _setTbodyHtmlPreservingScroll(tbody, html) {
     if (!tbody) return;
-    if (tbody.dataset.lastHtml === html) return;
+    if (tbody.dataset.lastHtml === html) {
+        _syncKinematicsTableWindowHeight();
+        return;
+    }
     const scroller = tbody.closest('.overflow-y-auto, .overflow-x-auto, .overflow-auto');
     const prevLeft = scroller ? scroller.scrollLeft : 0;
     const prevTop = scroller ? scroller.scrollTop : 0;
     tbody.innerHTML = html;
     tbody.dataset.lastHtml = html;
     _syncCandidateBuyFlashAnimations(tbody);
+    _syncKinematicsTableWindowHeight();
+    if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(_syncKinematicsTableWindowHeight);
+    }
     if (scroller) {
         if (scroller.scrollLeft !== prevLeft) scroller.scrollLeft = prevLeft;
         if (scroller.scrollTop !== prevTop) scroller.scrollTop = prevTop;
@@ -2591,7 +2643,7 @@ function _buildCandidateBuyDecisionRow(item) {
             ? `No option_buyer decision log recorded yet for ${sym} (RSI ${rsi !== null ? rsi.toFixed(1) : '--'} <= ${rsiLow.toFixed(1)} — awaiting evaluation)`
             : `Loading latest BUY decision log for ${sym} (RSI ${rsi !== null ? rsi.toFixed(1) : '--'} <= ${rsiLow.toFixed(1)})...`;
         return `
-            <tr onclick="event.stopPropagation(); openOptionLogsPanel('${safeSymAttr}')" class="bg-slate-950/95 hover:bg-slate-900/95 border-l-2 border-l-cyan-400/75 border-b-2 border-b-slate-700/80 text-[11px] cursor-pointer transition" title="Click to open full Buy/Sell Decision Log for ${safeSymAttr}">
+            <tr data-cand-row="1" data-cand-log="1" onclick="event.stopPropagation(); openOptionLogsPanel('${safeSymAttr}')" class="bg-slate-950/95 hover:bg-slate-900/95 border-l-2 border-l-cyan-400/75 border-b-2 border-b-slate-700/80 text-[11px] cursor-pointer transition" title="Click to open full Buy/Sell Decision Log for ${safeSymAttr}">
                 <td colspan="10" class="px-4 py-2 pl-7">
                     <div class="flex flex-wrap items-center gap-2 mono rounded-lg px-3 py-1.5 bg-slate-900/85 border border-cyan-500/25 shadow-inner">
                         <span class="text-cyan-400 font-bold">&crarr;</span>
@@ -2663,7 +2715,7 @@ function _buildCandidateBuyDecisionRow(item) {
         : '';
 
     return `
-        <tr onclick="event.stopPropagation(); openOptionLogsPanel('${safeSymAttr}')" class="bg-slate-950/95 hover:bg-slate-900/95 border-l-2 ${rowBorderCls} border-b-2 border-b-slate-700/80 text-[11px] cursor-pointer transition" title="${escSvg(`${timeFmt.title} · BUY · ${dec}\n${reasonText || ''}`)}">
+        <tr data-cand-row="1" data-cand-log="1" onclick="event.stopPropagation(); openOptionLogsPanel('${safeSymAttr}')" class="bg-slate-950/95 hover:bg-slate-900/95 border-l-2 ${rowBorderCls} border-b-2 border-b-slate-700/80 text-[11px] cursor-pointer transition" title="${escSvg(`${timeFmt.title} · BUY · ${dec}\n${reasonText || ''}`)}">
             <td colspan="10" class="px-4 py-2 pl-7">
                 <div${activeFlashAttr} class="flex flex-wrap items-center gap-x-2 gap-y-1 mono leading-snug rounded-lg px-3 py-1.5 border ${innerBoxCls}${activeFlashCls} shadow-inner">
                     <span class="text-cyan-400 font-bold shrink-0">&crarr;</span>
@@ -2733,8 +2785,9 @@ function renderConsolidatedTableRows(tbody, symbolsList) {
             ? `<span class="px-1 py-0.5 rounded text-[9px] mono font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30" title="TradingView feed active">TV</span>`
             : '';
 
+        const candRowAttr = hasCandRow ? ' data-cand-row="1"' : '';
         let rowHtml = `
-            <tr class="hover:bg-slate-800/60 transition cursor-pointer ${rowToneCls}" onclick="selectAndInspectSymbol('${item.symbol}')">
+            <tr${candRowAttr} class="hover:bg-slate-800/60 transition cursor-pointer ${rowToneCls}" onclick="selectAndInspectSymbol('${item.symbol}')">
                 <td class="px-4 py-2.5">
                     <div class="flex items-center gap-2">
                         <span class="font-bold text-white mono text-xs">${item.symbol}</span>
@@ -2825,8 +2878,9 @@ function renderStreamTableRows(tbody, streamList) {
                 ? `${idx % 2 === 0 ? 'bg-slate-800/55' : 'bg-slate-800/35'} border-l-2 border-l-cyan-400/65`
                 : (idx % 2 === 0 ? 'bg-slate-900/15' : 'bg-slate-800/30'));
 
+        const candRowAttr = hasCandRow ? ' data-cand-row="1"' : '';
         return `
-            <tr class="hover:bg-slate-800/60 transition cursor-pointer ${rowToneCls}" onclick="selectAndInspectSymbol('${inst.symbol}')">
+            <tr${candRowAttr} class="hover:bg-slate-800/60 transition cursor-pointer ${rowToneCls}" onclick="selectAndInspectSymbol('${inst.symbol}')">
                 <td class="px-4 py-2.5">
                     <div class="font-bold text-white mono">${inst.symbol}</div>
                     <div class="text-[10px] text-slate-500 uppercase">${inst.provider}</div>
@@ -4228,6 +4282,10 @@ let _parmsEditorState = {
     sections: [],
     savedSinceOpen: false,
     watcher: null,
+    validationErrors: [],
+    lastFailedText: null,
+    highlightsDirty: false,
+    activeErrorIndex: -1,
 };
 
 function renderParmsWatcherHeader(pw) {
@@ -4349,12 +4407,316 @@ function _updateParmsEditorDirtyMeta() {
     }
 }
 
-function onParmsEditorInput() {
-    const errEl = document.getElementById('parmsEditorErrorBanner');
-    if (errEl && !errEl.classList.contains('hidden')) {
-        errEl.classList.add('hidden');
-        errEl.textContent = '';
+function syncParmsEditorHighlightScroll() {
+    const ta = document.getElementById('parmsEditorTextarea');
+    const backdrop = document.getElementById('parmsEditorHighlightBackdrop');
+    if (!ta || !backdrop) return;
+    const sx = Math.round(ta.scrollLeft || 0);
+    const sy = Math.round(ta.scrollTop || 0);
+    backdrop.style.transform = `translate3d(${-sx}px, ${-sy}px, 0)`;
+}
+
+function _clearParmsEditorErrors(clearBanner = true) {
+    const backdrop = document.getElementById('parmsEditorHighlightBackdrop');
+    const wrap = document.getElementById('parmsEditorEditorWrap');
+    const banner = document.getElementById('parmsEditorErrorBanner');
+    const summaryEl = document.getElementById('parmsEditorErrorSummary');
+    const listEl = document.getElementById('parmsEditorErrorList');
+    const hintEl = document.getElementById('parmsEditorErrorHint');
+
+    if (backdrop) {
+        backdrop.innerHTML = '';
     }
+    if (wrap) {
+        wrap.classList.remove('border-rose-500/75');
+        wrap.classList.add('border-slate-800');
+    }
+    if (clearBanner) {
+        _parmsEditorState.validationErrors = [];
+        _parmsEditorState.lastFailedText = null;
+        _parmsEditorState.highlightsDirty = false;
+        _parmsEditorState.activeErrorIndex = -1;
+        if (banner) banner.classList.add('hidden');
+        if (summaryEl) summaryEl.textContent = '';
+        if (listEl) {
+            listEl.innerHTML = '';
+            listEl.classList.add('hidden');
+        }
+        if (hintEl) hintEl.textContent = 'Click an item to jump & highlight';
+    }
+}
+
+function _resolveParmsErrorSpan(err, lineText) {
+    const rawLine = String(lineText || '');
+    const len = rawLine.length;
+    if (len === 0) return [0, 0];
+    const sc = (err && err.value_start_col !== undefined && err.value_start_col !== null) ? Number(err.value_start_col) : -1;
+    const ec = (err && err.value_end_col !== undefined && err.value_end_col !== null) ? Number(err.value_end_col) : -1;
+    if (Number.isFinite(sc) && Number.isFinite(ec) && sc >= 0 && ec > sc && ec <= len) {
+        return [sc, ec];
+    }
+    const eqIdx = rawLine.indexOf('=');
+    if (eqIdx >= 0) {
+        const rhs = rawLine.slice(eqIdx + 1);
+        const leadWs = rhs.length - rhs.trimStart().length;
+        const valStart = eqIdx + 1 + leadWs;
+        const trimmedEnd = rawLine.trimEnd().length;
+        if (trimmedEnd > valStart) {
+            return [valStart, trimmedEnd];
+        }
+    }
+    const trimS = rawLine.length - rawLine.trimStart().length;
+    const trimE = rawLine.trimEnd().length;
+    return trimE > trimS ? [trimS, trimE] : [0, len];
+}
+
+function _renderParmsEditorHighlights() {
+    const ta = document.getElementById('parmsEditorTextarea');
+    const backdrop = document.getElementById('parmsEditorHighlightBackdrop');
+    const wrap = document.getElementById('parmsEditorEditorWrap');
+    if (!ta || !backdrop) return;
+
+    const errors = Array.isArray(_parmsEditorState.validationErrors) ? _parmsEditorState.validationErrors : [];
+    if (errors.length === 0 || _parmsEditorState.highlightsDirty) {
+        backdrop.innerHTML = '';
+        if (wrap) {
+            wrap.classList.remove('border-rose-500/75');
+            wrap.classList.add('border-slate-800');
+        }
+        return;
+    }
+
+    const lines = String(ta.value || '').split('\n');
+    const byLine = new Map();
+    errors.forEach((err, idx) => {
+        const ln = Number(err && err.line);
+        if (!Number.isFinite(ln) || ln < 1 || ln > lines.length) return;
+        if (!byLine.has(ln)) byLine.set(ln, []);
+        byLine.get(ln).push({ err, idx });
+    });
+
+    if (byLine.size === 0) {
+        backdrop.innerHTML = '';
+        return;
+    }
+
+    if (wrap) {
+        wrap.classList.remove('border-slate-800');
+        wrap.classList.add('border-rose-500/75');
+    }
+
+    const activeIdx = _parmsEditorState.activeErrorIndex;
+    const htmlLines = [];
+    for (let i = 0; i < lines.length; i += 1) {
+        const lineNo = i + 1;
+        const lineText = lines[i];
+        const entries = byLine.get(lineNo);
+        if (!entries) {
+            htmlLines.push(`<span class="block min-w-full">${lineText.length ? escSvg(lineText) : '&nbsp;'}</span>`);
+            continue;
+        }
+
+        const ranges = entries
+            .map(({ err, idx }) => {
+                const [s, e] = _resolveParmsErrorSpan(err, lineText);
+                return { s, e, isActive: idx === activeIdx };
+            })
+            .filter((r) => r.e > r.s)
+            .sort((a, b) => (a.s - b.s) || (b.e - a.e));
+
+        const hasActive = entries.some((item) => item.idx === activeIdx);
+        const lineCls = hasActive
+            ? 'block min-w-full bg-rose-500/20 shadow-[inset_3px_0_0_0_rgba(251,191,36,0.95)]'
+            : 'block min-w-full bg-rose-500/15 shadow-[inset_3px_0_0_0_rgba(244,63,94,0.95)]';
+
+        if (!ranges.length) {
+            htmlLines.push(`<span class="${lineCls}">${lineText.length ? escSvg(lineText) : '&nbsp;'}</span>`);
+            continue;
+        }
+
+        let cursor = 0;
+        let buf = '';
+        for (const r of ranges) {
+            const s = Math.max(cursor, Math.min(r.s, lineText.length));
+            const e = Math.max(s, Math.min(r.e, lineText.length));
+            if (s > cursor) {
+                buf += escSvg(lineText.slice(cursor, s));
+            }
+            if (e > s) {
+                const markCls = r.isActive
+                    ? 'bg-rose-500/55 text-transparent ring-1 ring-amber-300 rounded-sm'
+                    : 'bg-rose-500/40 text-transparent ring-1 ring-rose-400/90 rounded-sm';
+                buf += `<mark class="${markCls}">${escSvg(lineText.slice(s, e))}</mark>`;
+                cursor = e;
+            }
+        }
+        if (cursor < lineText.length) {
+            buf += escSvg(lineText.slice(cursor));
+        }
+        htmlLines.push(`<span class="${lineCls}">${buf || '&nbsp;'}</span>`);
+    }
+
+    backdrop.innerHTML = htmlLines.join('');
+    syncParmsEditorHighlightScroll();
+}
+
+function focusParmsEditorError(idx) {
+    const errList = Array.isArray(_parmsEditorState.validationErrors) ? _parmsEditorState.validationErrors : [];
+    if (idx < 0 || idx >= errList.length) return;
+    const err = errList[idx];
+    _parmsEditorState.activeErrorIndex = idx;
+
+    const listEl = document.getElementById('parmsEditorErrorList');
+    if (listEl) {
+        const rows = listEl.querySelectorAll('[data-parms-err-idx]');
+        rows.forEach((btn) => {
+            const bIdx = Number(btn.getAttribute('data-parms-err-idx'));
+            btn.classList.toggle('bg-rose-900/40', bIdx === idx);
+            btn.classList.toggle('hover:bg-rose-900/25', bIdx !== idx);
+        });
+    }
+    _renderParmsEditorHighlights();
+
+    const ta = document.getElementById('parmsEditorTextarea');
+    if (!ta) return;
+    const txt = String(ta.value || '');
+    const lines = txt.split('\n');
+    let targetIdx = Number(err.line || 1) - 1;
+    if (targetIdx < 0 || targetIdx >= lines.length) {
+        targetIdx = 0;
+    }
+
+    if (_parmsEditorState.highlightsDirty && err.key) {
+        const wantSec = String(err.section || '').trim().toLowerCase();
+        const wantKey = String(err.key || '').trim().toLowerCase();
+        let curSec = '';
+        for (let i = 0; i < lines.length; i += 1) {
+            const trimmed = lines[i].trim();
+            if (!trimmed || trimmed.startsWith(';') || trimmed.startsWith('#')) continue;
+            const secM = trimmed.match(/^\[([^\]]+)\]/);
+            if (secM) {
+                curSec = secM[1].trim().toLowerCase();
+                continue;
+            }
+            const eqPos = lines[i].indexOf('=');
+            if (eqPos > 0) {
+                const kName = lines[i].slice(0, eqPos).trim().toLowerCase();
+                if (kName === wantKey && (!wantSec || wantSec.startsWith('_') || curSec === wantSec)) {
+                    targetIdx = i;
+                    break;
+                }
+            }
+        }
+    }
+
+    let lineOffset = 0;
+    for (let i = 0; i < targetIdx; i += 1) {
+        lineOffset += lines[i].length + 1;
+    }
+    const lineText = lines[targetIdx] || '';
+    const [colS, colE] = _parmsEditorState.highlightsDirty
+        ? _resolveParmsErrorSpan({ key: err.key }, lineText)
+        : _resolveParmsErrorSpan(err, lineText);
+
+    const selStart = lineOffset + Math.max(0, Math.min(colS, lineText.length));
+    const selEnd = lineOffset + Math.max(colS, Math.min(colE, lineText.length));
+
+    ta.focus();
+    if (typeof ta.setSelectionRange === 'function') {
+        ta.setSelectionRange(selStart, selEnd);
+    }
+
+    let lineHeightPx = 19.5;
+    try {
+        const cs = window.getComputedStyle(ta);
+        const parsedLh = parseFloat(cs && cs.lineHeight ? cs.lineHeight : '');
+        if (Number.isFinite(parsedLh) && parsedLh > 8) {
+            lineHeightPx = parsedLh;
+        }
+    } catch (_) {}
+
+    const viewH = ta.clientHeight || 320;
+    ta.scrollTop = Math.max(0, Math.round(targetIdx * lineHeightPx - viewH * 0.35));
+    if (colS > 40) {
+        const approxCharW = 7.2;
+        ta.scrollLeft = Math.max(0, Math.round(colS * approxCharW - (ta.clientWidth || 500) * 0.35));
+    } else {
+        ta.scrollLeft = 0;
+    }
+    syncParmsEditorHighlightScroll();
+}
+
+function _renderParmsEditorErrors(summaryMessage, errors) {
+    const banner = document.getElementById('parmsEditorErrorBanner');
+    const summaryEl = document.getElementById('parmsEditorErrorSummary');
+    const listEl = document.getElementById('parmsEditorErrorList');
+    const hintEl = document.getElementById('parmsEditorErrorHint');
+    const ta = document.getElementById('parmsEditorTextarea');
+
+    const errList = Array.isArray(errors) ? errors.filter((e) => e && typeof e === 'object') : [];
+    _parmsEditorState.validationErrors = errList;
+    _parmsEditorState.lastFailedText = ta ? String(ta.value || '') : '';
+    _parmsEditorState.highlightsDirty = false;
+    _parmsEditorState.activeErrorIndex = errList.length > 0 ? 0 : -1;
+
+    if (summaryEl) {
+        summaryEl.textContent = errList.length > 0
+            ? `Save blocked — ${errList.length} validation error${errList.length === 1 ? '' : 's'} found (parms.ini was not modified)`
+            : (summaryMessage || 'Failed to save parms.ini.');
+    }
+    if (hintEl) {
+        hintEl.textContent = errList.length > 0
+            ? 'Click any item below to jump to & highlight its value'
+            : '';
+    }
+    if (listEl) {
+        if (errList.length > 0) {
+            listEl.innerHTML = errList.map((err, idx) => {
+                const lineBadge = err.line
+                    ? `<span class="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-200 border border-rose-400/40 mono text-[10px] font-bold shrink-0">L${Number(err.line)}</span>`
+                    : '';
+                const secKey = (err.section && err.key)
+                    ? `[${escSvg(err.section)}] ${escSvg(err.key)}`
+                    : (err.section ? `[${escSvg(err.section)}]` : 'parms.ini');
+                const valPill = (err.value !== undefined && err.value !== null && String(err.value).length > 0)
+                    ? `<code class="px-1.5 py-0.5 rounded bg-rose-500/30 border border-rose-400/50 text-amber-200 mono text-[10px] break-all">${escSvg(String(err.value))}</code>`
+                    : '';
+                const reasonText = escSvg(err.reason || summaryMessage || 'Invalid value.');
+                const activeCls = idx === 0 ? 'bg-rose-900/40' : 'hover:bg-rose-900/25';
+                return `<button type="button" data-parms-err-idx="${idx}" onclick="focusParmsEditorError(${idx})" class="w-full text-left px-3 py-2 flex items-start gap-2 transition cursor-pointer ${activeCls}">`
+                    + lineBadge
+                    + `<div class="min-w-0 flex-1 space-y-0.5">`
+                    + `<div class="flex flex-wrap items-center gap-1.5 text-[11px]"><span class="mono font-bold text-white">${secKey}</span>${valPill}</div>`
+                    + `<div class="text-[11px] text-rose-200/95 leading-snug break-words">${reasonText}</div>`
+                    + `</div></button>`;
+            }).join('');
+            listEl.classList.remove('hidden');
+        } else {
+            listEl.innerHTML = '';
+            listEl.classList.add('hidden');
+        }
+    }
+    if (banner) banner.classList.remove('hidden');
+
+    _renderParmsEditorHighlights();
+    if (errList.length > 0) {
+        focusParmsEditorError(0);
+    }
+}
+
+function onParmsEditorInput() {
+    if (Array.isArray(_parmsEditorState.validationErrors) && _parmsEditorState.validationErrors.length > 0) {
+        _parmsEditorState.highlightsDirty = true;
+        _clearParmsEditorErrors(false);
+        const hintEl = document.getElementById('parmsEditorErrorHint');
+        if (hintEl) hintEl.textContent = 'Edited — click Save Changes to re-validate';
+    } else {
+        const errEl = document.getElementById('parmsEditorErrorBanner');
+        if (errEl && !errEl.classList.contains('hidden')) {
+            _clearParmsEditorErrors(true);
+        }
+    }
+    syncParmsEditorHighlightScroll();
     _updateParmsEditorDirtyMeta();
 }
 
@@ -4383,16 +4745,16 @@ function jumpToParmsEditorSection(secName) {
         const totalLines = Math.max(1, lines.length);
         const ratio = foundLine / totalLines;
         ta.scrollTop = Math.max(0, Math.floor(ta.scrollHeight * ratio - 36));
+        syncParmsEditorHighlightScroll();
     }
 }
 
 async function openParmsEditorModal() {
     const modal = document.getElementById('parmsEditorModal');
     if (!modal) return;
-    const errEl = document.getElementById('parmsEditorErrorBanner');
     const okEl = document.getElementById('parmsEditorSuccessBanner');
     const ta = document.getElementById('parmsEditorTextarea');
-    if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+    _clearParmsEditorErrors(true);
     if (okEl) okEl.classList.add('hidden');
     _parmsEditorState.savedSinceOpen = false;
     _parmsEditorState.loaded = false;
@@ -4404,6 +4766,8 @@ async function openParmsEditorModal() {
         ta.focus();
         ta.setSelectionRange(0, 0);
         ta.scrollTop = 0;
+        ta.scrollLeft = 0;
+        syncParmsEditorHighlightScroll();
     }
 }
 
@@ -4413,12 +4777,11 @@ async function loadParmsEditorContent(_force = false) {
     const sub = document.getElementById('parmsEditorSubtitle');
     const fileBadge = document.getElementById('parmsEditorFileBadge');
     const redBadge = document.getElementById('parmsEditorRedactedBadge');
-    const errEl = document.getElementById('parmsEditorErrorBanner');
     const reloadBtn = document.getElementById('btnParmsEditorReload');
 
     _parmsEditorState.loading = true;
     if (reloadBtn) reloadBtn.disabled = true;
-    if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+    _clearParmsEditorErrors(true);
     _updateParmsEditorDirtyMeta();
 
     try {
@@ -4436,7 +4799,10 @@ async function loadParmsEditorContent(_force = false) {
         _parmsEditorState.sections = Array.isArray(data.sections) ? data.sections : [];
         _parmsEditorState.watcher = data.watcher || null;
 
-        if (ta) ta.value = content;
+        if (ta) {
+            ta.value = content;
+            syncParmsEditorHighlightScroll();
+        }
         if (fileBadge) fileBadge.textContent = _parmsEditorState.filename;
         if (redBadge) {
             const rc = _parmsEditorState.redactedCount;
@@ -4454,10 +4820,7 @@ async function loadParmsEditorContent(_force = false) {
         }
         _syncParmsEditorSyncBadge(data.watcher || window._latestParmsWatcherStatus);
     } catch (err) {
-        if (errEl) {
-            errEl.textContent = (err && err.message) ? err.message : 'Unable to load parms.ini.';
-            errEl.classList.remove('hidden');
-        }
+        _renderParmsEditorErrors((err && err.message) ? err.message : 'Unable to load parms.ini.', []);
     } finally {
         _parmsEditorState.loading = false;
         if (reloadBtn) reloadBtn.disabled = false;
@@ -4468,7 +4831,6 @@ async function loadParmsEditorContent(_force = false) {
 async function saveParmsEditorChanges() {
     if (_parmsEditorState.loading || _parmsEditorState.saving || !_parmsEditorState.loaded) return;
     const ta = document.getElementById('parmsEditorTextarea');
-    const errEl = document.getElementById('parmsEditorErrorBanner');
     const okEl = document.getElementById('parmsEditorSuccessBanner');
     const okTextEl = document.getElementById('parmsEditorSuccessText');
     const reloadBtn = document.getElementById('btnParmsEditorReload');
@@ -4476,7 +4838,8 @@ async function saveParmsEditorChanges() {
 
     _parmsEditorState.saving = true;
     if (reloadBtn) reloadBtn.disabled = true;
-    if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+    _clearParmsEditorErrors(true);
+    if (okEl) okEl.classList.add('hidden');
     _updateParmsEditorDirtyMeta();
 
     try {
@@ -4490,9 +4853,12 @@ async function saveParmsEditorChanges() {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data.status !== 'ok') {
-            throw new Error(data.message || `Save failed (HTTP ${res.status})`);
+            const saveErr = new Error(data.message || `Save failed (HTTP ${res.status})`);
+            saveErr.validationErrors = Array.isArray(data.errors) ? data.errors : [];
+            throw saveErr;
         }
 
+        _clearParmsEditorErrors(true);
         const nextContent = String(data.content !== undefined ? data.content : content);
         _parmsEditorState.originalText = nextContent;
         _parmsEditorState.redactedCount = Number(data.redacted_key_count ?? _parmsEditorState.redactedCount);
@@ -4501,8 +4867,11 @@ async function saveParmsEditorChanges() {
 
         if (ta) {
             const scrollTop = ta.scrollTop;
+            const scrollLeft = ta.scrollLeft;
             ta.value = nextContent;
             ta.scrollTop = scrollTop;
+            ta.scrollLeft = scrollLeft;
+            syncParmsEditorHighlightScroll();
         }
         const sub = document.getElementById('parmsEditorSubtitle');
         if (sub) {
@@ -4536,10 +4905,11 @@ async function saveParmsEditorChanges() {
             fetchAllData(true).catch(() => {});
         }
     } catch (err) {
-        if (errEl) {
-            errEl.textContent = (err && err.message) ? err.message : 'Failed to save parms.ini.';
-            errEl.classList.remove('hidden');
-        }
+        const structuredErrors = (err && Array.isArray(err.validationErrors)) ? err.validationErrors : [];
+        _renderParmsEditorErrors(
+            (err && err.message) ? err.message : 'Failed to save parms.ini.',
+            structuredErrors
+        );
     } finally {
         _parmsEditorState.saving = false;
         if (reloadBtn) reloadBtn.disabled = false;
@@ -4766,12 +5136,28 @@ document.addEventListener('keydown', (e) => {
 }, true);
 
 
+let _candResizeTimer = null;
+function _bindKinematicsTableResizeSync() {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    if (window._kinematicsTableResizeBound) return;
+    window._kinematicsTableResizeBound = true;
+    window.addEventListener('resize', () => {
+        if (!candidateBuyRowsEnabled) return;
+        if (_candResizeTimer) clearTimeout(_candResizeTimer);
+        _candResizeTimer = setTimeout(() => {
+            _candResizeTimer = null;
+            _syncKinematicsTableWindowHeight();
+        }, 120);
+    });
+}
+
 // Initialize engine telemetry loop once all dashboard script modules are loaded
 function initDashboardApp() {
     syncTrackerCadenceButtons();
     syncTracker5sTimer();
     updateSortHeaderIndicators();
     syncCandidateToggleButton();
+    _bindKinematicsTableResizeSync();
     openWorkspaceView(_resolveInitialWorkspaceView(), false);
     fetchAllData();
     fetchMinuteSummaries();

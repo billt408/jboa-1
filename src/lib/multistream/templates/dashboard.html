@@ -913,9 +913,9 @@
             </div>
         </div>
 
-        <!-- Main Instruments Kinematics Table (Scrollable container to protect bottom panel) -->
+        <!-- Main Instruments Kinematics Table (Scrollable container; dynamically expands when Candidate BUY LOG rows are active) -->
         <div class="bg-slate-900/50 border border-slate-800/80 rounded-2xl overflow-hidden shadow-xl">
-            <div class="max-h-[380px] overflow-y-auto">
+            <div id="kinematicsTableScrollWrap" class="max-h-[380px] overflow-y-auto transition-[max-height] duration-200">
                 <table class="w-full text-left text-xs">
                     <thead class="sticky top-0 z-20 bg-slate-950/90 backdrop-blur border-b border-slate-800 text-slate-400 font-semibold shadow-sm">
                         <tr>
@@ -2340,7 +2340,13 @@
             </div>
 
             <div class="flex-1 min-h-0 flex flex-col p-4 sm:p-5 gap-2.5 overflow-hidden bg-[#0a1020]">
-                <div id="parmsEditorErrorBanner" class="hidden px-3 py-2 rounded-xl bg-rose-950/60 border border-rose-500/60 text-xs mono text-rose-200 break-words shrink-0"></div>
+                <div id="parmsEditorErrorBanner" class="hidden rounded-xl bg-rose-950/65 border border-rose-500/65 text-xs text-rose-100 shrink-0 overflow-hidden">
+                    <div class="px-3 py-2 bg-rose-950/85 border-b border-rose-500/35 flex flex-wrap items-center justify-between gap-2">
+                        <span id="parmsEditorErrorSummary" class="mono font-bold text-rose-200 break-words">Validation failed.</span>
+                        <span id="parmsEditorErrorHint" class="text-[10px] mono text-rose-300/90">Click an item to jump &amp; highlight</span>
+                    </div>
+                    <div id="parmsEditorErrorList" class="hidden max-h-36 overflow-y-auto divide-y divide-rose-500/20"></div>
+                </div>
                 <div id="parmsEditorSuccessBanner" class="hidden px-3.5 py-2.5 rounded-xl bg-emerald-950/45 border border-emerald-500/50 text-xs text-emerald-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
                     <span id="parmsEditorSuccessText" class="mono">Changes saved.</span>
                     <div class="flex items-center gap-2">
@@ -2352,7 +2358,12 @@
                         </button>
                     </div>
                 </div>
-                <textarea id="parmsEditorTextarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" oninput="onParmsEditorInput()" placeholder="Loading parms.ini..." class="flex-1 min-h-0 w-full rounded-xl bg-slate-950 border border-slate-800 focus:border-cyan-500/70 p-3.5 text-xs mono leading-relaxed text-slate-100 resize-none focus:outline-none"></textarea>
+                <div id="parmsEditorEditorWrap" class="relative flex-1 min-h-0 w-full rounded-xl bg-slate-950 border border-slate-800 focus-within:border-cyan-500/70 overflow-hidden transition-colors">
+                    <div id="parmsEditorHighlightViewport" aria-hidden="true" class="pointer-events-none absolute inset-0 overflow-hidden select-none">
+                        <pre id="parmsEditorHighlightBackdrop" aria-hidden="true" class="m-0 p-3.5 text-xs mono leading-relaxed whitespace-pre text-transparent min-w-full w-max will-change-transform"></pre>
+                    </div>
+                    <textarea id="parmsEditorTextarea" wrap="off" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" onscroll="syncParmsEditorHighlightScroll()" oninput="onParmsEditorInput()" placeholder="Loading parms.ini..." class="relative z-10 w-full h-full bg-transparent p-3.5 border-0 text-xs mono leading-relaxed text-slate-100 caret-amber-300 whitespace-pre overflow-auto resize-none focus:outline-none"></textarea>
+                </div>
             </div>
 
             <div class="px-5 py-3 bg-slate-950/90 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
