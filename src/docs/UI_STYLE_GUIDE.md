@@ -84,10 +84,10 @@ flowchart TB
 | Surface / Role | Tailwind Classes / Hex | Opacity & Border Token | Where Used |
 | :--- | :--- | :--- | :--- |
 | **Page Canvas** | `bg-[#080d19]` `text-slate-100` | `selection:bg-indigo-500 selection:text-white` | `dashboard.html`, `login.html` (`<body>`) |
-| **Sticky Top Header** | `bg-slate-900/80 backdrop-blur` | `border-b border-slate-800/80` | `<header>` on Port `5001` (`z-40`) |
-| **Navigable Hub Cards** | `bg-slate-900/60 hover:bg-slate-900/90` | `border border-slate-800/90 rounded-2xl p-5` | `#hubTrackerCard`, `#hubContractsCard`, `#hubTradeAnalyzerCard`, `#hubLegacyCard` |
-| **Static Display Panels** | `bg-slate-900/65` | `border border-slate-700/90 rounded-2xl p-5` | `#hubAccountDetailsPanel`, `#hubEngineDetailsPanel` |
-| **Nested Dark Sub-Cards** | `bg-slate-950/60` or `bg-slate-950/70` | `border border-slate-800/80 rounded-xl` | Engine Buyer/Seller cards, Next-Step Projection, 3-Panel Chart box |
+| **Sticky Top Header** | `bg-slate-900/80 backdrop-blur` | `border-b border-slate-800/80` (dark-boosted `rgba(100,116,139,0.70)` via `dashboard.css`) | `<header>` on Port `5001` (`z-40`) |
+| **Navigable Hub Cards** | `bg-slate-900/60 hover:bg-slate-900/90` | `border border-slate-500/75 hover:border-*-300 rounded-2xl p-5` + outer glow halo | `#hubTrackerCard`, `#hubContractsCard`, `#hubTradeAnalyzerCard`, `#hubLegacyCard` |
+| **Static Display Panels** | `bg-slate-900/65` | `border border-slate-500/75 rounded-2xl p-5` | `#hubAccountDetailsPanel`, `#hubEngineDetailsPanel` |
+| **Nested Dark Sub-Cards** | `bg-slate-950/60` or `bg-slate-950/70` | `border border-slate-800/80 rounded-xl` (dark-boosted `rgba(100,116,139,0.70)` via `dashboard.css`) | Engine Buyer/Seller cards, Next-Step Projection, 3-Panel Chart box |
 | **Data Field Rows / Chips** | `bg-slate-800/70` | `border border-slate-700/60 rounded-lg` | `TZ: PST`, Account balance rows, Stop-Loss / Peak Guard / 30D RSI rows |
 | **Modal Backdrop Overlay** | `bg-black/75` or `bg-black/80` | `backdrop-blur-sm` | All modal overlays (`z-[50]` through `z-[85]`) |
 
@@ -210,12 +210,12 @@ flowchart LR
 
 | Component | Element & ID | Resting Border | Hover Accent | Header Eyebrow | Focus Ring |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Symbol/Option Tracker** | `<button id="hubTrackerCard">` | `border-slate-800/90` | `hover:border-cyan-500/55` | `text-indigo-300` | `focus-visible:ring-cyan-400` |
-| **Contract Details** | `<button id="hubContractsCard">` | `border-slate-800/90` | `hover:border-amber-500/55` | `text-amber-400` | `focus-visible:ring-amber-400` |
-| **Analytics** | `<button id="hubTradeAnalyzerCard">` | `border-slate-800/90` | `hover:border-emerald-500/55` | `text-emerald-400` | `focus-visible:ring-emerald-400` |
-| **Legacy Main Panel** | `<button id="hubLegacyCard">` | `border-slate-800/90` | `hover:border-indigo-500/55` | `text-indigo-400` | `focus-visible:ring-indigo-400` |
-| **Account Details** | `<section id="hubAccountDetailsPanel">` | `border-slate-700/90` | *None (read-only)* | *N/A* | *N/A* |
-| **jboa Engine Details** | `<section id="hubEngineDetailsPanel">` | `border-slate-700/90` | *None on outer frame* | *N/A* | *Child drilldowns focusable* |
+| **Symbol/Option Tracker** | `<button id="hubTrackerCard">` | `border-slate-500/75` | `hover:border-cyan-300` + cyan glow halo | `text-indigo-300` | `focus-visible:ring-cyan-300` |
+| **Contract Details** | `<button id="hubContractsCard">` | `border-slate-500/75` | `hover:border-amber-300` + amber glow halo | `text-amber-400` | `focus-visible:ring-amber-300` |
+| **Analytics** | `<button id="hubTradeAnalyzerCard">` | `border-slate-500/75` | `hover:border-emerald-300` + emerald glow halo | `text-emerald-400` | `focus-visible:ring-emerald-300` |
+| **Legacy Main Panel** | `<button id="hubLegacyCard">` | `border-slate-500/75` | `hover:border-indigo-300` + indigo glow halo | `text-indigo-400` | `focus-visible:ring-indigo-300` |
+| **Account Details** | `<section id="hubAccountDetailsPanel">` | `border-slate-500/75` | *None (read-only)* | *N/A* | *N/A* |
+| **jboa Engine Details** | `<section id="hubEngineDetailsPanel">` | `border-slate-500/75` | *None on outer frame* | *N/A* | *Child drilldowns focusable* |
 
 ```text
 +-------------------------------------------------------+  <- Outer Card: bg-slate-900/60, rounded-2xl, p-5
@@ -505,8 +505,8 @@ flowchart BT
 ### Key Modal & Interactive Sub-Systems
 
 * **Modal Frame Accent Borders:** Primary modals communicate workflow domain via subtle 1px accent borders on `bg-slate-900 rounded-2xl shadow-2xl`:
-  * Analytics (`#analyzeDayModal`): `border-amber-500/35`
-  * Analyze – Ratchet Scope (`#analyzeRatchetScopeModal`): `border-emerald-500/35` (header dot `bg-emerald-400`, selectable radio cards with `border-emerald-400/70 bg-emerald-950/20` / cyan inactive hover)
+  * Analytics (`#analyzeDayModal`): `border-amber-400/60`
+  * Analyze – Ratchet Scope (`#analyzeRatchetScopeModal`): `border-emerald-400/60` (header dot `bg-emerald-400`, selectable radio cards with `border-emerald-400/70 bg-emerald-950/20` / cyan inactive hover)
   * Docs Viewer (`#docsModal`): split left catalog sidebar (`bg-cyan-500/15 border-cyan-500/40` active document) + safe Markdown/Mermaid article pane (`max-w-4xl mx-auto`)
 * **Action-First Analytics Landing (`Choose an Analyzer`):** `#analyzeDayModal` opens on a 5-card picker grid (`Overall Analysis`, `Analyze – Buy Side`, `Analyze – Ratchet`, `Analyze – Daily P/L`, `Visualize Trades`) with `#tradeAnalyzerParamsBar` (`From` / `Through` / inline `Scope` / `Window` / `Metric` / `Run Analysis →`) hidden until an action is selected.
 * **Bidirectional SVG ↔ Card Cross-Highlighting (`dashboard.css`):** Inside **Visualize Trades** (`#dynamicExitRulesModal`), hovering/focusing any chart threshold or tier card adds `.dyn-has-highlight` to `#dynExitMapBody`, dimming unrelated items (`opacity: 0.16` on `.dyn-svg-item`, `opacity: 0.36` on `.dyn-tier-card`) while elevating `.is-dyn-highlighted` / `.is-dyn-primary` with CSS `--dyn-glow` drop-shadows and `-4px` left slide (`scale(1.014)`).

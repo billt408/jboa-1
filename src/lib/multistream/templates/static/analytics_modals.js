@@ -1284,7 +1284,7 @@ function renderTradeAnalyzerLanding() {
                 <p class="text-xs text-slate-400 mono max-w-2xl mx-auto">Select an action below to display only the parameters applicable to that action.</p>
             </div>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                <button type="button" onclick="selectTradeAnalyzerAction('overall')" class="group text-left rounded-2xl bg-slate-950/75 hover:bg-slate-900/95 border border-slate-800 hover:border-cyan-500/60 p-4 transition space-y-2.5 cursor-pointer">
+                <button type="button" onclick="selectTradeAnalyzerAction('overall')" class="group text-left rounded-2xl bg-slate-950/75 hover:bg-slate-900/95 border border-slate-600/80 hover:border-cyan-300 p-4 transition space-y-2.5 cursor-pointer">
                     <div class="flex items-start justify-between gap-2">
                         <div>
                             <div class="text-xs font-bold text-white group-hover:text-cyan-200 transition">Overall analysis</div>
@@ -1299,7 +1299,7 @@ function renderTradeAnalyzerLanding() {
                     </div>
                 </button>
 
-                <button type="button" onclick="selectTradeAnalyzerAction('buy_side')" class="group text-left rounded-2xl bg-slate-950/75 hover:bg-slate-900/95 border border-slate-800 hover:border-sky-500/60 p-4 transition space-y-2.5 cursor-pointer">
+                <button type="button" onclick="selectTradeAnalyzerAction('buy_side')" class="group text-left rounded-2xl bg-slate-950/75 hover:bg-slate-900/95 border border-slate-600/80 hover:border-sky-300 p-4 transition space-y-2.5 cursor-pointer">
                     <div class="flex items-start justify-between gap-2">
                         <div>
                             <div class="text-xs font-bold text-white group-hover:text-sky-200 transition">Analyze &ndash; buy side</div>
@@ -1314,7 +1314,7 @@ function renderTradeAnalyzerLanding() {
                     </div>
                 </button>
 
-                <button type="button" onclick="selectTradeAnalyzerAction('ratchet')" class="group text-left rounded-2xl bg-slate-950/75 hover:bg-slate-900/95 border border-slate-800 hover:border-emerald-500/60 p-4 transition space-y-2.5 cursor-pointer">
+                <button type="button" onclick="selectTradeAnalyzerAction('ratchet')" class="group text-left rounded-2xl bg-slate-950/75 hover:bg-slate-900/95 border border-slate-600/80 hover:border-emerald-300 p-4 transition space-y-2.5 cursor-pointer">
                     <div class="flex items-start justify-between gap-2">
                         <div>
                             <div class="text-xs font-bold text-white group-hover:text-emerald-200 transition">Analyze - ratchet</div>
@@ -1329,7 +1329,7 @@ function renderTradeAnalyzerLanding() {
                     </div>
                 </button>
 
-                <button type="button" onclick="selectTradeAnalyzerAction('daily_pnl')" class="group text-left rounded-2xl bg-slate-950/75 hover:bg-slate-900/95 border border-slate-800 hover:border-amber-500/60 p-4 transition space-y-2.5 cursor-pointer">
+                <button type="button" onclick="selectTradeAnalyzerAction('daily_pnl')" class="group text-left rounded-2xl bg-slate-950/75 hover:bg-slate-900/95 border border-slate-600/80 hover:border-amber-300 p-4 transition space-y-2.5 cursor-pointer">
                     <div class="flex items-start justify-between gap-2">
                         <div>
                             <div class="text-xs font-bold text-white group-hover:text-amber-200 transition">Analyze &ndash; daily P/L</div>
@@ -1344,7 +1344,7 @@ function renderTradeAnalyzerLanding() {
                     </div>
                 </button>
 
-                <button type="button" onclick="selectTradeAnalyzerAction('visualize_trades')" class="md:col-span-2 group text-left rounded-2xl bg-slate-950/75 hover:bg-slate-900/95 border border-slate-800 hover:border-indigo-500/60 p-4 transition space-y-2.5 cursor-pointer">
+                <button type="button" onclick="selectTradeAnalyzerAction('visualize_trades')" class="md:col-span-2 group text-left rounded-2xl bg-slate-950/75 hover:bg-slate-900/95 border border-slate-600/80 hover:border-indigo-300 p-4 transition space-y-2.5 cursor-pointer">
                     <div class="flex items-start justify-between gap-2">
                         <div>
                             <div class="text-xs font-bold text-white group-hover:text-indigo-200 transition">Visualize Trades</div>

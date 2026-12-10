@@ -102,7 +102,7 @@ from lib.multistream.web import (
 
 # Semantic version: major.minor.build — increment build on every multiStreamRSI.py edit;
 # change major/minor only when explicitly requested.
-APP_VERSION = "0.1.163"
+APP_VERSION = "0.1.168"
 RUN_ID = datetime.now().strftime("%Y%m%d-%H%M%S-%f") + "-" + uuid4().hex[:8]
 set_app_version(APP_VERSION)
 if not _is_compiled_binary():

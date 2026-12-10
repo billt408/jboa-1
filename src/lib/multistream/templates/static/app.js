@@ -113,6 +113,15 @@ function _syncLegacyQueueSummary() {
     if (wsQlEl) wsQlEl.textContent = `${pending} / ${late}`;
 }
 
+let _latestNasdaqGateState = {
+    gateOn: Boolean(typeof NASDAQ_MUST_BE_POSITIVE !== 'undefined' ? NASDAQ_MUST_BE_POSITIVE : false),
+    isBlocked: false,
+    isPos: false,
+    sym: (typeof NASDAQ_SYMBOL !== 'undefined' && NASDAQ_SYMBOL) ? NASDAQ_SYMBOL : 'QQQ',
+    diff: null,
+    diffPct: null,
+};
+
 function renderNasdaqAndRsi30Telemetry(nq, rsi30Info) {
     const hdrBadge = document.getElementById('nasdaqHeaderBadge');
     const symEls = _getPairedEls('telemetryNasdaqSym');
@@ -135,6 +144,14 @@ function renderNasdaqAndRsi30Telemetry(nq, rsi30Info) {
         const isNeg = diff !== null && diff < 0;
         const isDown = diff !== null && diff <= 0;
         const dirArrow = diff !== null ? (isPos ? '▲' : (isNeg ? '▼' : '•')) : '';
+        _latestNasdaqGateState = {
+            gateOn,
+            isBlocked: Boolean(gateOn && isDown),
+            isPos,
+            sym,
+            diff,
+            diffPct,
+        };
 
         symEls.forEach(el => { el.textContent = sym; });
         const staticBadgeCls = 'inline-flex items-center px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 text-[10px] mono font-semibold uppercase tracking-wide cursor-default select-none whitespace-nowrap';
@@ -232,6 +249,13 @@ function renderNasdaqAndRsi30Telemetry(nq, rsi30Info) {
             r30Badge.className = `${staticTagCls} shrink-0`;
             r30Badge.title = `Startup config: 30-day daily RSI always collected & displayed (buy gate OFF; threshold when enabled > ${minVal.toFixed(1)})${seededTag}`;
         }
+    }
+
+    if (typeof _syncTrackerCandidatesIndicators === 'function' && latestData) {
+        _syncTrackerCandidatesIndicators(latestData);
+    }
+    if (typeof syncCandidateToggleButton === 'function') {
+        syncCandidateToggleButton();
     }
 }
 
@@ -922,10 +946,60 @@ function _collectCurrentCandidateSymbols() {
     return out;
 }
 
+function _syncTrackerCandidatesIndicators(explicitData = null) {
+    const data = explicitData || latestData;
+    if (!data) return;
+    const consolidated = data.consolidated_symbols || [];
+    const rsiLow = _getBuyRsiThreshold();
+    const candSymbols = consolidated.filter(_isRsiBuyCandidate);
+    const candCount = candSymbols.length;
+    const is5sCadence = window._trackerUpdateCadence === '5s';
+    const cadDesc = is5sCadence ? '5s live tick' : '1m finalized';
+    const latestEvalIso = consolidated
+        .map(c => c.latest_tick_time_utc || c.latest_bar_timestamp || '')
+        .filter(Boolean)
+        .sort()
+        .pop() || '';
+    const evalTimeStr = latestEvalIso ? ` · eval ${fmtTzClock(latestEvalIso, { second: '2-digit' })} ${displayTzAbbr}` : '';
+    const nqGate = _latestNasdaqGateState || {};
+    const nqBlocked = Boolean(nqGate.isBlocked);
+    const nqSym = nqGate.sym || NASDAQ_SYMBOL || 'QQQ';
+    const nqDiffLabel = (nqGate.diff !== null && nqGate.diff !== undefined)
+        ? `${nqGate.diff >= 0 ? '+' : ''}${nqGate.diff.toFixed(2)}`
+        : '<= 0';
+    const blockNotice = nqBlocked
+        ? ` · BLOCKED by nasdaq_must_be_positive=true (${nqSym} ${nqDiffLabel} <= 0 — auto-buys disabled until ${nqSym} > 0)`
+        : '';
+    const candTip = candCount > 0
+        ? `${candCount} active candidate${candCount === 1 ? '' : 's'} (RSI <= ${rsiLow.toFixed(1)} · ${cadDesc} cadence${evalTimeStr}${blockNotice}): ${candSymbols.map(c => `${c.symbol} (${(safeNum(c.rsi) ?? 0).toFixed(1)})`).join(', ')}`
+        : `0 active candidates meeting RSI <= ${rsiLow.toFixed(1)} (${cadDesc} cadence${evalTimeStr}${blockNotice})`;
+
+    ['hubTrackerCandidatesCount', 'wsTrackerCandidatesCount'].forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const szCls = id === 'wsTrackerCandidatesCount' ? '' : 'text-sm mt-0.5 ';
+        if (nqBlocked) {
+            const numCls = candCount > 0 ? 'text-amber-300' : 'text-slate-400';
+            const nextHtml = `<span class="${numCls}">${candCount}</span><span class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/45 text-[9.5px] font-semibold uppercase tracking-wide whitespace-nowrap">${escSvg(nqSym)} Blocked</span>`;
+            if (el.innerHTML !== nextHtml) el.innerHTML = nextHtml;
+            el.className = `mono font-bold tabular-nums inline-flex flex-wrap items-center gap-1.5 ${szCls}`;
+        } else {
+            const countTxt = String(candCount);
+            if (el.textContent !== countTxt) el.textContent = countTxt;
+            el.className = `mono font-bold tabular-nums ${szCls}${candCount > 0 ? 'text-emerald-400' : 'text-slate-300'}`;
+        }
+        if (el.title !== candTip) el.title = candTip;
+        if (id === 'hubTrackerCandidatesCount' && el.parentElement && el.parentElement.title !== candTip) {
+            el.parentElement.title = candTip;
+        }
+    });
+}
+
 function syncCandidateToggleButton(explicitCount = null) {
     const btn = document.getElementById('btnCandidateToggle');
     const dot = document.getElementById('candidateToggleDot');
     const cntEl = document.getElementById('candidateToggleCount');
+    const blockedTag = document.getElementById('candidateToggleBlockedTag');
     const rsiLow = _getBuyRsiThreshold();
     let candCount = explicitCount;
     if (candCount === null && latestData) {
@@ -937,15 +1011,38 @@ function syncCandidateToggleButton(explicitCount = null) {
     if (cntEl && candCount !== null && candCount !== undefined) {
         cntEl.textContent = String(candCount);
     }
+    const nqGate = _latestNasdaqGateState || {};
+    const nqBlocked = Boolean(nqGate.isBlocked);
+    const nqSym = nqGate.sym || NASDAQ_SYMBOL || 'QQQ';
+    if (blockedTag) {
+        blockedTag.textContent = `${nqSym} Blocked`;
+        blockedTag.classList.toggle('hidden', !nqBlocked);
+    }
     if (!btn) return;
     btn.setAttribute('aria-pressed', candidateBuyRowsEnabled ? 'true' : 'false');
     const cadLabel = (latestOptionBuyerStatus && latestOptionBuyerStatus.buy_eval_cadence)
         ? ` · eval cadence: ${latestOptionBuyerStatus.buy_eval_cadence}`
         : '';
+    const nqDiffLabel = (nqGate.diff !== null && nqGate.diff !== undefined)
+        ? `${nqGate.diff >= 0 ? '+' : ''}${nqGate.diff.toFixed(2)}`
+        : '<= 0';
+    const blockNote = nqBlocked
+        ? ` | BLOCKED by nasdaq_must_be_positive=true (${nqSym} ${nqDiffLabel} <= 0): auto-buys disabled until ${nqSym} > 0`
+        : '';
     btn.title = candidateBuyRowsEnabled
-        ? `Showing live latest BUY decision log row beneath each symbol with RSI <= ${rsiLow.toFixed(1)}${cadLabel} (click to hide)`
-        : `Show live latest BUY decision log row beneath each symbol with RSI <= ${rsiLow.toFixed(1)}${cadLabel}`;
-    if (candidateBuyRowsEnabled) {
+        ? `Showing live latest BUY decision log row beneath each symbol with RSI <= ${rsiLow.toFixed(1)}${cadLabel}${blockNote} (click to hide)`
+        : `Show live latest BUY decision log row beneath each symbol with RSI <= ${rsiLow.toFixed(1)}${cadLabel}${blockNote}`;
+    if (nqBlocked) {
+        if (candidateBuyRowsEnabled) {
+            btn.className = 'px-2.5 py-1 rounded-lg border font-semibold transition bg-rose-950/60 text-rose-100 border-rose-500/60 hover:bg-rose-950/80 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-sm mr-1';
+            if (dot) dot.className = 'w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse shrink-0';
+            if (cntEl) cntEl.className = `mono text-[10px] px-1 rounded bg-rose-950/90 ${(candCount ?? 0) > 0 ? 'text-amber-300' : 'text-rose-200'} tabular-nums`;
+        } else {
+            btn.className = 'px-2.5 py-1 rounded-lg border font-semibold transition bg-slate-800 text-slate-300 border-rose-500/45 hover:text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer mr-1';
+            if (dot) dot.className = 'w-1.5 h-1.5 rounded-full bg-rose-400 shrink-0';
+            if (cntEl) cntEl.className = `mono text-[10px] px-1 rounded bg-slate-900/90 ${(candCount ?? 0) > 0 ? 'text-amber-300' : 'text-slate-400'} tabular-nums`;
+        }
+    } else if (candidateBuyRowsEnabled) {
         btn.className = 'px-2.5 py-1 rounded-lg border font-semibold transition bg-emerald-600/25 text-emerald-200 border-emerald-500/60 hover:bg-emerald-600/35 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-sm mr-1';
         if (dot) dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0';
         if (cntEl) cntEl.className = 'mono text-[10px] px-1 rounded bg-emerald-950/80 text-emerald-200 tabular-nums';
@@ -2159,6 +2256,10 @@ function renderKinematics(data) {
         const el = document.getElementById(id);
         if (el) el.textContent = String(streamsCount);
     });
+
+    // 1b. Active RSI buy candidates across consolidated symbols (updated per active 5s/1m refresh cadence)
+    _syncTrackerCandidatesIndicators(data);
+
     const lateEl = document.getElementById('lateRecordsCount');
     if (data.total_late_records !== undefined) {
         window._latestLateRecordsCount = data.total_late_records;

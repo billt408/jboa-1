@@ -7,6 +7,45 @@
 #   [vX.Y.Z] YYYY-MM-DD
 #   relative/path/to/file
 
+[v0.1.168] 2026-12-10
+multiStreamRSI.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/app.js
+lib/multistream/templates/static/trade_modals.js
+lib/multistream/templates/static/dashboard.css
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.167] 2026-12-10
+multiStreamRSI.py
+lib/multistream/templates/static/trade_modals.js
+lib/multistream/templates/static/dashboard.css
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.166] 2026-12-10
+multiStreamRSI.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/app.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
+[v0.1.165] 2026-12-10
+multiStreamRSI.py
+lib/multistream/templates/static/dashboard.css
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/login.html
+lib/multistream/templates/static/analytics_modals.js
+lib/multistream/templates/static/trade_modals.js
+docs/UI_STYLE_GUIDE.md
+docs/CHANGELOG.md
+
+[v0.1.164] 2026-12-10
+multiStreamRSI.py
+lib/multistream/templates/static/trade_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
 [v0.1.163] 2026-12-09
 multiStreamRSI.py
 lib/multistream/templates/static/trade_modals.js

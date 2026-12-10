@@ -2094,8 +2094,8 @@ function renderOptionDrilldown() {
         const entryP = safeNum(c.entry_price) ?? 0;
         const pos = pnlD >= 0;
         const borderCls = selected
-            ? (isBuyer ? 'border-cyan-500/80 bg-cyan-950/25 shadow-md shadow-cyan-950/40' : 'border-amber-500/80 bg-amber-950/25 shadow-md shadow-amber-950/40')
-            : 'border-slate-800/80 bg-slate-950/60 hover:border-slate-700';
+            ? (isBuyer ? 'border-cyan-300 bg-cyan-950/35 shadow-[0_0_0_1px_rgba(103,232,249,0.7),0_0_18px_rgba(34,211,238,0.28)]' : 'border-amber-300 bg-amber-950/35 shadow-[0_0_0_1px_rgba(252,211,77,0.7),0_0_18px_rgba(245,158,11,0.28)]')
+            : 'border-slate-700/80 bg-slate-950/60 hover:border-slate-600';
         const spec = c.strike ? `${c.underlying} $${Number(c.strike).toFixed(c.strike % 1 === 0 ? 0 : 2)} ${c.right}` : (c.underlying || '');
         const pts = c.history || [];
 
@@ -2893,6 +2893,7 @@ let _dynExitMapHoverState = null;
 let _dynExitMapActiveHoverIdx = null;
 let _dynExitMapLinkHover = null;
 let _dynExitMapLinkPinned = null;
+let _dynExitMapAutoArmed = null;
 let _dynExitMapReturnState = null;    // { modalId: string, label: string } | null
 let _dynExitRatchetPreviewTarget = null; // synthetic preview trajectory from Analyze - Ratchet
 const _dynExitParmsSnapshotCache = {}; // snapId -> { status: 'loading'|'loaded'|'missing', snapshot: obj|null }
@@ -3235,11 +3236,15 @@ function closeDynamicExitRulesModal() {
     const modal = document.getElementById('dynamicExitRulesModal');
     if (modal) modal.classList.add('hidden');
     const body = document.getElementById('dynExitMapBody');
-    if (body) delete body.dataset.lastHtml;
+    if (body) {
+        delete body.dataset.lastHtml;
+        delete body.dataset.lastClosedRenderKey;
+    }
     _dynExitMapHoverState = null;
     _dynExitMapActiveHoverIdx = null;
     _dynExitMapLinkHover = null;
     _dynExitMapLinkPinned = null;
+    _dynExitMapAutoArmed = null;
     _dynExitMapReturnState = null;
     _dynExitRatchetPreviewTarget = null;
     _dynExitSyncBackButton();
@@ -3522,8 +3527,12 @@ function selectDynamicExitMapTarget(val) {
     _dynExitMapActiveHoverIdx = null;
     _dynExitMapLinkHover = null;
     _dynExitMapLinkPinned = null;
+    _dynExitMapAutoArmed = null;
     const body = document.getElementById('dynExitMapBody');
-    if (body) delete body.dataset.lastHtml;
+    if (body) {
+        delete body.dataset.lastHtml;
+        delete body.dataset.lastClosedRenderKey;
+    }
     renderDynamicExitRulesModal();
 }
 
@@ -3539,7 +3548,10 @@ function setDynamicExitMapResolution(mode) {
     if (next === '1m') _dynExitMapWindowMin = 0;
     _dynExitMapActiveHoverIdx = null;
     const body = document.getElementById('dynExitMapBody');
-    if (body) delete body.dataset.lastHtml;
+    if (body) {
+        delete body.dataset.lastHtml;
+        delete body.dataset.lastClosedRenderKey;
+    }
     renderDynamicExitRulesModal();
 }
 
@@ -3552,7 +3564,10 @@ function setDynamicExitMapWindow(mins) {
     }
     _dynExitMapActiveHoverIdx = null;
     const body = document.getElementById('dynExitMapBody');
-    if (body) delete body.dataset.lastHtml;
+    if (body) {
+        delete body.dataset.lastHtml;
+        delete body.dataset.lastClosedRenderKey;
+    }
     renderDynamicExitRulesModal();
 }
 
@@ -4269,7 +4284,7 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
         els.push(`<g class="dyn-svg-item" data-dyn-interactive="true" data-dyn-tiers="tier3b" data-dyn-sub="breakeven" data-dyn-item-id="be_arc" data-dyn-label="${escSvg(beArcLabel)}" data-dyn-detail="${escSvg(beArcDetail)}" data-dyn-color="#22d3ee" style="--dyn-glow:rgba(34,211,238,0.88);" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)">
             <path d="${arcPath}" fill="none" stroke="transparent" stroke-width="9"/>
             <path class="dyn-be-arc" d="${arcPath}" fill="none" stroke="#22d3ee" stroke-width="1.5" stroke-dasharray="3,2"/>
-            <polygon points="${BADGE_X - 22},${(beFloorBoxY - 2).toFixed(1)} ${BADGE_X - 30},${(beFloorBoxY - 6).toFixed(1)} ${BADGE_X - 29},${(beFloorBoxY + 2).toFixed(1)}" fill="#22d3ee"/>
+            <polygon class="dyn-be-arrow" points="${BADGE_X - 22},${(beFloorBoxY - 2).toFixed(1)} ${BADGE_X - 30},${(beFloorBoxY - 6).toFixed(1)} ${BADGE_X - 29},${(beFloorBoxY + 2).toFixed(1)}" fill="#22d3ee"/>
         </g>`);
     }
 
@@ -4308,11 +4323,23 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
         }
     }
     const plottedCoords = [];
+    const compactTokens = [];
+    const compactEndAtIdx = [];
     if (visibleHoldPts.length > 0) {
-        visibleHoldPts.forEach((pt) => {
-            plottedCoords.push({ ...pt, x: xOfMin(pt.holdMin), y: yOf(pt.pnlPct) });
-        });
-        const polyPts = plottedCoords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+        let prevTok = '';
+        for (let i = 0; i < visibleHoldPts.length; i++) {
+            const pt = visibleHoldPts[i];
+            const px = xOfMin(pt.holdMin);
+            const py = yOf(pt.pnlPct);
+            plottedCoords.push({ ...pt, x: px, y: py });
+            const tok = `${px.toFixed(1)},${py.toFixed(1)}`;
+            if (tok !== prevTok) {
+                compactTokens.push(tok);
+                prevTok = tok;
+            }
+            compactEndAtIdx.push(compactTokens.length);
+        }
+        const polyPts = compactTokens.join(' ');
         const strokeCol = isClosed
             ? ((plottedCoords[plottedCoords.length - 1].pnlPct >= 0) ? '#38bdf8' : '#fb7185')
             : '#38bdf8';
@@ -4341,10 +4368,12 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
         const tagW = Math.max(124, Math.min(168, Math.round(tagTxt.length * 6.0 + 18)));
         const tagX = Math.min(PLOT_X_MAX - tagW + 2, Math.max(PX0 + 8, lastPt.x - Math.round(tagW / 2)));
         const tagY = Math.max(PY_TOP + 16, Math.min(PY_BOT - 24, lastPt.y - 22));
+        els.push(`<line id="dynExitReplayPlayhead" x1="${lastPt.x.toFixed(1)}" y1="${PY_TOP}" x2="${lastPt.x.toFixed(1)}" y2="${PY_BOT}" stroke="#22d3ee" stroke-opacity="0.55" stroke-width="1.25" stroke-dasharray="3,2" style="display:none;pointer-events:none;"/>`);
         els.push(`<g id="dynExitReplayEndGroup">`);
         if (isClosed) {
             const endStarPts = _dynExitStarPoints(lastPt.x, lastPt.y, 7.8, 3.3);
             els.push(`<polygon id="dynExitReplayEndStar" points="${endStarPts}" fill="${endFill}" stroke="#020617" stroke-width="1.15"><title>SELL / Exit (${lastPt.pnlPct >= 0 ? '+' : ''}${lastPt.pnlPct.toFixed(2)}%)</title></polygon>`);
+            els.push(`<circle id="dynExitReplayEndHalo" cx="${lastPt.x.toFixed(1)}" cy="${lastPt.y.toFixed(1)}" r="9.2" fill="none" stroke="#22d3ee" stroke-opacity="0.45" stroke-width="1.4" style="display:none;pointer-events:none;"/>`);
             els.push(`<circle id="dynExitReplayEndDot" cx="${lastPt.x.toFixed(1)}" cy="${lastPt.y.toFixed(1)}" r="5.4" fill="#38bdf8" stroke="#020617" stroke-width="1.35" style="display:none;"/>`);
         } else {
             els.push(`<circle id="dynExitReplayEndDot" cx="${lastPt.x.toFixed(1)}" cy="${lastPt.y.toFixed(1)}" r="5.2" fill="${endFill}" stroke="#020617" stroke-width="1.35"><title>Live (${lastPt.pnlPct >= 0 ? '+' : ''}${lastPt.pnlPct.toFixed(2)}%)</title></circle>`);
@@ -4404,6 +4433,8 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
         yMin,
         ySpan,
         points: plottedCoords,
+        compactTokens,
+        compactEndAtIdx,
         replayStates,
         hasFastTicks: fastPts.length > 0,
         fastTicksCount: fastPts.length,
@@ -4420,12 +4451,59 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
     return `<svg id="dynExitMapSvg" viewBox="0 0 ${W} ${H}" class="w-full h-auto block select-none"${mouseHandlers}>${els.join('')}</svg>`;
 }
 
-function _dynExitReplayIntervalMs() {
-    const sp = Number(_dynExitReplay.speed || 2);
-    if (sp >= 10) return 55;
-    if (sp >= 5) return 120;
-    if (sp >= 2) return 300;
-    return 600;
+function _computeDynExitReplayPace(speed, totalPts) {
+    const sp = Number(speed || 2);
+    const n = Math.max(0, Number(totalPts || 0));
+    const cfg = sp >= 10
+        ? { targetMs: 4000, maxMs: 55, minMs: 40, targetFrames: 100 }
+        : (sp >= 5
+            ? { targetMs: 7500, maxMs: 120, minMs: 45, targetFrames: 165 }
+            : (sp >= 2
+                ? { targetMs: 15000, maxMs: 300, minMs: 55, targetFrames: 270 }
+                : { targetMs: 28000, maxMs: 600, minMs: 75, targetFrames: 370 }));
+    if (n <= 1) return { intervalMs: cfg.maxMs, stride: 1 };
+    const steps = n - 1;
+    if (steps <= cfg.targetFrames) {
+        const intervalMs = Math.max(
+            cfg.minMs,
+            Math.min(cfg.maxMs, Math.round(cfg.targetMs / steps))
+        );
+        return { intervalMs, stride: 1 };
+    }
+    return {
+        intervalMs: cfg.minMs,
+        stride: Math.max(1, Math.ceil(steps / cfg.targetFrames)),
+    };
+}
+
+function _dynExitReplayIntervalMs(totalPts) {
+    const n = Number.isFinite(Number(totalPts))
+        ? Number(totalPts)
+        : ((_dynExitMapHoverState && _dynExitMapHoverState.points) ? _dynExitMapHoverState.points.length : 0);
+    return _computeDynExitReplayPace(_dynExitReplay.speed, n).intervalMs;
+}
+
+function _nextDynExitReplayIndex(curIdx, pts, replayStates, stride) {
+    if (!Array.isArray(pts) || !pts.length) return 0;
+    const maxI = pts.length - 1;
+    const cur = Math.max(0, Math.min(maxI, Number(curIdx || 0)));
+    const step = Math.max(1, Number(stride || 1));
+    const target = Math.min(maxI, cur + step);
+    if (step <= 1 || target <= cur + 1) return target;
+    const rsCur = (replayStates && replayStates[cur]) || null;
+    const basePnl = pts[cur] ? pts[cur].pnlPct : 0;
+    for (let k = cur + 1; k < target; k++) {
+        const ptK = pts[k];
+        const rsK = (replayStates && replayStates[k]) || null;
+        if (ptK && Math.abs(ptK.pnlPct - basePnl) >= 1.5) return k;
+        if (rsCur && rsK) {
+            if (rsK.winnerTier !== rsCur.winnerTier) return k;
+            if (rsK.ratchetArmed !== rsCur.ratchetArmed) return k;
+            if (rsK.beArmed !== rsCur.beArmed) return k;
+            if (rsK.activeFloorLabel !== rsCur.activeFloorLabel) return k;
+        }
+    }
+    return target;
 }
 
 function _formatDynReplayHold(m, is5s) {
@@ -4485,11 +4563,15 @@ function _syncDynExitReplayControlsUi() {
         if (is5s) {
             resTag.textContent = '5s TICKS';
             resTag.className = 'px-1.5 py-0.5 rounded border text-[9px] font-bold bg-cyan-500/15 text-cyan-300 border-cyan-500/40';
+            resTag.title = 'Replaying recorded 5-second live ticks';
         } else {
             resTag.textContent = st.hasFastTicks ? '1m VIEW' : '1m FALLBACK';
             resTag.className = st.hasFastTicks
                 ? 'px-1.5 py-0.5 rounded border text-[9px] font-bold bg-sky-500/15 text-sky-300 border-sky-500/40'
                 : 'px-1.5 py-0.5 rounded border text-[9px] font-bold bg-amber-500/15 text-amber-300 border-amber-500/40';
+            resTag.title = st.hasFastTicks
+                ? 'Viewing 1-minute bars (switch top toggle to 5s for fast ticks)'
+                : 'No 5s fast_history ticks were recorded for this contract — replaying 1m bars';
         }
     }
 
@@ -4548,16 +4630,33 @@ function _applyDynExitReplayFrame() {
     const floorGrp = document.getElementById('dynExitReplayFloorGroup');
     const floorLine = document.getElementById('dynExitReplayFloorLine');
     const floorText = document.getElementById('dynExitReplayFloorText');
+    const playhead = document.getElementById('dynExitReplayPlayhead');
+    const endHalo = document.getElementById('dynExitReplayEndHalo');
     const endStar = document.getElementById('dynExitReplayEndStar');
     const endDot = document.getElementById('dynExitReplayEndDot');
     const endTagRect = document.getElementById('dynExitReplayEndTagRect');
     const endTagText = document.getElementById('dynExitReplayEndTagText');
 
-    const slicePts = active ? pts.slice(0, idx + 1) : pts;
-    const polyStr = slicePts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
     if (ghostLine) ghostLine.style.display = active ? '' : 'none';
     if (mainLine) {
-        mainLine.setAttribute('points', polyStr);
+        const endPos = (st.compactEndAtIdx && Number.isFinite(st.compactEndAtIdx[idx]))
+            ? st.compactEndAtIdx[idx]
+            : -1;
+        if (endPos >= 0 && st.compactTokens) {
+            const polyKey = `${active ? 'A' : 'F'}:${endPos}`;
+            if (mainLine._lastReplayPolyKey !== polyKey) {
+                const sliced = active ? st.compactTokens.slice(0, endPos) : st.compactTokens;
+                mainLine.setAttribute('points', sliced.join(' '));
+                mainLine._lastReplayPolyKey = polyKey;
+            }
+        } else {
+            const fallbackKey = `${active ? 'A' : 'F'}:${idx}:${pts.length}`;
+            if (mainLine._lastReplayPolyKey !== fallbackKey) {
+                const slicePts = active ? pts.slice(0, idx + 1) : pts;
+                mainLine.setAttribute('points', slicePts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' '));
+                mainLine._lastReplayPolyKey = fallbackKey;
+            }
+        }
         mainLine.setAttribute('stroke', pt.pnlPct >= 0 ? '#38bdf8' : '#fb7185');
     }
     if (floorGrp) {
@@ -4584,6 +4683,26 @@ function _applyDynExitReplayFrame() {
 
     const showFinalStar = !active || idx === maxIdx;
     const endFill = showFinalStar ? '#f59e0b' : (pt.pnlPct >= 0 ? '#34d399' : '#fb7185');
+    if (playhead) {
+        if (active && !showFinalStar) {
+            playhead.style.display = '';
+            playhead.setAttribute('x1', pt.x.toFixed(1));
+            playhead.setAttribute('x2', pt.x.toFixed(1));
+            playhead.setAttribute('stroke', endFill);
+        } else {
+            playhead.style.display = 'none';
+        }
+    }
+    if (endHalo) {
+        if (active && !showFinalStar) {
+            endHalo.style.display = '';
+            endHalo.setAttribute('cx', pt.x.toFixed(1));
+            endHalo.setAttribute('cy', pt.y.toFixed(1));
+            endHalo.setAttribute('stroke', endFill);
+        } else {
+            endHalo.style.display = 'none';
+        }
+    }
     if (endStar && endDot) {
         if (showFinalStar) {
             endStar.style.display = '';
@@ -4744,6 +4863,13 @@ function _applyDynExitReplayFrame() {
     });
 
     _syncDynExitReplayControlsUi();
+    if (st.isClosed) {
+        _dynExitMapAutoArmed = active
+            ? _resolveAutoArmedDynHighlight(null, true, null, st.cfg)
+            : null;
+        if (_dynExitMapAutoArmed) _dynExitMapLinkHover = null;
+        _applyDynExitMapLinkedHighlight();
+    }
 }
 
 function _ensureDynExitReplayPreferred5s() {
@@ -4761,6 +4887,34 @@ function _ensureDynExitReplayPreferred5s() {
     return false;
 }
 
+function _startDynExitReplayTimer() {
+    if (_dynExitReplay.timer) {
+        clearInterval(_dynExitReplay.timer);
+        _dynExitReplay.timer = null;
+    }
+    const st = _dynExitMapHoverState;
+    const total = (st && st.points) ? st.points.length : 0;
+    const pace = _computeDynExitReplayPace(_dynExitReplay.speed, total);
+    _dynExitReplay.playing = true;
+    _dynExitReplay.timer = setInterval(() => {
+        const modal = document.getElementById('dynamicExitRulesModal');
+        const curSt = _dynExitMapHoverState;
+        if (!modal || modal.classList.contains('hidden') || !curSt || !curSt.isClosed || !curSt.points.length) {
+            _stopDynExitReplayTimer();
+            return;
+        }
+        const maxI = curSt.points.length - 1;
+        const curI = Number(_dynExitReplay.idx ?? 0);
+        const curPace = _computeDynExitReplayPace(_dynExitReplay.speed, curSt.points.length);
+        const nextI = _nextDynExitReplayIndex(curI, curSt.points, curSt.replayStates, curPace.stride);
+        _dynExitReplay.idx = nextI;
+        if (nextI >= maxI) {
+            _stopDynExitReplayTimer();
+        }
+        _applyDynExitReplayFrame();
+    }, pace.intervalMs);
+}
+
 function toggleDynExitReplayPlay() {
     let st = _dynExitMapHoverState;
     if (!st || !st.isClosed) return;
@@ -4774,7 +4928,10 @@ function toggleDynExitReplayPlay() {
     if (switchedRes) {
         _dynExitReplay.idx = 0;
         const body = document.getElementById('dynExitMapBody');
-        if (body) delete body.dataset.lastHtml;
+        if (body) {
+            delete body.dataset.lastHtml;
+            delete body.dataset.lastClosedRenderKey;
+        }
         renderDynamicExitRulesModal();
         st = _dynExitMapHoverState;
     }
@@ -4786,23 +4943,8 @@ function toggleDynExitReplayPlay() {
     if (_dynExitReplay.idx === null || _dynExitReplay.idx >= total - 1) {
         _dynExitReplay.idx = 0;
     }
-    _dynExitReplay.playing = true;
+    _startDynExitReplayTimer();
     _applyDynExitReplayFrame();
-    _dynExitReplay.timer = setInterval(() => {
-        const modal = document.getElementById('dynamicExitRulesModal');
-        const curSt = _dynExitMapHoverState;
-        if (!modal || modal.classList.contains('hidden') || !curSt || !curSt.isClosed || !curSt.points.length) {
-            _stopDynExitReplayTimer();
-            return;
-        }
-        const maxI = curSt.points.length - 1;
-        const nextI = Math.min(maxI, Number(_dynExitReplay.idx ?? 0) + 1);
-        _dynExitReplay.idx = nextI;
-        if (nextI >= maxI) {
-            _stopDynExitReplayTimer();
-        }
-        _applyDynExitReplayFrame();
-    }, _dynExitReplayIntervalMs());
 }
 
 function stepDynExitReplay(delta) {
@@ -4815,7 +4957,10 @@ function stepDynExitReplay(delta) {
         if (switchedRes) {
             _dynExitReplay.idx = delta < 0 ? 999999 : 0;
             const body = document.getElementById('dynExitMapBody');
-            if (body) delete body.dataset.lastHtml;
+            if (body) {
+                delete body.dataset.lastHtml;
+                delete body.dataset.lastClosedRenderKey;
+            }
             renderDynamicExitRulesModal();
             if (delta < 0 && _dynExitMapHoverState && _dynExitMapHoverState.points.length) {
                 _dynExitReplay.idx = Math.max(0, _dynExitMapHoverState.points.length - 2);
@@ -4851,31 +4996,14 @@ function setDynExitReplaySpeed(speedVal) {
     if (_dynExitReplay.speed === nextSpeed) return;
     _dynExitReplay.speed = nextSpeed;
     if (_dynExitReplay.playing) {
-        if (_dynExitReplay.timer) {
-            clearInterval(_dynExitReplay.timer);
-            _dynExitReplay.timer = null;
-        }
-        _dynExitReplay.timer = setInterval(() => {
-            const modal = document.getElementById('dynamicExitRulesModal');
-            const curSt = _dynExitMapHoverState;
-            if (!modal || modal.classList.contains('hidden') || !curSt || !curSt.isClosed || !curSt.points.length) {
-                _stopDynExitReplayTimer();
-                return;
-            }
-            const maxI = curSt.points.length - 1;
-            const nextI = Math.min(maxI, Number(_dynExitReplay.idx ?? 0) + 1);
-            _dynExitReplay.idx = nextI;
-            if (nextI >= maxI) {
-                _stopDynExitReplayTimer();
-            }
-            _applyDynExitReplayFrame();
-        }, _dynExitReplayIntervalMs());
+        _startDynExitReplayTimer();
     }
     _syncDynExitReplayControlsUi();
 }
 
 function resetDynExitReplay() {
     _resetDynExitReplayState();
+    _dynExitMapAutoArmed = null;
     _applyDynExitReplayFrame();
 }
 
@@ -4949,6 +5077,321 @@ function onDynExitMapHover(evt) {
     _applyDynExitMapHoverByIndex(bestIdx);
 }
 
+function _dynExitEnabledSlTiers(cfg) {
+    const out = [];
+    if (cfg && cfg.stop_loss_hard_pct > 0) out.push('tier4a');
+    if (cfg && cfg.stop_loss_pct > 0) out.push('tier4b');
+    return out.length ? out : ['tier4a', 'tier4b'];
+}
+
+function _resolveAutoArmedDynHighlight(selectedContract, isClosed, liveDyn, cfg, usingTradeSnapshot = false) {
+    const ruleCfg = cfg || {};
+    if (isClosed) {
+        if (!_dynExitReplay.active || !_dynExitMapHoverState || !_dynExitMapHoverState.replayStates) return null;
+        const pts = _dynExitMapHoverState.points || [];
+        if (!pts.length) return null;
+        const maxIdx = pts.length - 1;
+        const idx = Math.max(0, Math.min(maxIdx, Number(_dynExitReplay.idx ?? maxIdx)));
+        const pt = pts[idx];
+        const rState = _dynExitMapHoverState.replayStates[idx];
+        if (!rState) return null;
+        const tierColors = {
+            tier0: '#a855f7',
+            tier1: '#f59e0b',
+            tier2: '#38bdf8',
+            tier3a: '#10b981',
+            tier3b: '#06b6d4',
+            tier4a: '#ef4444',
+            tier4b: '#fb7185',
+            tier5: '#94a3b8',
+        };
+        if (rState.winnerTier) {
+            const wt = rState.winnerTier;
+            const subs = wt === 'tier3a' ? ['ratchet'] : (wt === 'tier3b' ? ['breakeven'] : []);
+            return {
+                isAutoArmed: true,
+                source: 'armed',
+                badgeText: 'TRIGGERED',
+                tiers: [wt],
+                subs,
+                sub: subs[0] || null,
+                label: rState.winnerLabel || wt.toUpperCase(),
+                detail: (rState.tiers && rState.tiers[wt] && rState.tiers[wt].note) || '',
+                color: tierColors[wt] || '#f59e0b',
+                key: `armed|replay_trig|${wt}`,
+            };
+        }
+        if (rState.ratchetArmed || rState.beArmed) {
+            const tiers = [];
+            const subs = [];
+            if (rState.ratchetArmed) { tiers.push('tier3a'); subs.push('ratchet'); }
+            if (rState.beArmed) { tiers.push('tier3b'); subs.push('breakeven'); }
+            const badgeText = (rState.ratchetArmed && rState.beArmed)
+                ? 'RATCHET + BE ARMED'
+                : (rState.ratchetArmed ? ((rState.tiers && rState.tiers.tier3a && rState.tiers.tier3a.badge) || 'RATCHET ARMED') : 'BE ARMED');
+            return {
+                isAutoArmed: true,
+                source: 'armed',
+                badgeText,
+                tiers,
+                subs,
+                sub: subs[0] || null,
+                label: rState.activeFloorLabel || badgeText,
+                detail: (rState.ratchetArmed ? (rState.tiers.tier3a && rState.tiers.tier3a.note) : (rState.tiers.tier3b && rState.tiers.tier3b.note)) || '',
+                color: rState.ratchetArmed ? '#10b981' : '#06b6d4',
+                key: `armed|replay|${tiers.join(',')}`,
+            };
+        }
+        if (rState.tiers && rState.tiers.tier4b && rState.tiers.tier4b.state === 'armed') {
+            return {
+                isAutoArmed: true,
+                source: 'armed',
+                badgeText: rState.tiers.tier4b.badge || 'SL WATCH',
+                tiers: ['tier4b'],
+                subs: [],
+                sub: null,
+                label: 'Soft Stop-Loss Watch',
+                detail: rState.tiers.tier4b.note || '',
+                color: '#fb7185',
+                key: 'armed|replay_sl_watch',
+            };
+        }
+        if (
+            rState.tiers
+            && rState.tiers.tier4a
+            && rState.tiers.tier4a.state === 'grace'
+            && pt
+            && ruleCfg.stop_loss_enabled
+            && ((ruleCfg.stop_loss_pct > 0 && pt.pnlPct < -ruleCfg.stop_loss_pct) || (ruleCfg.stop_loss_hard_pct > 0 && pt.pnlPct < -ruleCfg.stop_loss_hard_pct))
+        ) {
+            const slTiers = _dynExitEnabledSlTiers(ruleCfg);
+            return {
+                isAutoArmed: true,
+                source: 'armed',
+                badgeText: 'SL GRACE',
+                tiers: slTiers,
+                subs: ['grace'],
+                sub: 'grace',
+                label: 'Dynamic SL Grace',
+                detail: (rState.tiers.tier4b && rState.tiers.tier4b.note) || (rState.tiers.tier4a && rState.tiers.tier4a.note) || '',
+                color: '#818cf8',
+                key: 'armed|replay_sl_grace',
+            };
+        }
+        return null;
+    }
+
+    if (!selectedContract) return null;
+
+    const dynMode = ruleCfg.dynamic_rules_mode;
+    const dynActive = dynMode === 'view_and_act' || dynMode === 'view_only';
+    const tiersList = ruleCfg.dynamic_ratchet_tiers_parsed || [];
+    const lowestTierPk = tiersList.length ? tiersList[0][0] : ruleCfg.trailing_activation_pct;
+    const effTsAct = (dynActive && tiersList.length)
+        ? (ruleCfg.trailing_activation_pct > 0 ? Math.min(ruleCfg.trailing_activation_pct, lowestTierPk) : lowestTierPk)
+        : ruleCfg.trailing_activation_pct;
+
+    if (liveDyn && !usingTradeSnapshot) {
+        const st = String(liveDyn.status || 'UNARMED').toUpperCase();
+        const sb = _fmtDynamicStatusBadge(st, dynMode);
+        const ratchetOn = Boolean(liveDyn.ratchet_armed || st === 'RATCHET_ARMED' || st === 'RATCHET_HOLD_VEL');
+        const beOn = Boolean(liveDyn.breakeven_armed || st === 'BE_ARMED' || st === 'BE_HOLD_VEL');
+        const curPnl = safeNum(liveDyn.pnl_pct) ?? safeNum(selectedContract.pnl_pct);
+        const trigKind = String(liveDyn.trigger_kind || '').toLowerCase();
+
+        if (st === 'TRIGGERED' || st === 'WOULD_EXIT') {
+            const isBe = trigKind.includes('breakeven') || (!ratchetOn && beOn);
+            const wt = isBe ? 'tier3b' : 'tier3a';
+            const sub = isBe ? 'breakeven' : 'ratchet';
+            return {
+                isAutoArmed: true,
+                source: 'armed',
+                badgeText: sb.label,
+                tiers: [wt],
+                subs: [sub],
+                sub,
+                label: sb.label,
+                detail: liveDyn.trigger_reason || '',
+                color: isBe ? '#06b6d4' : '#10b981',
+                key: `armed|${st}|${wt}`,
+            };
+        }
+        if (ratchetOn || beOn) {
+            const tiers = [];
+            const subs = [];
+            if (ratchetOn) { tiers.push('tier3a'); subs.push('ratchet'); }
+            if (beOn) { tiers.push('tier3b'); subs.push('breakeven'); }
+            const tierTag = liveDyn.active_ratchet_tier ? `Ratchet +${liveDyn.active_ratchet_tier.peak_pct}%` : '';
+            return {
+                isAutoArmed: true,
+                source: 'armed',
+                badgeText: sb.label,
+                tiers,
+                subs,
+                sub: subs[0] || null,
+                label: tierTag || sb.label,
+                detail: liveDyn.eff_ts_drawdown_pct ? `DD limit -${Number(liveDyn.eff_ts_drawdown_pct).toFixed(2)}%` : '',
+                color: ratchetOn ? '#10b981' : '#06b6d4',
+                key: `armed|${st}|${tiers.join(',')}`,
+            };
+        }
+        if (st === 'SL_GRACE') {
+            const slTiers = _dynExitEnabledSlTiers(ruleCfg);
+            return {
+                isAutoArmed: true,
+                source: 'armed',
+                badgeText: 'SL GRACE',
+                tiers: slTiers,
+                subs: ['grace'],
+                sub: 'grace',
+                label: 'Dynamic SL GRACE',
+                detail: `${ruleCfg.min_hold_minutes}m min_hold grace active while P/L below stop threshold`,
+                color: '#818cf8',
+                key: 'armed|SL_GRACE',
+            };
+        }
+        if (st === 'SL_WATCH' || st === 'SL_READY') {
+            const slTiers = (curPnl !== null && ruleCfg.stop_loss_hard_pct > 0 && curPnl < -ruleCfg.stop_loss_hard_pct)
+                ? ['tier4a', 'tier4b']
+                : ['tier4b'];
+            return {
+                isAutoArmed: true,
+                source: 'armed',
+                badgeText: st === 'SL_READY' ? 'SL READY' : 'SL WATCH',
+                tiers: slTiers,
+                subs: [],
+                sub: null,
+                label: sb.label,
+                detail: curPnl !== null ? `P/L ${curPnl.toFixed(2)}% breaching Stop-Loss floor` : '',
+                color: '#fb7185',
+                key: `armed|${st}`,
+            };
+        }
+        return null;
+    }
+
+    // Fallback evaluation when dynamic_rules_by_symbol has not reported yet or At-Trade snapshot is toggled
+    const pnlP = safeNum(selectedContract.pnl_pct);
+    const pts = Array.isArray(selectedContract.history) ? selectedContract.history : [];
+    const peakFromPts = pts.length ? Math.max(...pts.map((p) => safeNum(p.pnl_pct) ?? -999)) : pnlP;
+    const peakP = peakFromPts > -900 ? Math.max(peakFromPts, pnlP ?? -999) : pnlP;
+    const rawBuyMs = selectedContract.purchased_at_utc ? Date.parse(selectedContract.purchased_at_utc) : NaN;
+    const firstHistMs = pts.length ? Date.parse(pts[0].timestamp || pts[0].minute_utc || '') : NaN;
+    const effBuyMs = (Number.isFinite(rawBuyMs) && Number.isFinite(firstHistMs))
+        ? Math.min(rawBuyMs, firstHistMs)
+        : (Number.isFinite(rawBuyMs) ? rawBuyMs : firstHistMs);
+    const holdM = Number.isFinite(effBuyMs) ? Math.max(0, (Date.now() - effBuyMs) / 60000) : pts.length;
+
+    if (ruleCfg.profit_target_enabled && ruleCfg.profit_target_pct > 0 && pnlP !== null && pnlP >= ruleCfg.profit_target_pct) {
+        return {
+            isAutoArmed: true,
+            source: 'armed',
+            badgeText: 'TARGET HIT',
+            tiers: ['tier1'],
+            subs: [],
+            sub: null,
+            label: 'Fixed Profit Target Hit',
+            detail: `P/L +${pnlP.toFixed(2)}% >= +${ruleCfg.profit_target_pct.toFixed(1)}%`,
+            color: '#f59e0b',
+            key: 'armed|fallback|tier1',
+        };
+    }
+
+    if (ruleCfg.trailing_stop_enabled && peakP !== null) {
+        const ratchetOn = Boolean(effTsAct > 0 && peakP >= effTsAct && ((dynActive && tiersList.length) || ruleCfg.trailing_drawdown_pct > 0));
+        const beOn = Boolean(dynActive && ruleCfg.dynamic_breakeven_activation_pct > 0 && peakP >= ruleCfg.dynamic_breakeven_activation_pct);
+        if (ratchetOn || beOn) {
+            const tiers = [];
+            const subs = [];
+            if (ratchetOn) { tiers.push('tier3a'); subs.push('ratchet'); }
+            if (beOn) { tiers.push('tier3b'); subs.push('breakeven'); }
+            const badgeText = (ratchetOn && beOn) ? 'RATCHET + BE' : (ratchetOn ? 'RATCHET ARMED' : 'BE ARMED');
+            return {
+                isAutoArmed: true,
+                source: 'armed',
+                badgeText,
+                tiers,
+                subs,
+                sub: subs[0] || null,
+                label: badgeText,
+                detail: `Peak +${peakP.toFixed(2)}%`,
+                color: ratchetOn ? '#10b981' : '#06b6d4',
+                key: `armed|fallback|${tiers.join(',')}`,
+            };
+        }
+    }
+
+    if (ruleCfg.stop_loss_enabled && pnlP !== null) {
+        const inGrace = ruleCfg.min_hold_minutes > 0 && holdM < ruleCfg.min_hold_minutes;
+        const softBreach = ruleCfg.stop_loss_pct > 0 && pnlP < -ruleCfg.stop_loss_pct;
+        const hardBreach = ruleCfg.stop_loss_hard_pct > 0 && pnlP < -ruleCfg.stop_loss_hard_pct;
+        if (inGrace && (softBreach || hardBreach)) {
+            return {
+                isAutoArmed: true,
+                source: 'armed',
+                badgeText: 'SL GRACE',
+                tiers: _dynExitEnabledSlTiers(ruleCfg),
+                subs: ['grace'],
+                sub: 'grace',
+                label: 'Dynamic SL GRACE',
+                detail: `${ruleCfg.min_hold_minutes}m grace window active`,
+                color: '#818cf8',
+                key: 'armed|fallback|SL_GRACE',
+            };
+        }
+        if (!inGrace && (hardBreach || softBreach)) {
+            const slTiers = hardBreach ? ['tier4a', ...(softBreach ? ['tier4b'] : [])] : ['tier4b'];
+            return {
+                isAutoArmed: true,
+                source: 'armed',
+                badgeText: hardBreach ? 'HARD SL' : 'SL WATCH',
+                tiers: slTiers,
+                subs: [],
+                sub: null,
+                label: hardBreach ? 'Hard Stop-Loss Zone' : 'Soft Stop-Loss Watch',
+                detail: `P/L ${pnlP.toFixed(2)}%`,
+                color: hardBreach ? '#ef4444' : '#fb7185',
+                key: `armed|fallback|${slTiers.join(',')}`,
+            };
+        }
+    }
+    return null;
+}
+
+function _buildDynExitDefaultReadoutHtml(st, autoArmed, pinned) {
+    const hasContract = Boolean(st && st.points && st.points.length);
+    const is5s = Boolean(st && st.resolution === '5s');
+    if (autoArmed) {
+        const col = autoArmed.color || '#38bdf8';
+        if (pinned) {
+            return `
+                <span class="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-200 border border-cyan-500/40 text-[9px] font-bold mr-2 shrink-0">SELECTED</span>
+                <span class="text-slate-100 font-semibold truncate">${escSvg(pinned.label || 'Tier')}</span>
+                <button type="button" onclick="clearDynExitLinkPin(event)" class="ml-2 px-1.5 py-0.5 rounded bg-indigo-500/20 hover:bg-indigo-500/35 text-indigo-200 border border-indigo-400/45 text-[9px] font-bold mono transition cursor-pointer shrink-0">Restore Armed (${escSvg(autoArmed.badgeText || 'ARMED')})</button>
+                <span class="text-slate-500 ml-2">${hasContract ? `Hover curve for ${is5s ? '5s tick' : 'minute'} P/L` : 'Click another tier to switch'}</span>
+            `;
+        }
+        const tierListTxt = (autoArmed.tiers || []).map((t) => t.toUpperCase()).join(' & ');
+        return `
+            <span class="px-1.5 py-0.5 rounded text-[9px] font-bold border mr-2 shrink-0" style="color:${escSvg(col)};border-color:${escSvg(col)}66;background-color:rgba(15,23,42,0.9);">${escSvg(autoArmed.badgeText || 'ARMED')}</span>
+            <span class="text-slate-200 font-semibold">${escSvg(tierListTxt || autoArmed.label || 'Armed Tier')} highlighted</span>
+            <span class="text-slate-500 mx-1.5">&middot;</span>
+            <span class="text-slate-400">${hasContract ? `Hover curve for ${is5s ? '5s tick' : 'minute'} P/L · Click any Tier card or badge to highlight` : 'Click any Tier card or badge to highlight'}</span>
+        `;
+    }
+    if (hasContract) {
+        return `<span class="text-slate-500">Hover the contract curve for ${is5s ? '5s tick' : 'minute'} P/L, or hover any threshold badge / Tier card to cross-highlight (click to pin).</span>`;
+    }
+    return `<span class="text-slate-500">No contract selected. Hover any threshold badge or Tier card to cross-highlight relationships (click to pin).</span>`;
+}
+
+function _syncDynExitDefaultReadout() {
+    if (_dynExitMapActiveHoverIdx !== null || _dynExitReplay.active) return;
+    const readout = document.getElementById('dynExitMapHoverReadout');
+    if (!readout) return;
+    readout.innerHTML = _buildDynExitDefaultReadoutHtml(_dynExitMapHoverState, _dynExitMapAutoArmed, _dynExitMapLinkPinned);
+}
+
 function onDynExitMapLeave() {
     _dynExitMapActiveHoverIdx = null;
     const grp = document.getElementById('dynExitMapCrosshair');
@@ -4957,10 +5400,7 @@ function onDynExitMapLeave() {
         _applyDynExitReplayFrame();
         return;
     }
-    const readout = document.getElementById('dynExitMapHoverReadout');
-    if (readout && _dynExitMapHoverState && _dynExitMapHoverState.points.length) {
-        readout.innerHTML = `<span class="text-slate-500">Hover the contract curve for ${_dynExitMapHoverState.resolution === '5s' ? '5s tick' : 'minute'} P/L, or hover any threshold badge / Tier card to cross-highlight (click to pin).</span>`;
-    }
+    _syncDynExitDefaultReadout();
 }
 
 function _extractDynLinkPayload(el, source) {
@@ -4970,10 +5410,12 @@ function _extractDynLinkPayload(el, source) {
         .map((s) => s.trim())
         .filter(Boolean);
     if (!tiers.length) return null;
+    const subVal = (el.getAttribute('data-dyn-sub') || '').trim() || null;
     return {
         source: source || 'left',
         tiers,
-        sub: (el.getAttribute('data-dyn-sub') || '').trim() || null,
+        subs: subVal ? [subVal] : [],
+        sub: subVal,
         itemId: (el.getAttribute('data-dyn-item-id') || '').trim() || null,
         loopId: (el.getAttribute('data-dyn-loop-id') || '').trim() || null,
         label: (el.getAttribute('data-dyn-label') || '').trim(),
@@ -4985,6 +5427,7 @@ function _extractDynLinkPayload(el, source) {
 }
 
 function onDynExitLinkEnter(el, source) {
+    if (_dynExitMapAutoArmed) return;
     const payload = _extractDynLinkPayload(el, source);
     if (!payload) return;
     _dynExitMapLinkHover = payload;
@@ -4992,6 +5435,13 @@ function onDynExitLinkEnter(el, source) {
 }
 
 function onDynExitLinkLeave() {
+    if (_dynExitMapAutoArmed) {
+        if (_dynExitMapLinkHover) {
+            _dynExitMapLinkHover = null;
+            _applyDynExitMapLinkedHighlight();
+        }
+        return;
+    }
     _dynExitMapLinkHover = null;
     _applyDynExitMapLinkedHighlight();
 }
@@ -5018,9 +5468,33 @@ function clearDynExitLinkPin(evt) {
 function _applyDynExitMapLinkedHighlight() {
     const body = document.getElementById('dynExitMapBody');
     if (!body) return;
-    const active = _dynExitMapLinkHover || _dynExitMapLinkPinned;
-    const isPinnedOnly = Boolean(!_dynExitMapLinkHover && _dynExitMapLinkPinned);
+    const hasArmed = Boolean(_dynExitMapAutoArmed);
+    if (hasArmed) _dynExitMapLinkHover = null;
+    body.classList.toggle('dyn-armed-mode', hasArmed);
+
+    const active = hasArmed
+        ? (_dynExitMapLinkPinned || _dynExitMapAutoArmed)
+        : (_dynExitMapLinkHover || _dynExitMapLinkPinned);
+    const isAutoArmedActive = Boolean(hasArmed && !_dynExitMapLinkPinned && _dynExitMapAutoArmed);
+    const isClickedWhileArmed = Boolean(hasArmed && _dynExitMapLinkPinned);
+    const isPinnedOnly = Boolean(!hasArmed && !_dynExitMapLinkHover && _dynExitMapLinkPinned);
     const popup = document.getElementById('dynExitMapLinkPopup');
+
+    const hintEl = document.getElementById('dynExitPriorityHint');
+    const restoreBtn = document.getElementById('btnDynExitRestoreArmed');
+    if (hintEl) {
+        if (isAutoArmedActive) {
+            hintEl.textContent = `Auto-highlighting armed tier (${_dynExitMapAutoArmed.badgeText || 'ARMED'}). Rollover disabled — click any tier to highlight.`;
+        } else if (isClickedWhileArmed) {
+            hintEl.textContent = `Showing clicked tier. Click again or Restore Armed (${_dynExitMapAutoArmed.badgeText || 'ARMED'}).`;
+        } else {
+            hintEl.textContent = 'First qualifying tier wins. Hover any tier or chart badge to cross-highlight (click to pin).';
+        }
+    }
+    if (restoreBtn) {
+        restoreBtn.classList.toggle('hidden', !isClickedWhileArmed);
+    }
+    _syncDynExitDefaultReadout();
 
     if (!active) {
         body.classList.remove('dyn-has-highlight');
@@ -5041,6 +5515,9 @@ function _applyDynExitMapLinkedHighlight() {
 
     body.classList.add('dyn-has-highlight');
     const tierSet = new Set(active.tiers || []);
+    const activeSubs = Array.isArray(active.subs) && active.subs.length
+        ? active.subs
+        : (active.sub ? [active.sub] : []);
     const matchedSvgLabels = [];
     const seenSvgLabels = new Set();
     let matchedSvgCount = 0;
@@ -5075,6 +5552,13 @@ function _applyDynExitMapLinkedHighlight() {
             } else {
                 el.classList.add('is-dyn-highlighted');
             }
+        } else if (active.source === 'armed') {
+            const elSub = (el.getAttribute('data-dyn-sub') || '').trim();
+            if (activeSubs.length && elSub && activeSubs.includes(elSub)) {
+                el.classList.add('is-dyn-highlighted', 'is-dyn-primary');
+            } else {
+                el.classList.add('is-dyn-highlighted');
+            }
         } else {
             el.classList.add('is-dyn-highlighted');
         }
@@ -5099,7 +5583,17 @@ function _applyDynExitMapLinkedHighlight() {
         const pill = card.querySelector('.dyn-tier-match-pill');
         if (pill) {
             if (isMatch) {
-                if (active.source === 'left') {
+                if (isAutoArmedActive) {
+                    pill.textContent = `ARMED · ${active.badgeText || 'ACTIVE'}`;
+                } else if (isClickedWhileArmed) {
+                    if (active.source === 'left') {
+                        pill.textContent = `← ${active.label || 'On Chart'}`;
+                    } else if (active.source === 'loop') {
+                        pill.textContent = `← ${active.shortLabel || 'Loop'}`;
+                    } else {
+                        pill.textContent = matchedSvgCount > 0 ? `SELECTED · ${matchedSvgCount} ON CHART` : 'SELECTED';
+                    }
+                } else if (active.source === 'left') {
                     pill.textContent = `← ${active.label || 'On Chart'}`;
                 } else if (active.source === 'loop') {
                     pill.textContent = `← ${active.shortLabel || 'Loop'}`;
@@ -5115,7 +5609,7 @@ function _applyDynExitMapLinkedHighlight() {
         }
         card.querySelectorAll('.dyn-sub-chip').forEach((chip) => {
             const chipSub = (chip.getAttribute('data-dyn-sub-chip') || '').trim();
-            chip.classList.toggle('is-sub-active', Boolean(isMatch && active.sub && chipSub === active.sub));
+            chip.classList.toggle('is-sub-active', Boolean(isMatch && activeSubs.length && activeSubs.includes(chipSub)));
         });
     });
 
@@ -5125,8 +5619,12 @@ function _applyDynExitMapLinkedHighlight() {
         lc.classList.toggle('is-dyn-highlighted', Boolean(active.source === 'loop' && active.loopId === lId));
     });
 
-    // 5) Render contextual relationship popup over the top-left of the SVG plot area
+    // 5) Render contextual relationship popup over the top-left of the SVG plot area ONLY when no tier is armed
     if (popup) {
+        if (hasArmed) {
+            popup.classList.add('hidden');
+            return;
+        }
         const col = active.color || '#38bdf8';
         const dirBadge = isPinnedOnly
             ? 'PINNED'
@@ -5262,6 +5760,39 @@ function renderDynamicExitRulesModal() {
     const usingTradeSnapshot = Boolean(wantTrade && tradeCfg);
     const cfg = usingTradeSnapshot ? tradeCfg : liveCfg;
     const parmDiffs = tradeCfg ? _diffExitRulesConfigs(tradeCfg, liveCfg) : [];
+
+    // Avoid rebuilding 2400-7200 point SVG & replay tables on background telemetry polls during active closed replay
+    const selHistLen = (selectedContract && Array.isArray(selectedContract.history)) ? selectedContract.history.length : 0;
+    const selFastLen = (selectedContract && Array.isArray(selectedContract.fast_history)) ? selectedContract.fast_history.length : 0;
+    const closedRenderKey = (isClosed && selectedContract)
+        ? [
+            effectiveSelectVal,
+            selHistLen,
+            selFastLen,
+            usingTradeSnapshot ? 'trade' : 'live',
+            snapMeta.snapId || '',
+            fullSnapEntry ? fullSnapEntry.status : '',
+            _dynExitMapResolution,
+            _dynExitMapWindowMin,
+            _dynExitPanicBanner ? String(_dynExitPanicBanner.message || '') : '',
+            JSON.stringify(cfg),
+        ].join('|')
+        : '';
+    if (
+        isClosed
+        && _dynExitReplay.playing
+        && closedRenderKey
+        && body.dataset.lastClosedRenderKey === closedRenderKey
+        && _dynExitMapHoverState
+        && _dynExitMapHoverState.isClosed
+    ) {
+        _applyDynExitReplayFrame();
+        if (_dynExitMapActiveHoverIdx !== null) {
+            _applyDynExitMapHoverByIndex(_dynExitMapActiveHoverIdx);
+        }
+        _applyDynExitMapLinkedHighlight();
+        return;
+    }
 
     // Sync At-Trade / Current Live toggle buttons
     if (btnTrade && btnLive) {
@@ -5497,6 +6028,8 @@ function renderDynamicExitRulesModal() {
         ? `At-Trade [option_seller] Thresholds (${snapMeta.timingLabel || 'Snapshot'}${snapMeta.snapId ? ` #${snapMeta.snapId.slice(0, 8)}` : ''})`
         : 'Current Live [option_seller] Thresholds (parms.ini)';
     const svgHtml = _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn, svgFooterSource);
+    _dynExitMapAutoArmed = _resolveAutoArmedDynHighlight(selectedContract, isClosed, liveDyn, cfg, usingTradeSnapshot);
+    if (_dynExitMapAutoArmed) _dynExitMapLinkHover = null;
 
     // Helper for crisp parameter tags showing exact parms.ini key=<current value>
     const pTag = (name, val) => `<span class="text-slate-400 mono">(${escSvg(name)}=<span class="text-indigo-300 font-semibold">${escSvg(val)}</span>)</span>`;
@@ -5505,6 +6038,11 @@ function renderDynamicExitRulesModal() {
         : 'none';
 
     // Tier 0-5 Evaluation Priority Cards with exact parms.ini key=<current value> on EVERY item
+    // At rest (when nothing is armed, hovered, or clicked), all cards use calm neutral slate borders/badges;
+    // vivid category colors & tints appear exclusively when highlighted (.is-dyn-highlighted).
+    const neutralEnabledBorder = 'border-slate-700/75 bg-slate-950/55';
+    const neutralDisabledBorder = 'border-slate-800/75 bg-slate-950/35 opacity-55';
+    const neutralPill = 'dyn-tier-code-pill text-slate-300 border-slate-600/80 bg-slate-950';
     const tierCards = [
         {
             id: 'tier0',
@@ -5513,13 +6051,14 @@ function renderDynamicExitRulesModal() {
             cadence: cfg.fast_pnl_exit_enabled ? '5s + 1m' : '1m only',
             enabled: cfg.eod_flatten_enabled,
             color: '#a855f7',
+            bg: 'rgba(59,7,100,0.28)',
             ring: 'rgba(192,132,252,0.9)',
             glow: 'rgba(168,85,247,0.45)',
             summary: cfg.eod_flatten_enabled
                 ? `Fridays-only time exit at ${cfg.eod_flatten_time_et} ET (force_market=${cfg.eod_flatten_force_market})`
                 : 'Disabled (eod_flatten_enabled=false; Fridays only when enabled)',
-            border: cfg.eod_flatten_enabled ? 'border-purple-500/60 bg-purple-950/25' : 'border-slate-800 bg-slate-950/40 opacity-60',
-            pill: 'text-purple-300 border-purple-500/60 bg-slate-950',
+            border: cfg.eod_flatten_enabled ? neutralEnabledBorder : neutralDisabledBorder,
+            pill: neutralPill,
             detail: cfg.eod_flatten_enabled
                 ? `<strong>Fridays only (US/Eastern)</strong> &middot; Exit at <strong>${escSvg(cfg.eod_flatten_time_et)} ET</strong> ${pTag('eod_flatten_time_et', cfg.eod_flatten_time_et)} · ${pTag('eod_flatten_enabled', 'true')} · ${pTag('eod_flatten_force_market', cfg.eod_flatten_force_market)} · ${pTag('eod_flatten_min_profit_hold_pct', cfg.eod_flatten_min_profit_hold_pct.toFixed(1))}`
                 : `Disabled ${pTag('eod_flatten_enabled', 'false')} (hard-coded Fridays only when enabled)`,
@@ -5531,15 +6070,14 @@ function renderDynamicExitRulesModal() {
             cadence: cfg.fast_pnl_exit_enabled ? '5s + 1m' : '1m only',
             enabled: cfg.profit_target_enabled && cfg.profit_target_pct > 0,
             color: '#f59e0b',
+            bg: ptBlocksDynamic ? 'rgba(69,26,3,0.38)' : 'rgba(69,26,3,0.28)',
             ring: 'rgba(251,191,36,0.92)',
             glow: 'rgba(245,158,11,0.45)',
             summary: (cfg.profit_target_enabled && cfg.profit_target_pct > 0)
                 ? `P/L >= +${cfg.profit_target_pct.toFixed(1)}% (profit_target_pct=${cfg.profit_target_pct.toFixed(1)})`
                 : 'Disabled (profit_target_enabled=false) — winners run freely into Tiers 2 & 3',
-            border: (cfg.profit_target_enabled && cfg.profit_target_pct > 0)
-                ? (ptBlocksDynamic ? 'border-amber-400 bg-amber-950/35 ring-1 ring-amber-400/40' : 'border-amber-500/60 bg-amber-950/20')
-                : 'border-slate-800 bg-slate-950/40 opacity-60',
-            pill: 'text-amber-300 border-amber-500/70 bg-slate-950',
+            border: (cfg.profit_target_enabled && cfg.profit_target_pct > 0) ? neutralEnabledBorder : neutralDisabledBorder,
+            pill: neutralPill,
             detail: (cfg.profit_target_enabled && cfg.profit_target_pct > 0)
                 ? `P/L &ge; <strong>+${cfg.profit_target_pct.toFixed(1)}%</strong> ${pTag('profit_target_pct', cfg.profit_target_pct.toFixed(1))} · ${pTag('profit_target_enabled', 'true')}${ptBlocksDynamic ? ' · <span class="text-amber-300 font-semibold">Fires BEFORE Tiers 2 &amp; 3 can arm!</span>' : ''}`
                 : `Disabled ${pTag('profit_target_enabled', 'false')} · ${pTag('profit_target_pct', cfg.profit_target_pct.toFixed(1))} — winners run freely into Tiers 2 &amp; 3`,
@@ -5551,13 +6089,14 @@ function renderDynamicExitRulesModal() {
             cadence: '1m only',
             enabled: true,
             color: '#38bdf8',
+            bg: 'rgba(8,47,73,0.28)',
             ring: 'rgba(56,189,248,0.92)',
             glow: 'rgba(56,189,248,0.42)',
             summary: cfg.take_profit_require_profit
                 ? `RSI >= ${cfg.rsi_high.toFixed(1)} + bearish forecast + P/L >= +${cfg.take_profit_min_pnl_pct.toFixed(1)}%`
                 : `RSI >= ${cfg.rsi_high.toFixed(1)} + bearish forecast (no P/L% floor required)`,
-            border: 'border-sky-500/60 bg-sky-950/25',
-            pill: 'text-sky-300 border-sky-500/60 bg-slate-950',
+            border: neutralEnabledBorder,
+            pill: neutralPill,
             detail: `RSI &ge; <strong>${cfg.rsi_high.toFixed(1)}</strong> ${pTag('rsi_high', cfg.rsi_high.toFixed(1))} + bearish forecast ${pTag('allowed_forecasts', forecastsVal)}${cfg.take_profit_require_profit ? ` + P/L &ge; <strong>+${cfg.take_profit_min_pnl_pct.toFixed(1)}%</strong> ${pTag('take_profit_min_pnl_pct', cfg.take_profit_min_pnl_pct.toFixed(1))} · ${pTag('take_profit_require_profit', 'true')}` : ` · ${pTag('take_profit_require_profit', 'false')}`}`,
         },
         {
@@ -5567,13 +6106,14 @@ function renderDynamicExitRulesModal() {
             cadence: cfg.fast_pnl_exit_enabled ? '5s + 1m' : '1m only',
             enabled: cfg.trailing_stop_enabled,
             color: '#10b981',
+            bg: 'rgba(2,44,34,0.28)',
             ring: 'rgba(52,211,153,0.92)',
             glow: 'rgba(16,185,129,0.45)',
             summary: cfg.trailing_stop_enabled
                 ? `Ratchet (${cfg.dynamic_ratchet_tiers || 'none'}) · Static +${cfg.trailing_activation_pct.toFixed(1)}% / -${cfg.trailing_drawdown_pct.toFixed(1)}%`
                 : 'Disabled (trailing_stop_enabled=false)',
-            border: cfg.trailing_stop_enabled ? 'border-emerald-500/60 bg-emerald-950/25' : 'border-slate-800 bg-slate-950/40 opacity-60',
-            pill: 'text-emerald-300 border-emerald-500/60 bg-slate-950',
+            border: cfg.trailing_stop_enabled ? neutralEnabledBorder : neutralDisabledBorder,
+            pill: neutralPill,
             detail: cfg.trailing_stop_enabled
                 ? `${pTag('dynamic_rules_mode', cfg.dynamic_rules_mode)} · <span class="dyn-sub-chip" data-dyn-sub-chip="ratchet">${pTag('dynamic_ratchet_tiers', cfg.dynamic_ratchet_tiers || 'none')}</span> · <span class="dyn-sub-chip" data-dyn-sub-chip="static_ts">Static ${pTag('trailing_activation_pct', cfg.trailing_activation_pct.toFixed(1))} ${pTag('trailing_drawdown_pct', cfg.trailing_drawdown_pct.toFixed(1))}</span> · ${pTag('trailing_require_negative_velocity', cfg.trailing_require_negative_velocity)} · ${pTag('dynamic_vol_adapt_enabled', cfg.dynamic_vol_adapt_enabled)}`
                 : `Disabled ${pTag('trailing_stop_enabled', 'false')}`,
@@ -5585,13 +6125,14 @@ function renderDynamicExitRulesModal() {
             cadence: cfg.fast_pnl_exit_enabled ? '5s + 1m' : '1m only',
             enabled: Boolean(cfg.trailing_stop_enabled && dynActive && cfg.dynamic_breakeven_activation_pct > 0),
             color: '#06b6d4',
+            bg: 'rgba(8,51,68,0.28)',
             ring: 'rgba(34,211,238,0.92)',
             glow: 'rgba(6,182,212,0.45)',
             summary: (cfg.trailing_stop_enabled && dynActive && cfg.dynamic_breakeven_activation_pct > 0)
                 ? `Break-Even +${cfg.dynamic_breakeven_activation_pct.toFixed(1)}% -> +${cfg.dynamic_breakeven_floor_pct.toFixed(1)}% floor`
                 : `Disabled (${!cfg.trailing_stop_enabled ? 'trailing_stop_enabled=false' : (!dynActive ? `dynamic_rules_mode=${cfg.dynamic_rules_mode}` : 'dynamic_breakeven_activation_pct=0')})`,
-            border: (cfg.trailing_stop_enabled && dynActive && cfg.dynamic_breakeven_activation_pct > 0) ? 'border-cyan-500/60 bg-cyan-950/25' : 'border-slate-800 bg-slate-950/40 opacity-60',
-            pill: 'text-cyan-300 border-cyan-500/60 bg-slate-950',
+            border: (cfg.trailing_stop_enabled && dynActive && cfg.dynamic_breakeven_activation_pct > 0) ? neutralEnabledBorder : neutralDisabledBorder,
+            pill: neutralPill,
             detail: (cfg.trailing_stop_enabled && dynActive && cfg.dynamic_breakeven_activation_pct > 0)
                 ? `<span class="dyn-sub-chip" data-dyn-sub-chip="breakeven">Peak &ge; <strong>+${cfg.dynamic_breakeven_activation_pct.toFixed(1)}%</strong> ${pTag('dynamic_breakeven_activation_pct', cfg.dynamic_breakeven_activation_pct.toFixed(1))} arms <strong>+${cfg.dynamic_breakeven_floor_pct.toFixed(1)}%</strong> floor ${pTag('dynamic_breakeven_floor_pct', cfg.dynamic_breakeven_floor_pct.toFixed(1))}</span> · ${pTag('trailing_require_negative_velocity', cfg.trailing_require_negative_velocity)} · ${pTag('dynamic_rules_mode', cfg.dynamic_rules_mode)}`
                 : `Disabled (${!cfg.trailing_stop_enabled ? pTag('trailing_stop_enabled', 'false') : (!dynActive ? pTag('dynamic_rules_mode', cfg.dynamic_rules_mode) : pTag('dynamic_breakeven_activation_pct', cfg.dynamic_breakeven_activation_pct.toFixed(1)))})`,
@@ -5603,13 +6144,14 @@ function renderDynamicExitRulesModal() {
             cadence: cfg.fast_pnl_exit_enabled ? '5s + 1m' : '1m only',
             enabled: cfg.stop_loss_enabled && cfg.stop_loss_hard_pct > 0,
             color: '#ef4444',
+            bg: 'rgba(69,10,10,0.32)',
             ring: 'rgba(248,113,113,0.92)',
             glow: 'rgba(239,68,68,0.48)',
             summary: (cfg.stop_loss_enabled && cfg.stop_loss_hard_pct > 0)
                 ? `P/L < -${cfg.stop_loss_hard_pct.toFixed(1)}% after ${cfg.min_hold_minutes}m grace (5s market)`
                 : 'Disabled (stop_loss_enabled=false)',
-            border: (cfg.stop_loss_enabled && cfg.stop_loss_hard_pct > 0) ? 'border-red-500/70 bg-red-950/30' : 'border-slate-800 bg-slate-950/40 opacity-60',
-            pill: 'text-red-300 border-red-500/70 bg-slate-950',
+            border: (cfg.stop_loss_enabled && cfg.stop_loss_hard_pct > 0) ? neutralEnabledBorder : neutralDisabledBorder,
+            pill: neutralPill,
             detail: (cfg.stop_loss_enabled && cfg.stop_loss_hard_pct > 0)
                 ? `P/L &lt; <strong>-${cfg.stop_loss_hard_pct.toFixed(1)}%</strong> ${pTag('stop_loss_hard_pct', cfg.stop_loss_hard_pct.toFixed(1))} <span class="dyn-sub-chip" data-dyn-sub-chip="grace">after <strong>${cfg.min_hold_minutes}m</strong> grace ${pTag('min_hold_minutes', cfg.min_hold_minutes)}</span> · ${pTag('stop_loss_force_market', cfg.stop_loss_force_market)} · ${pTag('stop_loss_enabled', 'true')}`
                 : `Disabled ${pTag('stop_loss_enabled', cfg.stop_loss_enabled)} · ${pTag('stop_loss_hard_pct', cfg.stop_loss_hard_pct.toFixed(1))}`,
@@ -5621,13 +6163,14 @@ function renderDynamicExitRulesModal() {
             cadence: '1m only',
             enabled: cfg.stop_loss_enabled && cfg.stop_loss_pct > 0,
             color: '#fb7185',
+            bg: 'rgba(76,5,25,0.28)',
             ring: 'rgba(251,113,133,0.92)',
             glow: 'rgba(244,63,94,0.45)',
             summary: (cfg.stop_loss_enabled && cfg.stop_loss_pct > 0)
                 ? `P/L < -${cfg.stop_loss_pct.toFixed(1)}% for ${cfg.stop_loss_consecutive_minutes}m after ${cfg.min_hold_minutes}m grace`
                 : 'Disabled (stop_loss_enabled=false)',
-            border: (cfg.stop_loss_enabled && cfg.stop_loss_pct > 0) ? 'border-rose-500/60 bg-rose-950/25' : 'border-slate-800 bg-slate-950/40 opacity-60',
-            pill: 'text-rose-300 border-rose-500/60 bg-slate-950',
+            border: (cfg.stop_loss_enabled && cfg.stop_loss_pct > 0) ? neutralEnabledBorder : neutralDisabledBorder,
+            pill: neutralPill,
             detail: (cfg.stop_loss_enabled && cfg.stop_loss_pct > 0)
                 ? `P/L &lt; <strong>-${cfg.stop_loss_pct.toFixed(1)}%</strong> ${pTag('stop_loss_pct', cfg.stop_loss_pct.toFixed(1))} <span class="dyn-sub-chip" data-dyn-sub-chip="grace">after <strong>${cfg.min_hold_minutes}m</strong> grace ${pTag('min_hold_minutes', cfg.min_hold_minutes)}</span> · ${pTag('stop_loss_consecutive_minutes', cfg.stop_loss_consecutive_minutes)} · ${pTag('stop_loss_require_kinematics', cfg.stop_loss_require_kinematics)}`
                 : `Disabled ${pTag('stop_loss_enabled', cfg.stop_loss_enabled)} · ${pTag('stop_loss_pct', cfg.stop_loss_pct.toFixed(1))}`,
@@ -5639,13 +6182,14 @@ function renderDynamicExitRulesModal() {
             cadence: '1m only',
             enabled: cfg.stagnant_exit_enabled,
             color: '#94a3b8',
+            bg: 'rgba(30,41,59,0.44)',
             ring: 'rgba(203,213,225,0.88)',
             glow: 'rgba(148,163,184,0.42)',
             summary: cfg.stagnant_exit_enabled
                 ? `Hold >= ${cfg.stagnant_exit_minutes}m inside ${cfg.stagnant_exit_min_pnl_pct.toFixed(1)}%..+${cfg.stagnant_exit_max_pnl_pct.toFixed(1)}% P/L band`
                 : 'Disabled (stagnant_exit_enabled=false)',
-            border: cfg.stagnant_exit_enabled ? 'border-slate-500/60 bg-slate-800/40' : 'border-slate-800 bg-slate-950/40 opacity-60',
-            pill: 'text-slate-300 border-slate-500/60 bg-slate-950',
+            border: cfg.stagnant_exit_enabled ? neutralEnabledBorder : neutralDisabledBorder,
+            pill: neutralPill,
             detail: cfg.stagnant_exit_enabled
                 ? `Hold &ge; <strong>${cfg.stagnant_exit_minutes}m</strong> ${pTag('stagnant_exit_minutes', cfg.stagnant_exit_minutes)} AND <strong>${cfg.stagnant_exit_min_pnl_pct.toFixed(1)}%</strong> &le; P/L &le; <strong>+${cfg.stagnant_exit_max_pnl_pct.toFixed(1)}%</strong> ${pTag('stagnant_exit_min_pnl_pct', cfg.stagnant_exit_min_pnl_pct.toFixed(1))} ${pTag('stagnant_exit_max_pnl_pct', cfg.stagnant_exit_max_pnl_pct.toFixed(1))} · ${pTag('stagnant_exit_require_nonpositive_velocity', cfg.stagnant_exit_require_nonpositive_velocity)} · ${pTag('stagnant_exit_enabled', 'true')}`
                 : `Disabled ${pTag('stagnant_exit_enabled', 'false')}`,
@@ -5724,7 +6268,7 @@ function renderDynamicExitRulesModal() {
                     <div class="inline-flex items-center rounded border border-slate-700/80 bg-slate-950/90 p-0.5 text-[9.5px]" role="group" aria-label="Replay Speed">
                         ${[1, 2, 5, 10].map((spd) => `<button id="btnDynReplaySpeed_${spd}" type="button" onclick="setDynExitReplaySpeed(${spd})" class="px-1.5 py-0.5 rounded font-semibold text-slate-400 hover:text-white border border-transparent cursor-pointer">${spd}x</button>`).join('')}
                     </div>
-                    <span id="dynExitReplayResTag" class="px-1.5 py-0.5 rounded border text-[9px] font-bold bg-cyan-500/15 text-cyan-300 border-cyan-500/40">${is5sActive ? '5s TICKS' : (fastTicksCount > 0 ? '1m VIEW' : '1m FALLBACK')}</span>
+                    <span id="dynExitReplayResTag" class="px-1.5 py-0.5 rounded border text-[9px] font-bold bg-cyan-500/15 text-cyan-300 border-cyan-500/40" title="${is5sActive ? 'Replaying recorded 5-second live ticks' : (fastTicksCount > 0 ? 'Viewing 1-minute bars (switch top toggle to 5s for fast ticks)' : 'No 5s fast_history ticks were recorded for this contract — replaying 1m bars')}">${is5sActive ? '5s TICKS' : (fastTicksCount > 0 ? '1m VIEW' : '1m FALLBACK')}</span>
                 </div>
                 <div class="flex items-center gap-2 min-w-0">
                     <span id="dynExitReplayStepLabel" class="text-slate-300 tabular-nums">${is5sActive ? 'Tick' : 'Bar'} ${replayPtsCount}/${replayPtsCount}</span>
@@ -5781,14 +6325,14 @@ function renderDynamicExitRulesModal() {
                                 : `<span class="inline-flex items-center gap-1 text-emerald-400"><span class="w-2 h-2 rounded-full bg-emerald-400 inline-block"></span>Live</span>`
                             }
                         ` : ''}
-                        <span class="dyn-legend-chip inline-flex items-center gap-1 text-emerald-300" data-dyn-tiers="tier3a" data-dyn-sub="ratchet" data-dyn-label="Ratchet Tiers" data-dyn-detail="dynamic_ratchet_tiers=${escSvg(cfg.dynamic_ratchet_tiers || 'none')}" data-dyn-color="#10b981" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)" title="Hover to highlight Tier 3a Ratchet Tiers (click to pin)"><span class="w-2.5 h-0.5 bg-emerald-400 inline-block"></span>Ratchet Tiers</span>
-                        <span class="dyn-legend-chip inline-flex items-center gap-1 text-cyan-300" data-dyn-tiers="tier3b" data-dyn-sub="breakeven" data-dyn-label="Break-Even Floor" data-dyn-detail="dynamic_breakeven_activation_pct=${cfg.dynamic_breakeven_activation_pct.toFixed(1)}% -> +${cfg.dynamic_breakeven_floor_pct.toFixed(1)}%" data-dyn-color="#06b6d4" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)" title="Hover to highlight Tier 3b Break-Even (click to pin)"><span class="w-2.5 h-0.5 bg-cyan-400 inline-block"></span>Break-Even</span>
-                        <span class="dyn-legend-chip inline-flex items-center gap-1 text-amber-300" data-dyn-tiers="tier1" data-dyn-label="Profit Target" data-dyn-detail="profit_target_pct=${cfg.profit_target_pct.toFixed(1)}%" data-dyn-color="#f59e0b" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)" title="Hover to highlight Fixed Profit Target (click to pin)"><span class="w-2.5 h-0.5 bg-amber-400 inline-block"></span>Profit Target</span>
-                        <span class="dyn-legend-chip inline-flex items-center gap-1 text-rose-300" data-dyn-tiers="tier4a,tier4b" data-dyn-label="Stop-Loss Rules" data-dyn-detail="Hard -${cfg.stop_loss_hard_pct.toFixed(1)}% / Soft -${cfg.stop_loss_pct.toFixed(1)}%" data-dyn-color="#fb7185" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)" title="Hover to highlight Stop-Loss Tiers 4a &amp; 4b (click to pin)"><span class="w-2.5 h-0.5 bg-rose-400 inline-block"></span>Stop-Loss</span>
+                        <span class="dyn-legend-chip inline-flex items-center gap-1 text-emerald-300" data-dyn-tiers="tier3a" data-dyn-sub="ratchet" data-dyn-label="Ratchet Tiers" data-dyn-detail="dynamic_ratchet_tiers=${escSvg(cfg.dynamic_ratchet_tiers || 'none')}" data-dyn-color="#10b981" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)" title="${_dynExitMapAutoArmed ? 'Click to highlight Tier 3a Ratchet Tiers' : 'Hover to highlight Tier 3a Ratchet Tiers (click to pin)'}"><span class="w-2.5 h-0.5 bg-emerald-400 inline-block"></span>Ratchet Tiers</span>
+                        <span class="dyn-legend-chip inline-flex items-center gap-1 text-cyan-300" data-dyn-tiers="tier3b" data-dyn-sub="breakeven" data-dyn-label="Break-Even Floor" data-dyn-detail="dynamic_breakeven_activation_pct=${cfg.dynamic_breakeven_activation_pct.toFixed(1)}% -> +${cfg.dynamic_breakeven_floor_pct.toFixed(1)}%" data-dyn-color="#06b6d4" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)" title="${_dynExitMapAutoArmed ? 'Click to highlight Tier 3b Break-Even' : 'Hover to highlight Tier 3b Break-Even (click to pin)'}"><span class="w-2.5 h-0.5 bg-cyan-400 inline-block"></span>Break-Even</span>
+                        <span class="dyn-legend-chip inline-flex items-center gap-1 text-amber-300" data-dyn-tiers="tier1" data-dyn-label="Profit Target" data-dyn-detail="profit_target_pct=${cfg.profit_target_pct.toFixed(1)}%" data-dyn-color="#f59e0b" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)" title="${_dynExitMapAutoArmed ? 'Click to highlight Fixed Profit Target' : 'Hover to highlight Fixed Profit Target (click to pin)'}"><span class="w-2.5 h-0.5 bg-amber-400 inline-block"></span>Profit Target</span>
+                        <span class="dyn-legend-chip inline-flex items-center gap-1 text-rose-300" data-dyn-tiers="tier4a,tier4b" data-dyn-label="Stop-Loss Rules" data-dyn-detail="Hard -${cfg.stop_loss_hard_pct.toFixed(1)}% / Soft -${cfg.stop_loss_pct.toFixed(1)}%" data-dyn-color="#fb7185" onmouseenter="onDynExitLinkEnter(this,'left')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'left',event)" title="${_dynExitMapAutoArmed ? 'Click to highlight Stop-Loss Tiers 4a &amp; 4b' : 'Hover to highlight Stop-Loss Tiers 4a &amp; 4b (click to pin)'}"><span class="w-2.5 h-0.5 bg-rose-400 inline-block"></span>Stop-Loss</span>
                     </div>
                 </div>
                 <div id="dynExitMapHoverReadout" class="text-[10.5px] mono bg-slate-900/90 border border-slate-800 rounded-lg px-3 py-1.5 min-h-[26px] flex flex-wrap items-center">
-                    <span class="text-slate-500">${selectedContract ? `Hover the contract curve for ${is5sActive ? '5s tick' : 'minute'} P/L, or hover any threshold badge / Tier card to cross-highlight (click to pin).` : 'No contract selected. Hover any threshold badge or Tier card to cross-highlight relationships (click to pin).'}</span>
+                    ${_buildDynExitDefaultReadoutHtml(_dynExitMapHoverState, _dynExitMapAutoArmed, _dynExitMapLinkPinned)}
                 </div>
                 ${replayBarHtml}
                 <div class="relative w-full overflow-x-auto">
@@ -5801,14 +6345,15 @@ function renderDynamicExitRulesModal() {
             <div class="xl:col-span-5 space-y-3">
                 <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-2">
                     <div class="flex items-center justify-between gap-2">
-                        <div>
+                        <div class="min-w-0">
                             <div class="text-[11px] font-bold uppercase tracking-wider text-white">Evaluation Priority Order (Top Wins First)</div>
-                            <div class="text-[10px] text-slate-400">First qualifying tier wins. Hover any tier or chart badge to cross-highlight (click to pin).</div>
+                            <div id="dynExitPriorityHint" class="text-[10px] text-slate-400">${_dynExitMapAutoArmed ? `Auto-highlighting armed tier (${escSvg(_dynExitMapAutoArmed.badgeText || 'ARMED')}). Rollover disabled — click any tier to highlight.` : 'First qualifying tier wins. Hover any tier or chart badge to cross-highlight (click to pin).'}</div>
                         </div>
+                        <button id="btnDynExitRestoreArmed" type="button" onclick="clearDynExitLinkPin(event)" class="${(_dynExitMapAutoArmed && _dynExitMapLinkPinned) ? '' : 'hidden '}px-2 py-0.5 rounded bg-indigo-500/20 hover:bg-indigo-500/35 text-indigo-200 border border-indigo-400/50 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer shrink-0" title="Return to auto-highlighted armed tier">Restore Armed</button>
                     </div>
                     <div class="space-y-1.5">
                         ${tierCards.map((tc) => `
-                            <div class="dyn-tier-card px-2.5 py-2 rounded-lg border ${tc.border} space-y-1" data-dyn-tier="${escSvg(tc.id)}" data-dyn-tiers="${escSvg(tc.id)}" data-dyn-code="${escSvg(tc.code)}" data-dyn-label="${escSvg(tc.code + ' · ' + tc.title.replace(/&amp;/g, '&'))}" data-dyn-detail="${escSvg(tc.summary)}" data-dyn-color="${escSvg(tc.color)}" data-dyn-enabled="${tc.enabled ? 'true' : 'false'}" style="--dyn-ring:${tc.ring};--dyn-glow:${tc.glow};" onmouseenter="onDynExitLinkEnter(this,'right')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'right',event)">
+                            <div class="dyn-tier-card px-2.5 py-2 rounded-lg border ${tc.border} space-y-1" data-dyn-tier="${escSvg(tc.id)}" data-dyn-tiers="${escSvg(tc.id)}" data-dyn-code="${escSvg(tc.code)}" data-dyn-label="${escSvg(tc.code + ' · ' + tc.title.replace(/&amp;/g, '&'))}" data-dyn-detail="${escSvg(tc.summary)}" data-dyn-color="${escSvg(tc.color)}" data-dyn-enabled="${tc.enabled ? 'true' : 'false'}" style="--dyn-color:${tc.color};--dyn-bg:${tc.bg};--dyn-ring:${tc.ring};--dyn-glow:${tc.glow};" onmouseenter="onDynExitLinkEnter(this,'right')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'right',event)">
                                 <div class="flex items-center justify-between gap-2">
                                     <div class="flex items-center gap-2 min-w-0">
                                         <span class="text-[9.5px] px-1.5 py-0.5 rounded border font-bold mono shrink-0 ${tc.pill}">${escSvg(tc.code)}</span>
@@ -5817,7 +6362,7 @@ function renderDynamicExitRulesModal() {
                                     <div class="flex items-center gap-1.5 shrink-0">
                                         <span id="dynTierReplayBadge_${escSvg(tc.id)}" class="dyn-tier-replay-pill hidden text-[9px] px-1.5 py-0.5 rounded font-bold mono border shrink-0"></span>
                                         <span class="dyn-tier-match-pill hidden text-[9px] px-1.5 py-0.5 rounded-full font-bold mono border bg-slate-950/95 text-white shadow-md max-w-[155px] truncate" style="border-color:${escSvg(tc.color)};color:${escSvg(tc.color)};"></span>
-                                        <span class="text-[9.5px] px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 mono font-semibold shrink-0 ${tc.cadence.includes('5s') ? 'text-amber-300' : 'text-slate-400'}">${escSvg(tc.cadence)}</span>
+                                        <span class="text-[9.5px] px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 mono font-semibold shrink-0 ${tc.cadence.includes('5s') ? 'text-slate-300' : 'text-slate-400'}">${escSvg(tc.cadence)}</span>
                                     </div>
                                 </div>
                                 <div class="text-[10.5px] text-slate-200 leading-snug break-words">${tc.detail}</div>
@@ -5833,12 +6378,12 @@ function renderDynamicExitRulesModal() {
                         Execution Loops ${pTag('fast_pnl_exit_enabled', cfg.fast_pnl_exit_enabled)}
                     </div>
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10px]">
-                        <div class="dyn-loop-card p-2 rounded-lg bg-slate-900/80 border ${cfg.fast_pnl_exit_enabled ? 'border-amber-500/40' : 'border-slate-800 opacity-60'}" data-dyn-loop-id="loop_5s" data-dyn-tiers="tier0,tier1,tier3a,tier3b,tier4a" data-dyn-label="5-SECOND [fast P/L] LOOP" data-dyn-short-label="5s LOOP" data-dyn-detail="${cfg.fast_pnl_exit_enabled ? 'Evaluates Tiers 0, 1, 3a, 3b, 4a every 5 seconds' : 'Disabled — all checks run on 1m bars'}" data-dyn-color="#f59e0b" style="--dyn-ring:rgba(251,191,36,0.85);--dyn-glow:rgba(245,158,11,0.4);" onmouseenter="onDynExitLinkEnter(this,'loop')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'loop',event)">
-                            <div class="mono font-bold ${cfg.fast_pnl_exit_enabled ? 'text-amber-300' : 'text-slate-400'}">5-SECOND [fast P/L] LOOP</div>
+                        <div class="dyn-loop-card p-2 rounded-lg bg-slate-900/80 border ${cfg.fast_pnl_exit_enabled ? 'border-slate-700/75' : 'border-slate-800/75 opacity-60'}" data-dyn-loop-id="loop_5s" data-dyn-tiers="tier0,tier1,tier3a,tier3b,tier4a" data-dyn-label="5-SECOND [fast P/L] LOOP" data-dyn-short-label="5s LOOP" data-dyn-detail="${cfg.fast_pnl_exit_enabled ? 'Evaluates Tiers 0, 1, 3a, 3b, 4a every 5 seconds' : 'Disabled — all checks run on 1m bars'}" data-dyn-color="#f59e0b" style="--dyn-color:#fcd34d;--dyn-ring:rgba(251,191,36,0.85);--dyn-glow:rgba(245,158,11,0.4);" onmouseenter="onDynExitLinkEnter(this,'loop')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'loop',event)">
+                            <div class="dyn-loop-title mono font-bold ${cfg.fast_pnl_exit_enabled ? 'text-slate-200' : 'text-slate-400'}">5-SECOND [fast P/L] LOOP</div>
                             <div class="text-slate-300 mt-0.5">${cfg.fast_pnl_exit_enabled ? 'Evaluates Tiers <strong>0, 1, 3a, 3b, 4a</strong> every 5s' : 'Disabled — all checks run on 1m bars'}</div>
                         </div>
-                        <div class="dyn-loop-card p-2 rounded-lg bg-slate-900/80 border border-sky-500/40" data-dyn-loop-id="loop_1m" data-dyn-tiers="tier0,tier1,tier2,tier3a,tier3b,tier4a,tier4b,tier5" data-dyn-label="1-MINUTE BAR LOOP" data-dyn-short-label="1m LOOP" data-dyn-detail="Evaluates all Tiers 0-5 (1m-exclusive: Tier 2 RSI, Tier 4b Soft SL, Tier 5 Stagnant)" data-dyn-color="#38bdf8" style="--dyn-ring:rgba(56,189,248,0.85);--dyn-glow:rgba(56,189,248,0.4);" onmouseenter="onDynExitLinkEnter(this,'loop')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'loop',event)">
-                            <div class="mono font-bold text-sky-300">1-MINUTE BAR LOOP</div>
+                        <div class="dyn-loop-card p-2 rounded-lg bg-slate-900/80 border border-slate-700/75" data-dyn-loop-id="loop_1m" data-dyn-tiers="tier0,tier1,tier2,tier3a,tier3b,tier4a,tier4b,tier5" data-dyn-label="1-MINUTE BAR LOOP" data-dyn-short-label="1m LOOP" data-dyn-detail="Evaluates all Tiers 0-5 (1m-exclusive: Tier 2 RSI, Tier 4b Soft SL, Tier 5 Stagnant)" data-dyn-color="#38bdf8" style="--dyn-color:#7dd3fc;--dyn-ring:rgba(56,189,248,0.85);--dyn-glow:rgba(56,189,248,0.4);" onmouseenter="onDynExitLinkEnter(this,'loop')" onmouseleave="onDynExitLinkLeave()" onclick="onDynExitLinkClick(this,'loop',event)">
+                            <div class="dyn-loop-title mono font-bold text-slate-200">1-MINUTE BAR LOOP</div>
                             <div class="text-slate-300 mt-0.5">Evaluates All Tiers <strong>0 – 5</strong> (RSI, Soft SL streak &amp; Stagnant)</div>
                         </div>
                     </div>
@@ -5864,6 +6409,11 @@ function renderDynamicExitRulesModal() {
         body.scrollTop = prevScrollTop;
         body.scrollLeft = prevScrollLeft;
     }
+    if (closedRenderKey) {
+        body.dataset.lastClosedRenderKey = closedRenderKey;
+    } else {
+        delete body.dataset.lastClosedRenderKey;
+    }
     if (isClosed) {
         _applyDynExitReplayFrame();
     }
@@ -5881,7 +6431,10 @@ let _dynExitPanicBanner = null;
 function dismissDynExitPanicBanner() {
     _dynExitPanicBanner = null;
     const body = document.getElementById('dynExitMapBody');
-    if (body) delete body.dataset.lastHtml;
+    if (body) {
+        delete body.dataset.lastHtml;
+        delete body.dataset.lastClosedRenderKey;
+    }
     renderDynamicExitRulesModal();
 }
 

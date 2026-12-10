@@ -138,6 +138,11 @@
                 </div>
                 <span class="text-slate-700 hidden sm:inline">&middot;</span>
                 <div class="flex items-center gap-1.5 whitespace-nowrap">
+                    <span class="text-slate-400">Active Candidates:</span>
+                    <span id="wsTrackerCandidatesCount" class="mono font-bold text-slate-300 tabular-nums">0</span>
+                </div>
+                <span class="text-slate-700 hidden sm:inline">&middot;</span>
+                <div class="flex items-center gap-1.5 whitespace-nowrap">
                     <span class="text-slate-400">Regimes:</span>
                     <span id="wsTrackerRegimeSplit" class="mono font-semibold text-slate-200 tabular-nums">0B / 0S / 0N</span>
                 </div>
@@ -202,7 +207,7 @@
             <div id="hubWorkspaceCardsGrid" class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
                 <!-- Card 1: Symbol / Option Price Tracker -->
                 <div id="hubTrackerWrap" class="lg:col-span-6">
-                    <button id="hubTrackerCard" type="button" onclick="openWorkspaceView('tracker')" class="w-full h-full flex flex-col justify-between text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-cyan-500/55 rounded-2xl p-5 transition duration-150 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 cursor-pointer">
+                    <button id="hubTrackerCard" type="button" onclick="openWorkspaceView('tracker')" class="w-full h-full flex flex-col justify-between text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-500/75 hover:border-cyan-300 rounded-2xl p-5 transition duration-150 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 cursor-pointer">
                         <div class="flex items-start justify-between gap-3">
                             <div class="min-w-0">
                                 <div class="text-xs font-medium text-indigo-300">Stream &amp; Kinematics Workspace</div>
@@ -213,7 +218,7 @@
                                 Open <span>&rarr;</span>
                             </span>
                         </div>
-                        <div class="pt-3 border-t border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs w-full">
+                        <div class="pt-3 border-t border-slate-800/80 grid grid-cols-2 sm:grid-cols-5 gap-2.5 sm:gap-3 text-xs w-full">
                             <div>
                                 <div class="text-slate-400">Tracked Symbols</div>
                                 <div id="hubTrackerUniqueCount" class="mono font-bold text-white text-sm mt-0.5">0</div>
@@ -221,6 +226,10 @@
                             <div>
                                 <div class="text-slate-400">Active Streams</div>
                                 <div id="hubTrackerStreamsCount" class="mono font-bold text-indigo-300 text-sm mt-0.5">0</div>
+                            </div>
+                            <div>
+                                <div class="text-slate-400">Active Candidates</div>
+                                <div id="hubTrackerCandidatesCount" class="mono font-bold text-slate-300 text-sm mt-0.5 tabular-nums">0</div>
                             </div>
                             <div>
                                 <div class="text-slate-400">Regime Split</div>
@@ -236,7 +245,7 @@
 
                 <!-- Card 2: Contract Details -->
                 <div id="hubContractsWrap" class="lg:col-span-6">
-                    <button id="hubContractsCard" type="button" onclick="openWorkspaceView('contracts')" class="w-full h-full flex flex-col justify-between text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-amber-500/55 rounded-2xl p-5 transition duration-150 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 cursor-pointer">
+                    <button id="hubContractsCard" type="button" onclick="openWorkspaceView('contracts')" class="w-full h-full flex flex-col justify-between text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-500/75 hover:border-amber-300 rounded-2xl p-5 transition duration-150 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 cursor-pointer">
                         <div class="flex items-start justify-between gap-3">
                             <div class="min-w-0">
                                 <div class="text-xs font-medium text-amber-400">Positions &amp; Exit Lifecycle</div>
@@ -270,7 +279,7 @@
 
                 <!-- Card 3: Analytics (promoted to Main Hub top row when analyze_day enabled) -->
                 <div id="hubTradeAnalyzerWrap" class="hidden lg:col-span-4">
-                    <button id="hubTradeAnalyzerCard" type="button" onclick="openAnalyzeDayModal()" class="w-full h-full flex flex-col justify-between text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-emerald-500/55 rounded-2xl p-5 transition duration-150 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 cursor-pointer" title="Open Analytics (Overall analysis, Analyze &ndash; buy side, Analyze - ratchet, Analyze &ndash; daily P/L, Visualize Trades)">
+                    <button id="hubTradeAnalyzerCard" type="button" onclick="openAnalyzeDayModal()" class="w-full h-full flex flex-col justify-between text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-500/75 hover:border-emerald-300 rounded-2xl p-5 transition duration-150 space-y-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 cursor-pointer" title="Open Analytics (Overall analysis, Analyze &ndash; buy side, Analyze - ratchet, Analyze &ndash; daily P/L, Visualize Trades)">
                         <div class="flex items-start justify-between gap-3">
                             <div class="min-w-0">
                                 <div class="text-xs font-medium text-emerald-400">Analytics &amp; Replay Workspace</div>
@@ -304,7 +313,7 @@
                 <!-- Bottom-Left Column: Account Details (top) & Legacy Main Panel (below) -->
                 <div class="lg:col-span-6 space-y-5">
                     <!-- Data Display Panel 1: Account Details (display only) -->
-                    <section id="hubAccountDetailsPanel" aria-label="Account Details" class="bg-slate-900/65 border border-slate-700/90 rounded-2xl p-5 space-y-3.5">
+                    <section id="hubAccountDetailsPanel" aria-label="Account Details" class="bg-slate-900/65 border border-slate-500/75 rounded-2xl p-5 space-y-3.5">
                         <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80">
                             <div>
                                 <h2 class="text-sm font-bold text-white tracking-tight">Account Details</h2>
@@ -343,7 +352,7 @@
                     </section>
 
                     <!-- Bottom-Left Card (below Account Details & Symbol Tracker): Legacy Main Panel -->
-                    <button id="hubLegacyCard" type="button" onclick="openWorkspaceView('legacy')" class="hidden w-full text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-800/90 hover:border-indigo-500/55 rounded-2xl p-5 transition duration-150 space-y-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer">
+                    <button id="hubLegacyCard" type="button" onclick="openWorkspaceView('legacy')" class="hidden w-full text-left group bg-slate-900/60 hover:bg-slate-900/90 border border-slate-500/75 hover:border-indigo-300 rounded-2xl p-5 transition duration-150 space-y-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300 cursor-pointer">
                         <div class="flex items-start justify-between gap-3">
                             <div class="min-w-0">
                                 <div class="text-xs font-medium text-indigo-400">Classic View &middot; Unchanged Full Dashboard</div>
@@ -362,7 +371,7 @@
                 </div>
 
                 <!-- Data Display Panel 2: jboa Engine Details (display only telemetry panel) -->
-                <section id="hubEngineDetailsPanel" aria-label="jboa Engine Details" class="lg:col-span-6 bg-slate-900/65 border border-slate-700/90 rounded-2xl p-5 space-y-3">
+                <section id="hubEngineDetailsPanel" aria-label="jboa Engine Details" class="lg:col-span-6 bg-slate-900/65 border border-slate-500/75 rounded-2xl p-5 space-y-3">
                     <div class="pb-2.5 border-b border-slate-800/80 space-y-2">
                         <div class="flex flex-wrap items-center justify-between gap-2">
                             <div class="flex flex-wrap items-center gap-2">
@@ -411,7 +420,7 @@
                         <div id="hubPosMonitorErrorRow" class="hidden px-2.5 py-1.5 rounded-lg bg-rose-950/40 border border-rose-800/60 text-[10px] font-mono text-rose-300 break-words"></div>
 
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <div onclick="openOptionDrilldown('buyer')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer');}" class="group cursor-pointer p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 hover:border-cyan-500/50 hover:bg-slate-900/80 transition space-y-1">
+                            <div onclick="openOptionDrilldown('buyer')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer');}" class="group cursor-pointer p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 hover:border-cyan-300 hover:bg-slate-900/80 transition space-y-1">
                                 <div class="flex justify-between items-center gap-2">
                                     <span class="text-slate-300 group-hover:text-white shrink-0 font-medium">Option Buyer (<span id="hubOptionBuyerSyncTag">1m Sync</span>)</span>
                                     <span id="hubOptionBuyerStatus" class="mono font-semibold text-slate-200 truncate text-right min-w-0">not_loaded</span>
@@ -440,7 +449,7 @@
                                 </div>
                             </div>
 
-                            <div onclick="openOptionDrilldown('seller')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('seller');}" class="group cursor-pointer p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 hover:border-amber-500/50 hover:bg-slate-900/80 transition space-y-1">
+                            <div onclick="openOptionDrilldown('seller')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('seller');}" class="group cursor-pointer p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 hover:border-amber-300 hover:bg-slate-900/80 transition space-y-1">
                                 <div class="flex justify-between items-center gap-2">
                                     <span class="text-slate-300 group-hover:text-white shrink-0 font-medium">Option Seller (1m Sync)</span>
                                     <span id="hubOptionSellerStatus" class="mono font-semibold text-slate-200 truncate text-right min-w-0">not_loaded</span>
@@ -528,7 +537,7 @@
                             <span id="hubTelemetryRsi30Status" class="inline-flex items-center px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 text-[10px] mono font-semibold uppercase tracking-wide cursor-default select-none whitespace-nowrap">disabled</span>
                         </div>
 
-                        <div id="hubTelemetryStrikeAnalyzerRow" onclick="openStrikeAnalysisPanel('')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openStrikeAnalysisPanel('');}" class="hidden group cursor-pointer flex justify-between items-center px-3 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80 hover:border-indigo-500/50 hover:bg-slate-900/80 transition gap-2">
+                        <div id="hubTelemetryStrikeAnalyzerRow" onclick="openStrikeAnalysisPanel('')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openStrikeAnalysisPanel('');}" class="hidden group cursor-pointer flex justify-between items-center px-3 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80 hover:border-indigo-300 hover:bg-slate-900/80 transition gap-2">
                             <span class="text-slate-300 group-hover:text-white font-medium">Option Chain Strike Analyzer</span>
                             <span class="text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-semibold mono">Analyze &#9656;</span>
                         </div>
@@ -633,7 +642,7 @@
                 <!-- Zone 2: Option Buyer & Option Seller Side-by-Side Execution Blocks -->
                 <div class="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-800/80 border-b border-slate-800/80">
                     <!-- Option Buyer -->
-                    <div onclick="openOptionDrilldown('buyer')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer');}" class="group cursor-pointer p-5 hover:bg-slate-800/30 transition space-y-3">
+                    <div onclick="openOptionDrilldown('buyer')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer');}" class="ws-exec-block ws-exec-block-cyan group cursor-pointer p-5 hover:bg-slate-800/35 transition space-y-3">
                         <div class="flex items-center justify-between gap-3">
                             <div class="text-sm font-bold text-white group-hover:text-cyan-200 transition">
                                 Option Buyer (<span id="wsContractOptionBuyerSyncTag">1m Sync</span>)
@@ -666,7 +675,7 @@
                     </div>
 
                     <!-- Option Seller -->
-                    <div onclick="openOptionDrilldown('seller')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('seller');}" class="group cursor-pointer p-5 hover:bg-slate-800/30 transition space-y-3">
+                    <div onclick="openOptionDrilldown('seller')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('seller');}" class="ws-exec-block ws-exec-block-amber group cursor-pointer p-5 hover:bg-slate-800/35 transition space-y-3">
                         <div class="flex items-center justify-between gap-3">
                             <div class="text-sm font-bold text-white group-hover:text-amber-200 transition">
                                 Option Seller (1m Sync)
@@ -818,7 +827,7 @@
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <!-- Quadrant II: Decelerating Bullish (Top Left) -->
-                <div class="bg-blue-950/20 border border-blue-800/40 rounded-xl p-3">
+                <div class="bg-blue-950/20 border border-blue-500/55 rounded-xl p-3">
                     <div class="flex items-center justify-between">
                         <span class="text-xs font-bold text-blue-300 flex items-center gap-1.5">
                             <span>&nearr;</span> Decelerating Bullish
@@ -832,7 +841,7 @@
                 </div>
 
                 <!-- Quadrant I: Accelerating Bullish (Top Right) -->
-                <div class="bg-emerald-950/20 border border-emerald-800/40 rounded-xl p-3">
+                <div class="bg-emerald-950/20 border border-emerald-500/55 rounded-xl p-3">
                     <div class="flex items-center justify-between">
                         <span class="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
                             <span>&uarr;</span> Accelerating Bullish
@@ -846,7 +855,7 @@
                 </div>
 
                 <!-- Quadrant III: Accelerating Bearish (Bottom Left) -->
-                <div class="bg-rose-950/20 border border-rose-800/40 rounded-xl p-3">
+                <div class="bg-rose-950/20 border border-rose-500/55 rounded-xl p-3">
                     <div class="flex items-center justify-between">
                         <span class="text-xs font-bold text-rose-300 flex items-center gap-1.5">
                             <span>&darr;</span> Accelerating Bearish
@@ -860,7 +869,7 @@
                 </div>
 
                 <!-- Quadrant IV: Decelerating Bearish (Bottom Right) -->
-                <div class="bg-amber-950/20 border border-amber-800/40 rounded-xl p-3">
+                <div class="bg-amber-950/20 border border-amber-500/55 rounded-xl p-3">
                     <div class="flex items-center justify-between">
                         <span class="text-xs font-bold text-amber-300 flex items-center gap-1.5">
                             <span>&searr;</span> Decelerating Bearish
@@ -902,6 +911,7 @@
                     <span id="candidateToggleDot" class="w-1.5 h-1.5 rounded-full bg-slate-500 shrink-0"></span>
                     <span>Candidate</span>
                     <span id="candidateToggleCount" class="mono text-[10px] px-1 rounded bg-slate-900/90 text-slate-400 tabular-nums">0</span>
+                    <span id="candidateToggleBlockedTag" class="hidden mono text-[9.5px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/45 uppercase tracking-wide whitespace-nowrap">QQQ Blocked</span>
                 </button>
                 <span class="h-4 w-px bg-slate-800 hidden sm:inline-block mr-1"></span>
                 <button onclick="setFilter('all')" class="filter-btn px-2.5 py-1 rounded-lg border font-medium transition bg-indigo-600 text-white border-indigo-500" data-regime="all">All</button>
@@ -1337,7 +1347,7 @@
                             </div>
                         </div>
 
-                        <div onclick="openOptionDrilldown('buyer')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer');}" class="group cursor-pointer p-2 rounded-xl bg-slate-950/50 border border-slate-800/80 hover:border-cyan-500/50 hover:bg-slate-900/80 transition space-y-1">
+                        <div onclick="openOptionDrilldown('buyer')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer');}" class="group cursor-pointer p-2 rounded-xl bg-slate-950/50 border border-slate-800/80 hover:border-cyan-300 hover:bg-slate-900/80 transition space-y-1">
                             <div class="flex justify-between items-center gap-2">
                                 <span class="text-slate-300 group-hover:text-white shrink-0 flex items-center gap-1.5 font-medium">
                                     Option Buyer (<span id="optionBuyerSyncTag">1m Sync</span>)
@@ -1372,7 +1382,7 @@
                             <span id="optionBuyerLast" class="mono font-semibold text-slate-200 truncate max-w-[160px] text-right">--</span>
                         </div>
 
-                        <div onclick="openOptionDrilldown('seller')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('seller');}" class="group cursor-pointer p-2 rounded-xl bg-slate-950/50 border border-slate-800/80 hover:border-amber-500/50 hover:bg-slate-900/80 transition space-y-1">
+                        <div onclick="openOptionDrilldown('seller')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('seller');}" class="group cursor-pointer p-2 rounded-xl bg-slate-950/50 border border-slate-800/80 hover:border-amber-300 hover:bg-slate-900/80 transition space-y-1">
                             <div class="flex justify-between items-center gap-2">
                                 <span class="text-slate-300 group-hover:text-white shrink-0 flex items-center gap-1.5 font-medium">
                                     Option Seller (1m Sync)
@@ -1462,7 +1472,7 @@
                             <span id="telemetryRsi30Status" class="inline-flex items-center px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 text-[10px] mono font-semibold uppercase tracking-wide cursor-default select-none whitespace-nowrap">disabled</span>
                         </div>
 
-                        <div id="telemetryStrikeAnalyzerRow" onclick="openStrikeAnalysisPanel('')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openStrikeAnalysisPanel('');}" class="hidden group cursor-pointer flex justify-between items-center p-2 rounded-xl bg-slate-950/50 border border-slate-800/80 hover:border-indigo-500/50 hover:bg-slate-900/80 transition gap-2">
+                        <div id="telemetryStrikeAnalyzerRow" onclick="openStrikeAnalysisPanel('')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openStrikeAnalysisPanel('');}" class="hidden group cursor-pointer flex justify-between items-center p-2 rounded-xl bg-slate-950/50 border border-slate-800/80 hover:border-indigo-300 hover:bg-slate-900/80 transition gap-2">
                             <span class="text-slate-300 group-hover:text-white font-medium flex items-center gap-1.5">
                                 Option Chain Strike Analyzer
                             </span>
@@ -1714,7 +1724,7 @@
 
     <!-- Contract parms.ini Snapshot Inspector Modal -->
     <div id="contractParmsModal" onclick="if(event.target===this) closeContractParmsModal()" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-[62] hidden flex items-center justify-center p-3 sm:p-5">
-        <div class="bg-slate-900 border border-cyan-500/35 rounded-2xl max-w-4xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+        <div class="bg-slate-900 border border-cyan-400/60 rounded-2xl max-w-4xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
             <div class="px-5 py-3 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
                 <div class="flex items-center gap-2.5 min-w-0 flex-1">
                     <span class="w-2.5 h-2.5 rounded-full bg-cyan-400 shrink-0"></span>
@@ -1738,7 +1748,7 @@
 
     <!-- Exit Details Detailed Explanation Pop-up (Layered over Dynamic Exit Rules Map) -->
     <div id="closingRulePopupModal" onclick="if(event.target===this) closeClosingRulePopup()" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-[75] hidden flex items-center justify-center p-3 sm:p-5">
-        <div class="bg-slate-900 border border-amber-500/45 rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
+        <div class="bg-slate-900 border border-amber-400/65 rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
             <div class="px-5 py-3 bg-slate-950/90 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
                 <div class="flex items-center gap-2.5 min-w-0 flex-1">
                     <span class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
@@ -1966,7 +1976,7 @@
 
     <!-- Trade-Scoped Buy / Sell Log Details Modal (Triggering Buy/Sell +/- 3 Entries) -->
     <div id="optionLogDetailsModal" onclick="if(event.target===this) closeOptionLogDetailsModal()" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-[60] hidden flex items-center justify-center p-3 sm:p-5">
-        <div class="bg-slate-900 border border-emerald-500/30 rounded-2xl max-w-7xl w-full h-[88vh] flex flex-col shadow-2xl overflow-hidden">
+        <div class="bg-slate-900 border border-emerald-400/60 rounded-2xl max-w-7xl w-full h-[88vh] flex flex-col shadow-2xl overflow-hidden">
             <div class="px-5 py-3.5 bg-slate-950/85 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
                 <div class="flex-1 min-w-0 flex flex-wrap items-center justify-between gap-3">
                     <div class="min-w-0">
@@ -2066,7 +2076,7 @@
 
     <!-- Find Best Exit & Parameter Tuning Analyzer Modal (Option Seller, gated by [dashboard] findbest=true) -->
     <div id="findBestModal" onclick="if(event.target===this) closeFindBestModal()" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-[60] hidden flex items-center justify-center p-3 sm:p-5">
-        <div class="bg-slate-900 border border-amber-500/30 rounded-2xl max-w-7xl w-full h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+        <div class="bg-slate-900 border border-amber-400/60 rounded-2xl max-w-7xl w-full h-[90vh] flex flex-col shadow-2xl overflow-hidden">
             <div class="px-5 py-3.5 bg-slate-950/90 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
                 <div class="flex-1 min-w-0 flex flex-wrap items-center justify-between gap-3">
                     <div class="min-w-0">
@@ -2095,7 +2105,7 @@
 
     <!-- Analytics Modal (gated by [dashboard] analyze_day=true) -->
     <div id="analyzeDayModal" onclick="if(event.target===this) closeAnalyzeDayModal()" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-[55] hidden flex items-center justify-center p-3 sm:p-5">
-        <div class="bg-slate-900 border border-amber-500/35 rounded-2xl max-w-7xl w-full h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+        <div class="bg-slate-900 border border-amber-400/60 rounded-2xl max-w-7xl w-full h-[90vh] flex flex-col shadow-2xl overflow-hidden">
             <div class="px-5 py-3.5 bg-slate-950/90 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
                 <div class="flex-1 min-w-0 flex flex-wrap items-center justify-between gap-3">
                     <div class="min-w-0">
@@ -2174,7 +2184,7 @@
 
     <!-- Analyze - Ratchet Scope Selection Pop-up (applies only to Analyze - ratchet) -->
     <div id="analyzeRatchetScopeModal" onclick="if(event.target===this) closeAnalyzeRatchetScopeModal()" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-[65] hidden flex items-center justify-center p-3 sm:p-5">
-        <div class="bg-slate-900 border border-emerald-500/35 rounded-2xl max-w-xl w-full shadow-2xl overflow-hidden">
+        <div class="bg-slate-900 border border-emerald-400/60 rounded-2xl max-w-xl w-full shadow-2xl overflow-hidden">
             <div class="px-5 py-3.5 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-3">
                 <div class="flex flex-wrap items-center gap-2.5 min-w-0">
                     <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0"></span>
@@ -2234,7 +2244,7 @@
 
     <!-- Overall Analysis Parameter Selection & Guardrails Pop-up -->
     <div id="analyzeDayParmsSelectModal" onclick="if(event.target===this) closeAnalyzeDayParmsPopup()" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-[66] hidden flex items-center justify-center p-3 sm:p-5">
-        <div class="bg-slate-900 border border-cyan-500/40 rounded-2xl max-w-5xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
+        <div class="bg-slate-900 border border-cyan-400/65 rounded-2xl max-w-5xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
             <div class="px-5 py-3.5 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
                 <div class="flex flex-wrap items-center gap-2.5 min-w-0">
                     <span class="w-2.5 h-2.5 rounded-full bg-cyan-400 shrink-0"></span>
@@ -2308,7 +2318,7 @@
 
     <!-- Edit parms.ini Modal (Secret-Redacted Configuration Editor) -->
     <div id="parmsEditorModal" onclick="if(event.target===this) requestCloseParmsEditorModal()" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-[68] hidden flex items-center justify-center p-3 sm:p-5">
-        <div class="bg-slate-900 border border-amber-500/40 rounded-2xl max-w-5xl w-full h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+        <div class="bg-slate-900 border border-amber-400/65 rounded-2xl max-w-5xl w-full h-[90vh] flex flex-col shadow-2xl overflow-hidden">
             <div class="px-5 py-3.5 bg-slate-950/90 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
                 <div class="flex-1 min-w-0 flex flex-wrap items-center justify-between gap-3">
                     <div class="min-w-0">

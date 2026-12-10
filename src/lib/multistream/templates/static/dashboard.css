@@ -22,7 +22,20 @@ code, pre, .mono { font-family: 'JetBrains Mono', monospace; }
 .dyn-svg-item .dyn-thresh-connector,
 .dyn-svg-item .dyn-thresh-badge,
 .dyn-svg-item .dyn-zone-rect,
-.dyn-svg-item .dyn-be-arc { transition: stroke-width 0.16s ease, stroke-opacity 0.16s ease, fill-opacity 0.16s ease, stroke 0.16s ease; }
+.dyn-svg-item .dyn-be-arc,
+.dyn-svg-item .dyn-be-arrow { transition: stroke-width 0.16s ease, stroke-opacity 0.16s ease, fill-opacity 0.16s ease, stroke 0.16s ease, fill 0.16s ease; }
+
+/* Resting unhighlighted state when nothing is selected, rolled over, or armed */
+#dynExitMapBody:not(.dyn-has-highlight) .dyn-svg-item { opacity: 0.78; filter: saturate(0.14); }
+#dynExitMapBody:not(.dyn-has-highlight) .dyn-svg-item .dyn-zone-rect { fill-opacity: 0.04 !important; stroke-opacity: 0.26 !important; stroke-width: 0.9px !important; }
+#dynExitMapBody:not(.dyn-has-highlight) .dyn-svg-item .dyn-thresh-line,
+#dynExitMapBody:not(.dyn-has-highlight) .dyn-svg-item .dyn-be-arc { stroke-opacity: 0.38 !important; stroke-width: 1.1px !important; }
+#dynExitMapBody:not(.dyn-has-highlight) .dyn-svg-item .dyn-thresh-connector { stroke-opacity: 0.28 !important; }
+#dynExitMapBody:not(.dyn-has-highlight) .dyn-svg-item .dyn-thresh-badge { fill: #0f172a !important; fill-opacity: 0.85 !important; stroke: #475569 !important; stroke-opacity: 0.72 !important; stroke-width: 1px !important; }
+#dynExitMapBody:not(.dyn-has-highlight) .dyn-svg-item .dyn-be-arrow { fill: #94a3b8 !important; fill-opacity: 0.45 !important; }
+#dynExitMapBody:not(.dyn-has-highlight) .dyn-legend-chip { opacity: 0.76; filter: saturate(0.25); }
+#dynExitMapBody:not(.dyn-has-highlight) .dyn-legend-chip:hover { opacity: 1; filter: saturate(1); }
+
 #dynExitMapBody.dyn-has-highlight .dyn-svg-item { opacity: 0.16; }
 #dynExitMapBody.dyn-has-highlight .dyn-svg-item.is-dyn-sibling { opacity: 0.68; filter: drop-shadow(0 0 4px var(--dyn-glow, rgba(56, 189, 248, 0.45))); }
 #dynExitMapBody.dyn-has-highlight .dyn-svg-item.is-dyn-highlighted { opacity: 1; filter: drop-shadow(0 0 6px var(--dyn-glow, rgba(56, 189, 248, 0.78))); }
@@ -36,21 +49,36 @@ code, pre, .mono { font-family: 'JetBrains Mono', monospace; }
 #dynExitMapBody.dyn-has-highlight .dyn-svg-item.is-dyn-primary .dyn-thresh-badge { stroke-width: 2.6px !important; stroke: #ffffff !important; }
 
 .dyn-tier-card { position: relative; cursor: pointer; transition: opacity 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease, background-color 0.16s ease; }
+.dyn-tier-code-pill { transition: color 0.16s ease, border-color 0.16s ease, background-color 0.16s ease; }
 .dyn-tier-card:hover { border-color: var(--dyn-ring, rgba(56, 189, 248, 0.8)); }
 #dynExitMapBody.dyn-has-highlight .dyn-tier-card:not(.is-dyn-highlighted) { opacity: 0.36; }
+#dynExitMapBody.dyn-armed-mode.dyn-has-highlight .dyn-tier-card:not(.is-dyn-highlighted) { opacity: 0.48; }
+#dynExitMapBody.dyn-armed-mode .dyn-tier-card:not(.is-dyn-highlighted):hover {
+    opacity: 0.84;
+    border-color: var(--dyn-ring, rgba(148, 163, 184, 0.72));
+    box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.38);
+}
+#dynExitMapBody.dyn-armed-mode .dyn-svg-item:not(.is-dyn-highlighted):not(.is-dyn-primary):hover { opacity: 0.58; }
 #dynExitMapBody.dyn-has-highlight .dyn-tier-card.is-dyn-highlighted {
     opacity: 1 !important;
     transform: translateX(-4px) scale(1.014);
     z-index: 10;
+    background-color: var(--dyn-bg, rgba(15, 23, 42, 0.85)) !important;
     border-color: var(--dyn-ring, #38bdf8) !important;
     box-shadow: 0 0 0 1.5px var(--dyn-ring, rgba(56, 189, 248, 0.85)), 0 10px 26px -4px var(--dyn-glow, rgba(56, 189, 248, 0.42));
 }
+#dynExitMapBody.dyn-has-highlight .dyn-tier-card.is-dyn-highlighted .dyn-tier-code-pill {
+    color: var(--dyn-color, #e2e8f0) !important;
+    border-color: var(--dyn-ring, rgba(148, 163, 184, 0.85)) !important;
+}
 .dyn-sub-chip { border-radius: 4px; padding: 0 3px; transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease; }
 .dyn-sub-chip.is-sub-active { background-color: rgba(56, 189, 248, 0.24); box-shadow: 0 0 0 1px rgba(125, 211, 252, 0.8); color: #ffffff; }
-.dyn-legend-chip { cursor: pointer; border-radius: 4px; padding: 1px 4px; transition: background-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease; }
-.dyn-legend-chip:hover, .dyn-legend-chip.is-dyn-highlighted { background-color: rgba(30, 41, 59, 0.9); box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.55); }
+.dyn-legend-chip { cursor: pointer; border-radius: 4px; padding: 1px 4px; transition: background-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease, filter 0.15s ease; }
+.dyn-legend-chip:hover, .dyn-legend-chip.is-dyn-highlighted { background-color: rgba(30, 41, 59, 0.9); box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.55); opacity: 1 !important; filter: saturate(1) !important; }
 .dyn-loop-card { cursor: pointer; transition: opacity 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease; }
-.dyn-loop-card.is-dyn-highlighted { transform: translateY(-1px); box-shadow: 0 0 0 1.5px var(--dyn-ring, rgba(56, 189, 248, 0.75)), 0 6px 18px -4px var(--dyn-glow, rgba(56, 189, 248, 0.35)); }
+.dyn-loop-card:hover { border-color: var(--dyn-ring, rgba(148, 163, 184, 0.72)); }
+.dyn-loop-card.is-dyn-highlighted { transform: translateY(-1px); border-color: var(--dyn-ring, rgba(56, 189, 248, 0.85)) !important; box-shadow: 0 0 0 1.5px var(--dyn-ring, rgba(56, 189, 248, 0.75)), 0 6px 18px -4px var(--dyn-glow, rgba(56, 189, 248, 0.35)); }
+.dyn-loop-card.is-dyn-highlighted .dyn-loop-title { color: var(--dyn-color, #ffffff) !important; }
 #dynExitMapLinkPopup { transition: opacity 0.14s ease, transform 0.14s ease; }
 
 @keyframes ohShitPanicTremor {
@@ -177,3 +205,121 @@ code, pre, .mono { font-family: 'JetBrains Mono', monospace; }
     animation: candBuyFlashCyan 2.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+/* Dark-Mode Section, Panel, Card & Divider Border Visibility Boost */
+html.dark .border-slate-800 {
+    border-color: rgba(100, 116, 139, 0.72);
+}
+html.dark .border-slate-800\/90 {
+    border-color: rgba(100, 116, 139, 0.78);
+}
+html.dark .border-slate-800\/80 {
+    border-color: rgba(100, 116, 139, 0.70);
+}
+html.dark .border-slate-800\/70,
+html.dark .border-slate-800\/60,
+html.dark .border-slate-800\/50 {
+    border-color: rgba(71, 85, 105, 0.80);
+}
+html.dark .border-slate-700 {
+    border-color: rgba(148, 163, 184, 0.56);
+}
+html.dark .border-slate-700\/90 {
+    border-color: rgba(148, 163, 184, 0.64);
+}
+html.dark .border-slate-700\/80 {
+    border-color: rgba(100, 116, 139, 0.80);
+}
+html.dark .border-slate-700\/60 {
+    border-color: rgba(100, 116, 139, 0.70);
+}
+html.dark .border-slate-600\/80,
+html.dark .border-slate-600\/75 {
+    border-color: rgba(148, 163, 184, 0.62);
+}
+html.dark .border-slate-500\/75 {
+    border-color: rgba(148, 163, 184, 0.76);
+}
+html.dark .divide-slate-800 > :not([hidden]) ~ :not([hidden]),
+html.dark .divide-slate-800\/80 > :not([hidden]) ~ :not([hidden]),
+html.dark .divide-slate-800\/60 > :not([hidden]) ~ :not([hidden]),
+html.dark .divide-slate-800\/50 > :not([hidden]) ~ :not([hidden]) {
+    border-color: rgba(100, 116, 139, 0.64);
+}
+
+/* Brighter Highlighted Borders & Outer Glow on Hover / Focus / Selection */
+html.dark .hover\:border-cyan-300:hover,
+html.dark .hover\:border-cyan-400:hover,
+html.dark .hover\:border-cyan-400\/60:hover,
+html.dark .hover\:border-cyan-500\/60:hover,
+html.dark .hover\:border-cyan-500\/55:hover,
+html.dark .hover\:border-cyan-500\/50:hover,
+html.dark .hover\:border-cyan-500\/45:hover,
+html.dark .hover\:border-cyan-500\/40:hover {
+    border-color: #a5f3fc;
+    box-shadow: 0 0 0 1px rgba(103, 232, 249, 0.78), 0 0 22px rgba(34, 211, 238, 0.36);
+}
+html.dark .hover\:border-amber-300:hover,
+html.dark .hover\:border-amber-400:hover,
+html.dark .hover\:border-amber-500\/60:hover,
+html.dark .hover\:border-amber-500\/55:hover,
+html.dark .hover\:border-amber-500\/50:hover {
+    border-color: #fde68a;
+    box-shadow: 0 0 0 1px rgba(252, 211, 77, 0.78), 0 0 22px rgba(245, 158, 11, 0.36);
+}
+html.dark .hover\:border-emerald-300:hover,
+html.dark .hover\:border-emerald-400:hover,
+html.dark .hover\:border-emerald-500\/60:hover,
+html.dark .hover\:border-emerald-500\/55:hover {
+    border-color: #a7f3d0;
+    box-shadow: 0 0 0 1px rgba(110, 231, 183, 0.78), 0 0 22px rgba(16, 185, 129, 0.36);
+}
+html.dark .hover\:border-indigo-300:hover,
+html.dark .hover\:border-indigo-400:hover,
+html.dark .hover\:border-indigo-400\/60:hover,
+html.dark .hover\:border-indigo-500\/60:hover,
+html.dark .hover\:border-indigo-500\/55:hover,
+html.dark .hover\:border-indigo-500\/50:hover {
+    border-color: #c7d2fe;
+    box-shadow: 0 0 0 1px rgba(165, 180, 252, 0.78), 0 0 22px rgba(99, 102, 241, 0.38);
+}
+html.dark .hover\:border-sky-300:hover,
+html.dark .hover\:border-sky-400:hover,
+html.dark .hover\:border-sky-400\/60:hover,
+html.dark .hover\:border-sky-500\/60:hover {
+    border-color: #bae6fd;
+    box-shadow: 0 0 0 1px rgba(125, 211, 252, 0.78), 0 0 22px rgba(56, 189, 248, 0.36);
+}
+html.dark .hover\:border-slate-600:hover,
+html.dark .hover\:border-slate-700:hover {
+    border-color: rgba(148, 163, 184, 0.88);
+    box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.38);
+}
+html.dark .focus\:border-cyan-400:focus,
+html.dark .focus\:border-cyan-500:focus,
+html.dark .focus-within\:border-cyan-500\/70:focus-within {
+    border-color: #a5f3fc;
+    box-shadow: 0 0 0 1px rgba(103, 232, 249, 0.55);
+}
+html.dark .focus\:border-indigo-500:focus,
+html.dark .focus-within\:border-indigo-500:focus-within {
+    border-color: #c7d2fe;
+    box-shadow: 0 0 0 1px rgba(165, 180, 252, 0.55);
+}
+html.dark .focus\:border-emerald-400:focus {
+    border-color: #a7f3d0;
+    box-shadow: 0 0 0 1px rgba(110, 231, 183, 0.55);
+}
+
+/* Selected / Interactive Card Highlight Boost */
+.dyn-tier-card:hover {
+    box-shadow: 0 0 0 1px var(--dyn-ring, rgba(56, 189, 248, 0.85)), 0 0 16px var(--dyn-glow, rgba(56, 189, 248, 0.32));
+}
+.ws-exec-block {
+    transition: background-color 0.16s ease, box-shadow 0.16s ease;
+}
+.ws-exec-block-cyan:hover {
+    box-shadow: inset 0 0 0 1.5px rgba(165, 243, 252, 0.78), inset 0 0 24px rgba(34, 211, 238, 0.16);
+}
+.ws-exec-block-amber:hover {
+    box-shadow: inset 0 0 0 1.5px rgba(253, 230, 138, 0.78), inset 0 0 24px rgba(245, 158, 11, 0.16);
+}
