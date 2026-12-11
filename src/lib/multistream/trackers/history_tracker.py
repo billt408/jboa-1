@@ -89,6 +89,9 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
         self._pending_buy_lookups = set()
         self._pending_closed_enrich = set()
         self._scope = self._active_scope()
+        self._account_number = None
+        self._loaded_state_account_number = None
+        self._account_mismatch_reset = False
         self._load_persisted_state()
 
     def _active_scope(self):
@@ -126,10 +129,26 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
         env = "paper" if bool(_cfg.ALPACA_PAPER) else "live"
         return ("alpaca", env)
 
-    def _scope_slug(self):
+    @staticmethod
+    def _normalize_account_number(raw):
+        txt = str(raw or "").strip().upper()
+        if not txt or txt == "--":
+            return None
+        return txt
+
+    def _account_slug(self):
+        acct = self._normalize_account_number(getattr(self, "_account_number", None))
+        if not acct:
+            return ""
+        return re.sub(r"[^a-z0-9]+", "_", acct.lower()).strip("_")
+
+    def _scope_slug(self, include_account=True):
         provider, env = self._active_scope()
         safe_p = re.sub(r"[^a-z0-9]+", "_", provider.lower()).strip("_") or "alpaca"
         safe_e = re.sub(r"[^a-z0-9]+", "_", env.lower()).strip("_") or "default"
+        acct_s = self._account_slug() if include_account else ""
+        if acct_s:
+            return f"{safe_p}_{safe_e}_{acct_s}"
         return f"{safe_p}_{safe_e}"
 
     def _log_matches_provider(self, filename):
@@ -198,13 +217,80 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
             new_scope = self._active_scope()
             if prev_scope != new_scope:
                 self._scope = new_scope
+                self._account_number = None
+                self._loaded_state_account_number = None
+                self._account_mismatch_reset = False
                 self.open_contracts = {}
                 self.closed_contracts = []
                 self._closed_ids = set()
                 self.filled_orders_history = []
+                self.canceled_orders_history = []
+                self._canceled_order_ids = set()
                 scope_changed = True
         if scope_changed:
             self._load_persisted_state()
+
+    def _clear_in_memory_account_state(self):
+        """Reset all in-memory option contract, order, and live event state for account switches."""
+        self.open_contracts = {}
+        self.closed_contracts = []
+        self._closed_ids = set()
+        self.filled_orders_history = []
+        self.canceled_orders_history = []
+        self._canceled_order_ids = set()
+        self._pending_buy_lookups.clear()
+        self._pending_closed_enrich.clear()
+        self._loaded_state_account_number = None
+        self._account_mismatch_reset = True
+        coord = getattr(self, "_coordinator", None)
+        if coord is not None:
+            try:
+                if hasattr(coord, "option_buy_events") and isinstance(coord.option_buy_events, dict):
+                    coord.option_buy_events.clear()
+                if hasattr(coord, "option_sell_events") and isinstance(coord.option_sell_events, dict):
+                    coord.option_sell_events.clear()
+            except Exception:
+                pass
+
+    def sync_account_number(self, account_number):
+        """Bind tracker persistence to the active broker account_number and clear stale cross-account state."""
+        new_acct = self._normalize_account_number(account_number)
+        if not new_acct:
+            return False
+        changed = False
+        need_reload = False
+        with self._lock:
+            prev_acct = self._normalize_account_number(getattr(self, "_account_number", None))
+            if prev_acct == new_acct:
+                return False
+            self._account_number = new_acct
+            target_state_file = self._state_path()
+            if prev_acct is not None:
+                self._clear_in_memory_account_state()
+                need_reload = target_state_file.exists()
+                changed = True
+            else:
+                if target_state_file.exists():
+                    self._clear_in_memory_account_state()
+                    need_reload = True
+                    changed = True
+                elif (
+                    self._loaded_state_account_number
+                    and self._loaded_state_account_number != new_acct
+                ):
+                    self._clear_in_memory_account_state()
+                    changed = True
+        if need_reload:
+            self._load_persisted_state()
+        self._write_active_account_pointer()
+        if changed:
+            logging.info(
+                "OPTION_HISTORY_ACCOUNT_SWITCHED prev=%s active=%s state_path=%s",
+                prev_acct or "--",
+                new_acct,
+                self._state_path(),
+            )
+        return changed
 
     def _lookup_live_stock_price(self, underlying, at_dt=None):
         """Look up underlying stock close price from MinuteCoordinator kinematics/pending state."""
@@ -1130,11 +1216,56 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
             for sym in missing_symbols:
                 self._reconcile_missing_open_contract(sym)
 
+    def _active_account_pointer_path(self):
+        return _cfg.LOG_ROOT / f"option_history_active_{self._scope_slug(include_account=False)}.json"
+
+    def _read_active_account_pointer(self):
+        provider, env = self._active_scope()
+        ptr_file = self._active_account_pointer_path()
+        if not ptr_file.exists():
+            return None
+        try:
+            raw = json.loads(ptr_file.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        if not isinstance(raw, dict):
+            return None
+        if str(raw.get("provider") or "").strip().lower() != provider:
+            return None
+        if str(raw.get("env") or "").strip().lower() != env:
+            return None
+        return self._normalize_account_number(raw.get("account_number"))
+
+    def _write_active_account_pointer(self):
+        acct = self._normalize_account_number(getattr(self, "_account_number", None))
+        if not acct:
+            return
+        provider, env = self._active_scope()
+        ptr_file = self._active_account_pointer_path()
+        with self._disk_lock:
+            try:
+                ptr_file.parent.mkdir(parents=True, exist_ok=True)
+                payload = {
+                    "provider": provider,
+                    "env": env,
+                    "account_number": acct,
+                    "updated_at_utc": datetime.now(UTC).isoformat(),
+                }
+                tmp_ptr = ptr_file.with_name(
+                    f".{ptr_file.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+                )
+                tmp_ptr.write_text(
+                    json.dumps(payload, separators=(",", ":")), encoding="utf-8"
+                )
+                os.replace(tmp_ptr, ptr_file)
+            except Exception as exc:
+                logging.debug("OPTION_HISTORY_ACTIVE_PTR_WRITE_FAILED detail=%s", exc)
+
     def _cache_path(self):
-        return _cfg.LOG_ROOT / f"option_history_prices_{self._scope_slug()}.json"
+        return _cfg.LOG_ROOT / f"option_history_prices_{self._scope_slug(include_account=True)}.json"
 
     def _state_path(self):
-        return _cfg.LOG_ROOT / f"option_history_state_{self._scope_slug()}.json"
+        return _cfg.LOG_ROOT / f"option_history_state_{self._scope_slug(include_account=True)}.json"
 
     @staticmethod
     def _legacy_cache_path():
@@ -1145,14 +1276,19 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
         return _cfg.LOG_ROOT / "option_history_state.json"
 
     def _load_persisted_state(self):
-        """Immediately restore open & closed option histories for the active provider/env on startup."""
+        """Immediately restore open & closed option histories for the active provider/env/account on startup."""
         provider, env = self._active_scope()
+        if not self._normalize_account_number(getattr(self, "_account_number", None)):
+            ptr_acct = self._read_active_account_pointer()
+            if ptr_acct:
+                self._account_number = ptr_acct
+        active_acct = self._normalize_account_number(getattr(self, "_account_number", None))
         state_file = self._state_path()
         using_legacy = False
         if not state_file.exists():
-            # Only migrate legacy unscoped state file for Alpaca (never bleed Alpaca history into Tastytrade)
+            # Only migrate legacy unscoped state file for Alpaca when account isn't already isolated
             legacy_file = self._legacy_state_path()
-            if provider == "alpaca" and legacy_file.exists():
+            if provider == "alpaca" and not active_acct and legacy_file.exists():
                 state_file = legacy_file
                 using_legacy = True
             else:
@@ -1167,6 +1303,8 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
 
         saved_prov = str(raw.get("provider") or "").strip().lower()
         saved_env = str(raw.get("env") or "").strip().lower()
+        saved_acct = self._normalize_account_number(raw.get("account_number"))
+        self._loaded_state_account_number = saved_acct
         if saved_prov and saved_prov != provider:
             logging.info(
                 "OPTION_HISTORY_STATE_SKIPPED reason=provider_mismatch saved=%s active=%s path=%s",
@@ -1180,6 +1318,14 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                 "OPTION_HISTORY_STATE_SKIPPED reason=env_mismatch saved=%s active=%s path=%s",
                 saved_env,
                 env,
+                state_file,
+            )
+            return 0
+        if active_acct and saved_acct and saved_acct != active_acct:
+            logging.info(
+                "OPTION_HISTORY_STATE_SKIPPED reason=account_mismatch saved=%s active=%s path=%s",
+                saved_acct,
+                active_acct,
                 state_file,
             )
             return 0
@@ -1413,10 +1559,12 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     os.replace(tmp_file, cache_file)
 
                 state_file = self._state_path()
+                active_acct = self._normalize_account_number(getattr(self, "_account_number", None))
                 state_payload = {
                     "version": 2,
                     "provider": provider,
                     "env": env,
+                    "account_number": active_acct,
                     "saved_at_utc": datetime.now(UTC).isoformat(),
                     "open_contracts": open_state,
                     "closed_contracts": closed_state,
@@ -1432,17 +1580,20 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                 self._last_cache_write_mono = now_mono
             except Exception as exc:
                 logging.warning("OPTION_HISTORY_CACHE_WRITE_FAILED detail=%s", exc)
+        if self._normalize_account_number(getattr(self, "_account_number", None)):
+            self._write_active_account_pointer()
 
     def _load_persisted_option_prices_map(self, symbol_ranges):
-        """Load UTC minute marks from provider-scoped option_history_prices JSON filtered by symbol_ranges."""
+        """Load UTC minute marks from provider/account-scoped option_history_prices JSON filtered by symbol_ranges."""
         result = {}
         if not symbol_ranges:
             return result
         provider, _ = self._active_scope()
+        active_acct = self._normalize_account_number(getattr(self, "_account_number", None))
         cache_file = self._cache_path()
         if not cache_file.exists():
             legacy_cache = self._legacy_cache_path()
-            if provider == "alpaca" and legacy_cache.exists():
+            if provider == "alpaca" and not active_acct and legacy_cache.exists():
                 cache_file = legacy_cache
             else:
                 return result
@@ -3153,6 +3304,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
             return {
                 "provider": provider,
                 "env": env,
+                "account_number": self._account_number,
                 "open_count": len(items),
                 "run_open_count": run_open,
                 "overall_buy_orders": max(len(items), overall_buys),
@@ -3297,6 +3449,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
             return {
                 "provider": provider,
                 "env": env,
+                "account_number": self._account_number,
                 "closed_count": len(items),
                 "run_closed_count": run_closed,
                 "overall_sell_orders": max(non_expired_closed, overall_sells),
@@ -3353,6 +3506,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
             return {
                 "provider": provider,
                 "env": env,
+                "account_number": self._account_number,
                 "backfill_status": self.backfill_status,
                 "backfill_last_utc": self.backfill_last_utc,
                 "backfill_error": self.backfill_error,

@@ -892,13 +892,15 @@ function setViewMode(mode) {
     currentViewMode = mode;
     const btnConsolidated = document.getElementById('btnViewConsolidated');
     const btnStreams = document.getElementById('btnViewStreams');
+    const activeViewCls = 'h-full px-2.5 py-0 rounded-md leading-none text-white bg-indigo-600 transition shadow-sm font-semibold whitespace-nowrap inline-flex items-center';
+    const inactiveViewCls = 'h-full px-2.5 py-0 rounded-md leading-none text-slate-400 hover:text-slate-200 transition whitespace-nowrap inline-flex items-center';
     if (mode === 'consolidated') {
-        btnConsolidated.className = 'px-2.5 py-1 rounded-md text-white bg-indigo-600 transition shadow-sm font-semibold';
-        btnStreams.className = 'px-2.5 py-1 rounded-md text-slate-400 hover:text-slate-200 transition';
+        btnConsolidated.className = activeViewCls;
+        btnStreams.className = inactiveViewCls;
         document.getElementById('thSymbolCol').textContent = 'Symbol / Providers';
     } else {
-        btnStreams.className = 'px-2.5 py-1 rounded-md text-white bg-indigo-600 transition shadow-sm font-semibold';
-        btnConsolidated.className = 'px-2.5 py-1 rounded-md text-slate-400 hover:text-slate-200 transition';
+        btnStreams.className = activeViewCls;
+        btnConsolidated.className = inactiveViewCls;
         document.getElementById('thSymbolCol').textContent = 'Symbol / Feed';
     }
     applyFilters();
@@ -907,10 +909,11 @@ function setViewMode(mode) {
 function setFilter(regime) {
     currentFilter = regime;
     document.querySelectorAll('.filter-btn').forEach(btn => {
+        const pxCls = btn.dataset.regime === 'all' ? 'px-2.5' : 'px-2';
         if (btn.dataset.regime === regime) {
-            btn.className = 'filter-btn px-2 py-1 rounded-lg border font-medium transition bg-indigo-600 text-white border-indigo-500';
+            btn.className = `filter-btn h-[30px] inline-flex items-center ${pxCls} py-0 rounded-lg border font-medium transition bg-indigo-600 text-white border-indigo-500`;
         } else {
-            btn.className = 'filter-btn px-2 py-1 rounded-lg border font-medium transition bg-slate-800 text-slate-300 border-slate-700 hover:text-white';
+            btn.className = `filter-btn h-[30px] inline-flex items-center ${pxCls} py-0 rounded-lg border font-medium transition bg-slate-800 text-slate-300 border-slate-700 hover:text-white`;
         }
     });
     applyFilters();
@@ -977,12 +980,16 @@ function _syncTrackerCandidatesIndicators(explicitData = null) {
     ['hubTrackerCandidatesCount', 'wsTrackerCandidatesCount'].forEach(id => {
         const el = document.getElementById(id);
         if (!el) return;
-        const szCls = id === 'wsTrackerCandidatesCount' ? '' : 'text-sm mt-0.5 ';
+        const isHub = id === 'hubTrackerCandidatesCount';
+        const szCls = isHub ? 'text-sm mt-0.5 ' : '';
         if (nqBlocked) {
             const numCls = candCount > 0 ? 'text-amber-300' : 'text-slate-400';
-            const nextHtml = `<span class="${numCls}">${candCount}</span><span class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/45 text-[9.5px] font-semibold uppercase tracking-wide whitespace-nowrap">${escSvg(nqSym)} Blocked</span>`;
+            const pillCls = isHub
+                ? 'px-1 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/45 text-[8.5px] leading-none font-semibold uppercase tracking-wide whitespace-nowrap'
+                : 'px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/45 text-[9.5px] leading-none font-semibold uppercase tracking-wide whitespace-nowrap';
+            const nextHtml = `<span class="${numCls}">${candCount}</span><span class="${pillCls}">${escSvg(nqSym)} Blocked</span>`;
             if (el.innerHTML !== nextHtml) el.innerHTML = nextHtml;
-            el.className = `mono font-bold tabular-nums inline-flex flex-wrap items-center gap-1.5 ${szCls}`;
+            el.className = `mono font-bold tabular-nums inline-flex flex-wrap items-center gap-1 ${szCls}`;
         } else {
             const countTxt = String(candCount);
             if (el.textContent !== countTxt) el.textContent = countTxt;
@@ -1034,22 +1041,22 @@ function syncCandidateToggleButton(explicitCount = null) {
         : `Show live latest BUY decision log row beneath each symbol with RSI <= ${rsiLow.toFixed(1)}${cadLabel}${blockNote}`;
     if (nqBlocked) {
         if (candidateBuyRowsEnabled) {
-            btn.className = 'px-2.5 py-1 rounded-lg border font-semibold transition bg-rose-950/60 text-rose-100 border-rose-500/60 hover:bg-rose-950/80 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-sm mr-1';
+            btn.className = 'h-[30px] px-2.5 py-0 rounded-lg border font-semibold transition bg-rose-950/60 text-rose-100 border-rose-500/60 hover:bg-rose-950/80 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-sm mr-1';
             if (dot) dot.className = 'w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse shrink-0';
-            if (cntEl) cntEl.className = `mono text-[10px] px-1 rounded bg-rose-950/90 ${(candCount ?? 0) > 0 ? 'text-amber-300' : 'text-rose-200'} tabular-nums`;
+            if (cntEl) cntEl.className = `mono text-[10px] leading-none px-1 py-0.5 rounded bg-rose-950/90 ${(candCount ?? 0) > 0 ? 'text-amber-300' : 'text-rose-200'} tabular-nums`;
         } else {
-            btn.className = 'px-2.5 py-1 rounded-lg border font-semibold transition bg-slate-800 text-slate-300 border-rose-500/45 hover:text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer mr-1';
+            btn.className = 'h-[30px] px-2.5 py-0 rounded-lg border font-semibold transition bg-slate-800 text-slate-300 border-rose-500/45 hover:text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer mr-1';
             if (dot) dot.className = 'w-1.5 h-1.5 rounded-full bg-rose-400 shrink-0';
-            if (cntEl) cntEl.className = `mono text-[10px] px-1 rounded bg-slate-900/90 ${(candCount ?? 0) > 0 ? 'text-amber-300' : 'text-slate-400'} tabular-nums`;
+            if (cntEl) cntEl.className = `mono text-[10px] leading-none px-1 py-0.5 rounded bg-slate-900/90 ${(candCount ?? 0) > 0 ? 'text-amber-300' : 'text-slate-400'} tabular-nums`;
         }
     } else if (candidateBuyRowsEnabled) {
-        btn.className = 'px-2.5 py-1 rounded-lg border font-semibold transition bg-emerald-600/25 text-emerald-200 border-emerald-500/60 hover:bg-emerald-600/35 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-sm mr-1';
+        btn.className = 'h-[30px] px-2.5 py-0 rounded-lg border font-semibold transition bg-emerald-600/25 text-emerald-200 border-emerald-500/60 hover:bg-emerald-600/35 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-sm mr-1';
         if (dot) dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0';
-        if (cntEl) cntEl.className = 'mono text-[10px] px-1 rounded bg-emerald-950/80 text-emerald-200 tabular-nums';
+        if (cntEl) cntEl.className = 'mono text-[10px] leading-none px-1 py-0.5 rounded bg-emerald-950/80 text-emerald-200 tabular-nums';
     } else {
-        btn.className = 'px-2.5 py-1 rounded-lg border font-semibold transition bg-slate-800 text-slate-300 border-slate-700 hover:text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer mr-1';
+        btn.className = 'h-[30px] px-2.5 py-0 rounded-lg border font-semibold transition bg-slate-800 text-slate-300 border-slate-700 hover:text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer mr-1';
         if (dot) dot.className = 'w-1.5 h-1.5 rounded-full bg-slate-500 shrink-0';
-        if (cntEl) cntEl.className = 'mono text-[10px] px-1 rounded bg-slate-900/90 text-slate-400 tabular-nums';
+        if (cntEl) cntEl.className = 'mono text-[10px] leading-none px-1 py-0.5 rounded bg-slate-900/90 text-slate-400 tabular-nums';
     }
 }
 

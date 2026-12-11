@@ -5922,6 +5922,7 @@ function renderDynamicExitRulesModal() {
 
     // Live Contract Status Banner (when a contract is selected)
     let contractBannerHtml = '';
+    let bannerMetrics = { pnlP: null, peakP: null, ddP: 0, holdM: null };
     if (selectedContract) {
         const pnlP = safeNum(isClosed ? selectedContract.total_pnl_pct : selectedContract.pnl_pct);
         const pnlD = safeNum(isClosed ? selectedContract.total_pnl_dollars : selectedContract.pnl_dollars);
@@ -5945,6 +5946,7 @@ function renderDynamicExitRulesModal() {
                 (Number.isFinite(lastHistMsB) && Number.isFinite(firstHistMsB) && lastHistMsB > firstHistMsB) ? (lastHistMsB - firstHistMsB) / 60000 : 0
             )
             : (Number.isFinite(effBuyMsB) ? Math.max(0, (Date.now() - effBuyMsB) / 60000) : pts.length);
+        bannerMetrics = { pnlP, peakP, ddP, holdM };
         const sb = liveDyn ? _fmtDynamicStatusBadge(liveDyn.status, cfg.dynamic_rules_mode) : (isClosed ? { label: 'CLOSED TRADE', cls: 'bg-amber-500/20 text-amber-300 border-amber-500/40' } : { label: 'AWAITING 1M BAR', cls: 'bg-slate-800 text-slate-400 border-slate-700' });
         const mult = liveDyn && safeNum(liveDyn.adapt_mult) !== null ? safeNum(liveDyn.adapt_mult) : 1.0;
         const pnlCls = (pnlP ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400';
@@ -6292,6 +6294,23 @@ function renderDynamicExitRulesModal() {
             <button type="button" onclick="dismissDynExitPanicBanner()" class="shrink-0 w-6 h-6 rounded bg-slate-900/70 hover:bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center text-sm transition" title="Dismiss">&times;</button>
         </div>
     ` : '';
+    const quickCacheKey = (isClosed && selectedContract)
+        ? [effectiveSelectVal, selectedContract.sold_at_utc || '', String(selectedContract.reason || '')].join('|')
+        : '';
+    const cachedQuickLogEntry = (quickCacheKey && _dynExitQuickSellLogCache[quickCacheKey])
+        ? _dynExitQuickSellLogCache[quickCacheKey]
+        : null;
+    const quickExitBadgeHtml = (isClosed && selectedContract)
+        ? _buildDynExitQuickBadgeHtml({
+            selectedContract,
+            isClosed,
+            cfg,
+            metrics: bannerMetrics,
+            sellLogEntry: cachedQuickLogEntry,
+            cacheKey: quickCacheKey,
+        })
+        : '';
+
     const nextBodyHtml = `
         ${panicBannerHtml}
         ${contractBannerHtml}
@@ -6315,6 +6334,7 @@ function renderDynamicExitRulesModal() {
                             </div>
                         ` : ''}
                         <button id="btnDynExitClosingRule" type="button" onclick="openClosingRulePopup()" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer" title="Show detailed exit rule breakdown and trade audit for this contract">Exit Details</button>
+                        ${quickExitBadgeHtml}
                     </div>
                     <div class="flex flex-wrap items-center gap-2.5 text-[10px] mono text-slate-400">
                         ${selectedContract ? `
@@ -6416,6 +6436,16 @@ function renderDynamicExitRulesModal() {
     }
     if (isClosed) {
         _applyDynExitReplayFrame();
+        if (
+            selectedContract
+            && quickCacheKey
+            && selectedContract.sold_at_utc
+            && _isGenericReconciledReason(selectedContract.reason)
+            && !selectedContract.is_expired
+            && !_dynExitQuickSellLogCache[quickCacheKey]
+        ) {
+            _ensureDynExitQuickSellLogLoaded(selectedContract, quickCacheKey, cfg, bannerMetrics);
+        }
     }
     if (_dynExitMapActiveHoverIdx !== null) {
         _applyDynExitMapHoverByIndex(_dynExitMapActiveHoverIdx);
@@ -6682,19 +6712,60 @@ function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract
 
     const fmtPct = (v) => (v !== null && Number.isFinite(v)) ? `${v >= 0 ? '+' : ''}${v.toFixed(2)}%` : '--';
 
+    // 0) Special closes: Expired Worthless or Manual Panic Sell
+    if ((selectedContract && selectedContract.is_expired) || reasonLower === 'option_expired_worthless') {
+        return {
+            tierCode: 'EXPIRED',
+            title: 'Option Expired Worthless',
+            quickLabel: 'Expired Worthless ($0.00)',
+            loopLabel: 'Expiration Settlement / Broker Reconciliation',
+            badgeCls: 'bg-rose-500/20 text-rose-200 border-rose-400/60',
+            borderCls: 'border-rose-500/50 bg-rose-950/20',
+            isInferred: false,
+            effectiveReason: effectiveReason || 'option_expired_worthless',
+            headline: `Contract expired worthless at $0.00 settlement (Exit P/L ${fmtPct(pnlP)}).`,
+            explanation: `No intraday exit rule triggered before option expiration; broker settlement closed the contract at $0.00.`,
+            checks: [
+                { label: 'Expiration Settlement', threshold: 'Expired at $0.00', actual: fmtPct(pnlP), met: true },
+            ],
+            higherTiersSkipped,
+        };
+    }
+
+    if (reasonLower.includes('panic') || reasonLower.includes('oh_shit') || reasonLower.includes('manual')) {
+        return {
+            tierCode: 'MANUAL',
+            title: 'Manual / Panic Market Sell',
+            quickLabel: `Manual Panic Sell (${fmtPct(pnlP)})`,
+            loopLabel: 'Manual Operator Trigger (MARKET)',
+            badgeCls: 'bg-rose-500/20 text-rose-200 border-rose-400/60',
+            borderCls: 'border-rose-500/50 bg-rose-950/20',
+            isInferred: false,
+            effectiveReason,
+            headline: `Closed manually via operator MARKET sell order (Exit P/L ${fmtPct(pnlP)}).`,
+            explanation: `The operator submitted a manual / panic sell order, canceling resting exit orders and liquidating at market.`,
+            checks: [
+                { label: 'Manual Operator Trigger', threshold: 'Direct MARKET sell', actual: fmtPct(pnlP), met: true },
+            ],
+            higherTiersSkipped: [],
+        };
+    }
+
     // 1) Tier 0: EOD Flatten
     if (reasonLower.includes('eod_flatten') || reasonLower.includes('eod_friday')) {
         const etMatch = cleanReason.match(/et=([0-9:]+)/i);
         const cutMatch = cleanReason.match(/cutoff=([0-9:]+)/i);
+        const etDisp = etMatch ? etMatch[1] : (cfg.eod_flatten_time_et || '15:45');
         return {
             tierCode: 'TIER 0',
             title: 'EOD Flatten [Fridays Only Exit]',
+            quickLabel: `Friday EOD Flatten (${etDisp} ET)`,
             loopLabel,
             badgeCls: 'bg-purple-500/20 text-purple-200 border-purple-400/60',
             borderCls: 'border-purple-500/50 bg-purple-950/20',
             isInferred: false,
             effectiveReason,
-            headline: `Exited automatically under Friday End-of-Day flatten rule at ${etMatch ? etMatch[1] : (cfg.eod_flatten_time_et || '15:45')} ET to eliminate weekend option exposure.`,
+            headline: `Exited automatically under Friday End-of-Day flatten rule at ${etDisp} ET to eliminate weekend option exposure.`,
             explanation: `Tier 0 checks first on every 5-second and 1-minute cycle. It applies strictly on Fridays (US/Eastern) during regular trading hours once the session clock reaches eod_flatten_time_et=${cfg.eod_flatten_time_et} ET (adjusted proportionally on early-close Fridays).`,
             checks: [
                 { label: 'Session Day', threshold: 'Friday (US/Eastern)', actual: _fmtEtTimestamp(selectedContract && selectedContract.sold_at_utc), met: true },
@@ -6713,6 +6784,7 @@ function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract
         return {
             tierCode: 'TIER 1',
             title: 'Fixed Profit Target',
+            quickLabel: `Profit Target (>= +${targetPct.toFixed(1)}%)`,
             loopLabel,
             badgeCls: 'bg-amber-500/20 text-amber-200 border-amber-400/60',
             borderCls: 'border-amber-500/50 bg-amber-950/20',
@@ -6738,6 +6810,7 @@ function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract
         return {
             tierCode: 'TIER 2',
             title: 'RSI Overbought Take-Profit',
+            quickLabel: actualRsi !== '--' ? `RSI Overbought (${actualRsi} >= ${cfg.rsi_high.toFixed(1)})` : `RSI Overbought (>= ${cfg.rsi_high.toFixed(1)})`,
             loopLabel: '1-Minute Bar Loop (Tier 2 is 1m-only)',
             badgeCls: 'bg-sky-500/20 text-sky-200 border-sky-400/60',
             borderCls: 'border-sky-500/50 bg-sky-950/20',
@@ -6772,6 +6845,7 @@ function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract
         return {
             tierCode: 'TIER 3a',
             title: isDyn ? 'Dynamic Ratchet Trailing Stop' : 'Static Trailing Stop',
+            quickLabel: `${isDyn ? 'Ratchet' : 'Trailing'} Stop (pk ${fmtPct(effPeak)}, -${limitDd.toFixed(1)}% dd)`,
             loopLabel,
             badgeCls: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/60',
             borderCls: 'border-emerald-500/50 bg-emerald-950/20',
@@ -6804,6 +6878,7 @@ function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract
         return {
             tierCode: 'TIER 3b',
             title: 'Break-Even Floor',
+            quickLabel: `Break-Even Floor (+${floorPct.toFixed(1)}% from pk ${fmtPct(effPeak)})`,
             loopLabel,
             badgeCls: 'bg-cyan-500/20 text-cyan-200 border-cyan-400/60',
             borderCls: 'border-cyan-500/50 bg-cyan-950/20',
@@ -6831,6 +6906,7 @@ function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract
         return {
             tierCode: 'TIER 4a',
             title: 'Hard Emergency Stop-Loss',
+            quickLabel: `Hard Stop-Loss (> ${hardPct.toFixed(1)}% loss)`,
             loopLabel,
             badgeCls: 'bg-red-500/20 text-red-200 border-red-400/60',
             borderCls: 'border-red-500/50 bg-red-950/20',
@@ -6864,6 +6940,7 @@ function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract
         return {
             tierCode: 'TIER 4b',
             title: adaptMatch ? 'Dynamic Adaptive Soft Stop-Loss' : 'Soft Stop-Loss',
+            quickLabel: `Soft Stop-Loss (> ${effSl.toFixed(1)}% loss, ${streakCount}/${streakReq}m)`,
             loopLabel: '1-Minute Bar Loop (Tier 4b streak is 1m-only)',
             badgeCls: 'bg-rose-500/20 text-rose-200 border-rose-400/60',
             borderCls: 'border-rose-500/50 bg-rose-950/20',
@@ -6886,6 +6963,7 @@ function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract
         return {
             tierCode: 'TIER 5',
             title: 'Stagnant / Dead-Money Time-Stop',
+            quickLabel: `Stagnant Time-Stop (${holdM !== null ? fmtDurationMin(holdM) : '>=' + cfg.stagnant_exit_minutes + 'm'})`,
             loopLabel: '1-Minute Bar Loop (Tier 5 is 1m-only)',
             badgeCls: 'bg-slate-700/60 text-slate-200 border-slate-500/60',
             borderCls: 'border-slate-600/60 bg-slate-900/60',
@@ -6907,6 +6985,7 @@ function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract
         return {
             tierCode: 'WINDOW END',
             title: 'Held to Window End (No Exit Rule Triggered)',
+            quickLabel: 'Held to Window End',
             loopLabel: 'Ratchet Causal Trajectory Replay',
             badgeCls: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/60',
             borderCls: 'border-indigo-500/45 bg-indigo-950/15',
@@ -6926,25 +7005,32 @@ function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract
 
     // 9) Fallback: Broker reconciled / historical close without literal engine trigger reason — reconstruct from contract metrics & parms
     const inferredMatches = [];
+    const inferredQuick = [];
     if (cfg.profit_target_enabled && cfg.profit_target_pct > 0 && pnlP !== null && pnlP >= cfg.profit_target_pct - 0.15) {
         inferredMatches.push(`Tier 1 · Fixed Profit Target (+${cfg.profit_target_pct.toFixed(1)}%): Exit P/L ${fmtPct(pnlP)} reached target.`);
+        inferredQuick.push({ tag: '~TIER 1', label: `Likely Profit Target (+${cfg.profit_target_pct.toFixed(1)}%)` });
     }
     if (dynActive && cfg.dynamic_breakeven_activation_pct > 0 && peakP !== null && peakP >= cfg.dynamic_breakeven_activation_pct && pnlP !== null && pnlP <= cfg.dynamic_breakeven_floor_pct + 0.35) {
         inferredMatches.push(`Tier 3b · Break-Even Floor: Peak reached ${fmtPct(peakP)} (>= +${cfg.dynamic_breakeven_activation_pct.toFixed(1)}% arm), then closed at ${fmtPct(pnlP)} near the +${cfg.dynamic_breakeven_floor_pct.toFixed(1)}% floor.`);
+        inferredQuick.push({ tag: '~TIER 3b', label: `Likely Break-Even Floor (+${cfg.dynamic_breakeven_floor_pct.toFixed(1)}%)` });
     }
     if (cfg.trailing_stop_enabled && peakP !== null && peakP >= effBaseTsAct && ddP !== null) {
         const refDd = activeRatchet ? Math.max(cfg.dynamic_min_drawdown_floor_pct, activeRatchet[1]) : cfg.trailing_drawdown_pct;
         if (ddP >= refDd * 0.8) {
             inferredMatches.push(`Tier 3a · ${activeRatchet ? 'Dynamic Ratchet' : 'Static'} Trailing Stop: Peak ${fmtPct(peakP)} drew down -${ddP.toFixed(2)}% (limit -${refDd.toFixed(2)}%).`);
+            inferredQuick.push({ tag: '~TIER 3a', label: `Likely ${activeRatchet ? 'Ratchet' : 'Trailing'} Stop (pk ${fmtPct(peakP)}, -${ddP.toFixed(1)}% dd)` });
         }
     }
     if (cfg.stop_loss_enabled && cfg.stop_loss_hard_pct > 0 && pnlP !== null && pnlP <= -cfg.stop_loss_hard_pct + 0.35 && (holdM === null || holdM >= cfg.min_hold_minutes)) {
         inferredMatches.push(`Tier 4a · Hard Emergency Stop-Loss: Exit P/L ${fmtPct(pnlP)} crossed -${cfg.stop_loss_hard_pct.toFixed(1)}% after ${cfg.min_hold_minutes}m grace.`);
+        inferredQuick.push({ tag: '~TIER 4a', label: `Likely Hard Stop-Loss (> ${cfg.stop_loss_hard_pct.toFixed(1)}% loss)` });
     } else if (cfg.stop_loss_enabled && cfg.stop_loss_pct > 0 && pnlP !== null && pnlP <= -cfg.stop_loss_pct + 0.35 && (holdM === null || holdM >= cfg.min_hold_minutes)) {
         inferredMatches.push(`Tier 4b · Soft Stop-Loss: Exit P/L ${fmtPct(pnlP)} breached -${cfg.stop_loss_pct.toFixed(1)}% after ${cfg.min_hold_minutes}m grace.`);
+        inferredQuick.push({ tag: '~TIER 4b', label: `Likely Soft Stop-Loss (> ${cfg.stop_loss_pct.toFixed(1)}% loss)` });
     }
     if (cfg.stagnant_exit_enabled && holdM !== null && holdM >= cfg.stagnant_exit_minutes && pnlP !== null && pnlP >= cfg.stagnant_exit_min_pnl_pct && pnlP <= cfg.stagnant_exit_max_pnl_pct) {
         inferredMatches.push(`Tier 5 · Stagnant Exit: Held ${fmtDurationMin(holdM)} inside [${cfg.stagnant_exit_min_pnl_pct.toFixed(1)}%, +${cfg.stagnant_exit_max_pnl_pct.toFixed(1)}%].`);
+        inferredQuick.push({ tag: '~TIER 5', label: `Likely Stagnant Exit (${fmtDurationMin(holdM)})` });
     }
 
     const bestMatchText = inferredMatches.length > 0
@@ -6952,8 +7038,11 @@ function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract
         : 'Close was recorded via broker order reconciliation (or Tier 2 RSI overbought signal / manual broker exit) without an inline OptionSeller trigger string.';
 
     return {
-        tierCode: inferredMatches.length > 0 ? 'MATCHED RULE' : 'RECONCILED',
+        tierCode: inferredMatches.length > 0 ? (inferredQuick[0].tag || 'MATCHED RULE') : 'RECONCILED',
         title: inferredMatches.length > 0 ? 'Reconstructed Exit Rule Match (From Broker Fill + Parms)' : 'Broker-Reconciled Close',
+        quickLabel: inferredMatches.length > 0
+            ? inferredQuick[0].label
+            : (pnlP !== null && peakP !== null && peakP > 0 ? `Broker Close (${fmtPct(pnlP)}, pk ${fmtPct(peakP)})` : `Broker-Reconciled Close`),
         loopLabel: 'At-Trade Snapshot Comparison',
         badgeCls: inferredMatches.length > 0 ? 'bg-amber-500/20 text-amber-200 border-amber-400/60' : 'bg-slate-700/60 text-slate-200 border-slate-500/60',
         borderCls: inferredMatches.length > 0 ? 'border-amber-500/45 bg-amber-950/15' : 'border-slate-700 bg-slate-900/60',
@@ -6971,6 +7060,87 @@ function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract
         ],
         higherTiersSkipped: inferredMatches.length > 1 ? inferredMatches.slice(1) : [],
     };
+}
+
+const _dynExitQuickSellLogCache = {};
+const _dynExitQuickSellLogPending = {};
+
+function _buildDynExitQuickBadgeHtml({ selectedContract, isClosed, cfg, metrics, sellLogEntry, cacheKey }) {
+    if (!selectedContract || !isClosed) return '';
+    const m = metrics || {};
+    const analysis = _parseClosingRuleAnalysis({
+        rawReason: selectedContract.reason,
+        matchedSellLog: sellLogEntry || null,
+        selectedContract,
+        isClosed,
+        cfg,
+        peakP: m.peakP ?? null,
+        ddP: m.ddP ?? null,
+        pnlP: m.pnlP ?? null,
+        holdM: m.holdM ?? null,
+    });
+    const labelText = analysis.quickLabel || analysis.title || 'Closed';
+    const fullTip = `${analysis.tierCode} · ${analysis.title}\n${analysis.headline}${analysis.effectiveReason ? `\nTrigger: ${analysis.effectiveReason}` : ''}\n(Click for full Exit Details audit)`;
+    return `<button id="dynExitQuickExitBadge" type="button" onclick="openClosingRulePopup()" data-cache-key="${escSvg(cacheKey || '')}" class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[10px] mono font-semibold transition cursor-pointer hover:brightness-110 max-w-full min-w-0 ${analysis.badgeCls}" title="${escSvg(fullTip)}"><span class="text-[9px] uppercase tracking-wider opacity-80 shrink-0">Exit:</span><span class="font-bold uppercase tracking-wide shrink-0">${escSvg(analysis.tierCode)}</span><span class="opacity-60 shrink-0">&middot;</span><span class="truncate max-w-[260px] sm:max-w-[340px]">${escSvg(labelText)}</span></button>`;
+}
+
+async function _ensureDynExitQuickSellLogLoaded(sc, cacheKey, cfg, metrics) {
+    if (!sc || !cacheKey || _dynExitQuickSellLogPending[cacheKey] || _dynExitQuickSellLogCache[cacheKey] !== undefined) return;
+    const soldMs = Date.parse(sc.sold_at_utc || '');
+    const sym = String(sc.underlying || sc.contract || '').trim().toUpperCase();
+    if (!Number.isFinite(soldMs) || !sym || typeof fetch !== 'function') return;
+    _dynExitQuickSellLogPending[cacheKey] = true;
+    try {
+        const params = new URLSearchParams({
+            exact_symbol: sym,
+            stream: 'SELL',
+            start_ms: String(soldMs - 120000),
+            stop_ms: String(soldMs + 120000),
+            limit: '100',
+            limit_per_file: '50000',
+            _ts: String(Date.now()),
+        });
+        const res = await fetch(`/api/option-logs?${params.toString()}`, { cache: 'no-store' });
+        const data = res && res.ok ? await res.json() : null;
+        const entries = (data && data.status === 'ok' && Array.isArray(data.entries)) ? data.entries : [];
+        const targetCon = String(sc.contract || '').trim().toUpperCase();
+        const sellMatches = entries.filter((e) => {
+            const con = String(e.contract || '').trim().toUpperCase();
+            if (con && targetCon && con !== targetCon) return false;
+            const dec = String(e.decision || e.event || '').toUpperCase();
+            return dec.includes('QUALIFIED') || dec.includes('ORDER') || dec.includes('SUBMITTED') || dec.includes('SELL');
+        });
+        sellMatches.sort((a, b) => {
+            const pa = String(a.decision || a.event || '').toUpperCase().includes('QUALIFIED') ? 0 : 1;
+            const pb = String(b.decision || b.event || '').toUpperCase().includes('QUALIFIED') ? 0 : 1;
+            if (pa !== pb) return pa - pb;
+            const da = Math.abs((Number(a.timestamp_epoch_ms) || 0) - soldMs);
+            const db = Math.abs((Number(b.timestamp_epoch_ms) || 0) - soldMs);
+            return da - db;
+        });
+        const matched = sellMatches[0] || entries[0] || null;
+        _dynExitQuickSellLogCache[cacheKey] = matched;
+        const badgeEl = document.getElementById('dynExitQuickExitBadge');
+        if (badgeEl && badgeEl.dataset.cacheKey === cacheKey) {
+            const tmp = document.createElement('div');
+            tmp.innerHTML = _buildDynExitQuickBadgeHtml({
+                selectedContract: sc,
+                isClosed: true,
+                cfg,
+                metrics,
+                sellLogEntry: matched,
+                cacheKey,
+            });
+            const nextEl = tmp.firstElementChild;
+            if (nextEl) {
+                badgeEl.replaceWith(nextEl);
+            }
+        }
+    } catch (_) {
+        _dynExitQuickSellLogCache[cacheKey] = null;
+    } finally {
+        delete _dynExitQuickSellLogPending[cacheKey];
+    }
 }
 
 function _renderClosingRulePopup(ctx, matchedSellLog = null, logLookupStatus = 'idle') {

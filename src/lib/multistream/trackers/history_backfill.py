@@ -816,6 +816,24 @@ class OptionHistoryBackfillMixin:
             option_data_client=option_data_client,
             stock_data_client=stock_data_client,
         )
+        try:
+            resolved_acct = None
+            if isinstance(client, TastytradeClient):
+                resolved_acct = client.get_account_number()
+            elif hasattr(client, "get_account"):
+                acct_obj = client.get_account()
+                resolved_acct = (
+                    (acct_obj.get("account_number") or acct_obj.get("id"))
+                    if isinstance(acct_obj, dict)
+                    else (
+                        getattr(acct_obj, "account_number", None)
+                        or getattr(acct_obj, "id", None)
+                    )
+                )
+            if resolved_acct:
+                self.sync_account_number(resolved_acct)
+        except Exception as exc:
+            logging.debug("OPTION_HISTORY_ACCOUNT_RESOLVE_WARN detail=%s", exc)
         with self._lock:
             self.backfill_status = "running"
             self.backfill_error = None
@@ -1738,7 +1756,9 @@ class OptionHistoryBackfillMixin:
                     }
                     rebuilt_closed = []
                     rebuilt_ids = set()
-                    if (orders_fetch_ok or fill_activities_ok) and closed_matches:
+                    if (orders_fetch_ok or fill_activities_ok) and (
+                        closed_matches or orders_fetch_ok
+                    ):
                         for cm in closed_matches:
                             sym = cm["contract"]
                             _, und, right, strike, expiry = _parse_occ_contract(sym)
@@ -1904,6 +1924,7 @@ class OptionHistoryBackfillMixin:
                     if mark_completed:
                         self.backfill_status = "completed"
                         self.backfill_last_utc = datetime.now(UTC).isoformat()
+                        self._account_mismatch_reset = False
                     return len(self.open_contracts), len(self.closed_contracts)
 
             # Publish Phase 0 immediately using local state + position/seller logs + in-memory stock history

@@ -17,6 +17,30 @@
 
 ---
 
+## `v0.1.172` — 2026-12-10
+
+- **Tracker Hub KPI Grid & Workspace Toolbar Alignment Fixes (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/app.js`):**
+  - **Hub Card KPI Layout (`dashboard.html`, `app.js`):** Updated `#hubTrackerCard` footer from a cramped 5-column desktop grid (`sm:grid-cols-5`, which caused `#hubTrackerCandidatesCount`'s `QQQ Blocked` badge to collide with `#hubTrackerRegimeSplit` and forced `3B / 25S / 0N` to wrap onto multiple lines when Analytics is enabled) to a balanced `sm:grid-cols-3` layout giving `Regime Split` a `sm:col-span-2 whitespace-nowrap` slot and tightening the hub `QQQ Blocked` pill (`text-[8.5px] px-1 py-0.5 leading-none`).
+  - **Workspace Toolbar Row & Button Height Alignment (`dashboard.html`, `app.js`):** Top-aligned the left and right workspace toolbar groups (`sm:items-start`) so wrapping the `QQQ` proxy chip onto a second row no longer pulls the right-hand filter buttons down mid-row, tightened `#symbolSearch` (`sm:w-48 lg:w-52`), and locked `#symbolSearch`, the View Switcher (`#btnViewConsolidated` / `#btnViewStreams`), `#btnCandidateToggle` (including its `QQQ Blocked` pill), and all `.filter-btn` pills to a uniform `h-[30px]` height across both initial HTML and dynamic JS state updates. Zero changes to live trading/risk logic or `lib/parms.ini`.
+
+## `v0.1.171` — 2026-12-10
+
+- **Per-Account Option History Isolation & Clean Reset on New/Empty Broker Accounts (`multiStreamRSI.py`, `lib/multistream/trackers/history_tracker.py`, `lib/multistream/trackers/history_backfill.py`, `lib/multistream/execution/position_monitor.py`, `docs/TRADING_ALGORITHMS_AND_RISK.md`):**
+  - **Root Cause Fixed:** When resetting or switching Alpaca credentials to a new paper account (e.g. `PA3FWM07Q`), `OptionContractHistoryTracker` previously keyed its JSON cache strictly by `alpaca_paper` (ignoring `account_number`), and `startup_backfill()` skipped rebuilding `closed_contracts` whenever `closed_matches` was empty (`[]`), leaving previous-account closed contracts, buy/sell counts, realized P/L, and `Last Order` / `Last Sell` symbols displayed in the Option Buyer / Option Seller panels.
+  - **Account-Scoped Persistence (`history_tracker.py`, `position_monitor.py`):** Added `sync_account_number()` (invoked from both `startup_backfill()` and `PositionMonitor.poll()`), isolating `option_history_state_<provider>_<env>_<account>.json` and `option_history_prices_<provider>_<env>_<account>.json` per broker `account_number` plus an active-account pointer (`option_history_active_<provider>_<env>.json`), and immediately wiping in-memory contracts/orders/events whenever an account change is detected.
+  - **Broker-Authoritative Empty Closed Reconciliation (`history_backfill.py`):** Updated `_publish_closed_contracts()` so whenever `get_orders()` succeeds (`orders_fetch_ok=True`) with fewer than 490 orders and `0` closed matches, stale pre-restart closed trades from a prior or reset account are cleared cleanly instead of remaining pinned on disk. Zero changes to live trading/risk logic or `lib/parms.ini`.
+
+## `v0.1.170` — 2026-12-10
+
+- **Clearer Loss Threshold Wording on Closed-Contract Quick Exit Badges (`multiStreamRSI.py`, `lib/multistream/templates/static/trade_modals.js`):**
+  - Updated Tier `4a` (`Hard Stop-Loss`) and Tier `4b` (`Soft Stop-Loss`) inline `#dynExitQuickExitBadge` labels from signed `(< -X.X%)` P/L notation to unambiguous `(> X.X% loss)` wording (plus matching `~TIER 4a` / `~TIER 4b` inferred labels) so operators immediately see when a loss exceeded the configured stop-loss threshold. Zero changes to live trading/risk logic or `lib/parms.ini`.
+
+## `v0.1.169` — 2026-12-10
+
+- **Quick Exit-Reason Indicator Next to `Exit Details` for Closed Contracts (`multiStreamRSI.py`, `lib/multistream/templates/static/trade_modals.js`, `docs/FRONTEND_DASHBOARD.md`):**
+  - **Inline Exit Summary Pill (`trade_modals.js`):** Added `#dynExitQuickExitBadge` (`_buildDynExitQuickBadgeHtml()`) immediately next to `#btnDynExitClosingRule` (`Exit Details`) whenever inspecting a `[CLOSED]` contract in `#dynamicExitRulesModal`, displaying a color-coded Tier & concise exit reason (e.g., `Exit: TIER 2 · RSI Overbought`, `TIER 3a · Ratchet Stop`, `TIER 3b · Break-Even Floor`, `TIER 4a/4b` Stop-Loss, `EXPIRED`, `MANUAL`, or reconstructed `~TIER`), with hover tooltip context and one-click opening of the full `#closingRulePopupModal` audit.
+  - **Automatic SELL Log Recovery for Reconciled Closes (`trade_modals.js`):** Added explicit `EXPIRED` / `MANUAL` parsing plus concise `quickLabel` strings across `_parseClosingRuleAnalysis()` and non-flickering cached `/api/option-logs?stream=SELL` background lookup (`_ensureDynExitQuickSellLogLoaded()`) so broker-reconciled trades automatically resolve and display their OptionSeller trigger without opening the popup first. Zero changes to live trading/risk logic or `lib/parms.ini`.
+
 ## `v0.1.168` — 2026-12-10
 
 - **UI-Only `QQQ Blocked` Candidate Indicator & Calm Resting State in Dynamic Exit Rules Modal (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/app.js`, `lib/multistream/templates/static/trade_modals.js`, `lib/multistream/templates/static/dashboard.css`, `docs/FRONTEND_DASHBOARD.md`):**

@@ -1389,6 +1389,10 @@ class PositionMonitor:
                 market_clock=self._market_clock_cache,
             )
             self._persist_day_baselines()
+            if self.coordinator is not None and hasattr(self.coordinator, "option_history"):
+                acct_val = (self.account_snapshot or {}).get("account_number")
+                if acct_val and acct_val != "--":
+                    self.coordinator.option_history.sync_account_number(acct_val)
         except Exception as acct_exc:
             self.logger.warning(
                 "ACCOUNT_SNAPSHOT_WARN provider=%s error_type=%s detail=%s",

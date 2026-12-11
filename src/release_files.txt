@@ -7,6 +7,31 @@
 #   [vX.Y.Z] YYYY-MM-DD
 #   relative/path/to/file
 
+[v0.1.172] 2026-12-10
+multiStreamRSI.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/app.js
+docs/CHANGELOG.md
+
+[v0.1.171] 2026-12-10
+multiStreamRSI.py
+lib/multistream/trackers/history_tracker.py
+lib/multistream/trackers/history_backfill.py
+lib/multistream/execution/position_monitor.py
+docs/TRADING_ALGORITHMS_AND_RISK.md
+docs/CHANGELOG.md
+
+[v0.1.170] 2026-12-10
+multiStreamRSI.py
+lib/multistream/templates/static/trade_modals.js
+docs/CHANGELOG.md
+
+[v0.1.169] 2026-12-10
+multiStreamRSI.py
+lib/multistream/templates/static/trade_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+
 [v0.1.168] 2026-12-10
 multiStreamRSI.py
 lib/multistream/templates/dashboard.html
