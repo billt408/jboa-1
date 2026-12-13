@@ -2008,6 +2008,7 @@ class OptionSeller:
                 self.stagnant_exit_orders += 1
             self.stop_loss_state_by_symbol.pop(pos_sym, None)
             self.peak_profit_state_by_symbol.pop(pos_sym, None)
+            self.dynamic_rules_state_by_symbol.pop(pos_sym, None)
             self.last_sell_by_symbol[pos_sym] = now
             self.last_order_utc = now.isoformat()
             self.last_order_contract = pos_sym
@@ -2195,6 +2196,7 @@ class OptionSeller:
                 self.stagnant_exit_orders += 1
             self.stop_loss_state_by_symbol.pop(pos_sym, None)
             self.peak_profit_state_by_symbol.pop(pos_sym, None)
+            self.dynamic_rules_state_by_symbol.pop(pos_sym, None)
             self.last_sell_by_symbol[pos_sym] = exec_at
             self.last_order_utc = exec_at.isoformat()
             self.last_order_contract = pos_sym
@@ -2640,20 +2642,97 @@ class OptionSeller:
                 "message": msg,
             }
 
+    @staticmethod
+    def _extract_active_long_symbols(positions):
+        active = set()
+        for pos in positions or ():
+            pos_sym = (
+                str(
+                    (
+                        pos.get("symbol")
+                        if isinstance(pos, dict)
+                        else getattr(pos, "symbol", "")
+                    )
+                    or ""
+                )
+                .strip()
+                .upper()
+            )
+            if not pos_sym:
+                continue
+            raw_qty = PositionMonitor._num(pos, "qty", 0.0)
+            raw_side = (
+                pos.get("side")
+                if isinstance(pos, dict)
+                else getattr(pos, "side", None)
+            )
+            side = str(getattr(raw_side, "value", raw_side) or "long").lower()
+            if raw_qty <= 0 or side == "short":
+                continue
+            if _cfg.OPTIONS_ONLY and not PositionMonitor._is_option(pos):
+                continue
+            active.add(pos_sym)
+        return active
+
+    def _prune_stale_position_state(self, active_symbols):
+        keep = set(active_symbols or ())
+        for state_map in (
+            self.stop_loss_state_by_symbol,
+            self.peak_profit_state_by_symbol,
+            self.first_seen_at_by_symbol,
+            self.dynamic_rules_state_by_symbol,
+        ):
+            if not keep:
+                state_map.clear()
+            else:
+                for stale_sym in list(state_map.keys()):
+                    if stale_sym not in keep:
+                        state_map.pop(stale_sym, None)
+
+    def _has_stale_position_state(self, active_symbols):
+        keep = set(active_symbols or ())
+        for state_map in (
+            self.stop_loss_state_by_symbol,
+            self.peak_profit_state_by_symbol,
+            self.first_seen_at_by_symbol,
+            self.dynamic_rules_state_by_symbol,
+        ):
+            for sym in list(state_map.keys()):
+                if sym not in keep:
+                    return True
+        return False
+
+    async def prune_closed_positions(self, positions):
+        """Remove per-symbol telemetry/state entries no longer open at the broker."""
+        async with self._eval_lock:
+            active_syms = self._extract_active_long_symbols(positions)
+            self._prune_stale_position_state(active_syms)
+
     def schedule_fast_pnl_exits(self, positions, now_dt=None):
         """Thread-safe entrypoint invoked by PositionMonitor immediately after polling positions."""
-        if (
-            not _cfg.OPTION_SELL_ENABLED
-            or not _cfg.OPTION_SELL_FAST_PNL_EXIT_ENABLED
-            or self.client is None
-            or not positions
-            or self._fast_eval_running
-        ):
+        if not _cfg.OPTION_SELL_ENABLED or self.client is None:
             return
         loop = getattr(self.coordinator, "event_loop", None)
         if loop is None or loop.is_closed():
             return
-        pos_copy = list(positions)
+        pos_copy = list(positions or ())
+        active_syms = self._extract_active_long_symbols(pos_copy)
+        if not active_syms or not _cfg.OPTION_SELL_FAST_PNL_EXIT_ENABLED:
+            if self._has_stale_position_state(active_syms):
+                def _dispatch_prune():
+                    loop.create_task(self.prune_closed_positions(pos_copy))
+
+                try:
+                    running = asyncio.get_running_loop()
+                    if running is loop:
+                        _dispatch_prune()
+                        return
+                except RuntimeError:
+                    pass
+                loop.call_soon_threadsafe(_dispatch_prune)
+            return
+        if self._fast_eval_running:
+            return
         ref_now = as_utc(now_dt or datetime.now(UTC))
 
         def _dispatch():
@@ -2684,12 +2763,13 @@ class OptionSeller:
         remain exclusively on the finalized 1-minute ``evaluate_and_sell`` path.
         Serialized with ``self._eval_lock`` so fast and 1m paths never double-sell.
         """
-        if (
-            not _cfg.OPTION_SELL_ENABLED
-            or not _cfg.OPTION_SELL_FAST_PNL_EXIT_ENABLED
-            or self.client is None
-            or not positions
-        ):
+        if not _cfg.OPTION_SELL_ENABLED or self.client is None:
+            return 0
+        if not _cfg.OPTION_SELL_FAST_PNL_EXIT_ENABLED or not positions:
+            active_syms = self._extract_active_long_symbols(positions)
+            if self._has_stale_position_state(active_syms):
+                async with self._eval_lock:
+                    self._prune_stale_position_state(active_syms)
             return 0
         self._fast_eval_running = True
         triggered = 0
@@ -2699,6 +2779,7 @@ class OptionSeller:
                 minute_key = format_display_iso(now.replace(second=0, microsecond=0))
                 dyn_mode = _cfg.OPTION_SELL_DYNAMIC_RULES_MODE
                 pending_fast_exits = []
+                seen_fast_long_symbols = set()
 
                 for pos in positions:
                     pos_sym = (
@@ -2728,6 +2809,7 @@ class OptionSeller:
                     is_option = PositionMonitor._is_option(pos)
                     if _cfg.OPTIONS_ONLY and not is_option:
                         continue
+                    seen_fast_long_symbols.add(pos_sym)
                     underlying = self._extract_underlying(pos, pos_sym, is_option)
                     first_seen = self._ensure_first_seen_at(pos_sym, underlying, now)
                     hold_minutes = max(
@@ -2951,6 +3033,7 @@ class OptionSeller:
                             )
                         elif res_ok:
                             triggered += 1
+                self._prune_stale_position_state(seen_fast_long_symbols)
         except Exception as exc:
             self.logger.warning(
                 "OPTION_SELL_FAST_PNL_ERROR error_type=%s detail=%s",
@@ -3019,8 +3102,7 @@ class OptionSeller:
         self.last_positions_checked = len(positions)
         if not positions:
             self._schedule_history_snapshot(positions, now)
-            self.stop_loss_state_by_symbol.clear()
-            self.peak_profit_state_by_symbol.clear()
+            self._prune_stale_position_state(())
             self._log_sell_analysis(
                 minute_key,
                 "none",
@@ -3685,18 +3767,7 @@ class OptionSeller:
         # Defer option_history positions snapshot persistence until AFTER all exits are evaluated/submitted
         self._schedule_history_snapshot(positions, now)
 
-        for stale_sym in list(self.stop_loss_state_by_symbol.keys()):
-            if stale_sym not in seen_long_symbols:
-                self.stop_loss_state_by_symbol.pop(stale_sym, None)
-        for stale_sym in list(self.peak_profit_state_by_symbol.keys()):
-            if stale_sym not in seen_long_symbols:
-                self.peak_profit_state_by_symbol.pop(stale_sym, None)
-        for stale_sym in list(self.first_seen_at_by_symbol.keys()):
-            if stale_sym not in seen_long_symbols:
-                self.first_seen_at_by_symbol.pop(stale_sym, None)
-        for stale_sym in list(self.dynamic_rules_state_by_symbol.keys()):
-            if stale_sym not in seen_long_symbols:
-                self.dynamic_rules_state_by_symbol.pop(stale_sym, None)
+        self._prune_stale_position_state(seen_long_symbols)
 
         if open_opt_capture_entries:
             self._schedule_open_position_capture(

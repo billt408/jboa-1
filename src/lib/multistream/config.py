@@ -2413,7 +2413,7 @@ def _apply_ini_feature_settings(cfg):
         "FEATURE_CONFIG owner=%s tz=%s(%s) options_only=%s nasdaq_pos=%s(%s) rsi_30d=%s(min>%.1f) rsi_session=%s warmup_sessions=%d alpaca_feed=%s "
         "opt_chain=%s opt_tx=%s tt_tx_env=%s chain_cd=%ds chain_pace=%.2fs chain_greeks=%s chain_max_strikes=%d "
         "dashboard=%s:%d webhook=%s:%d "
-        "smooth=%s(%d) rsi_ob=%.1f rsi_os=%.1f history_max_bars=%d summary_delay=%.1fs early_finalize=%s(min=%.1fs,quorum=%.0f%%) opt_hist_bars=%d opt_pre_min=%d opt_poll_s=%ds(open=%ds) "
+        "smooth=%s(%d) rsi_ob=%.1f rsi_os=%.1f history_max_bars=%d summary_delay=%.1fs early_finalize=%s(min=%.1fs,quorum=%.0f%%,primary_only=%s) opt_hist_bars=%d opt_pre_min=%d opt_poll_s=%ds(open=%ds) "
         "buy_enabled=%s buy_dry_run=%s sell_enabled=%s sell_dry_run=%s "
         "paper=%s sell_paper=%s rsi_low=%.1f rsi_high=%.1f buy_lookback=%dm bounce_rsi<=%.1f buy_qty=%d "
         "max_single_trade=$%.2f invest_buf=%.1f%% buy_entry_mode=%s buy_sel_mode=%s buy_delta=%.2f[%.2f..%.2f] "

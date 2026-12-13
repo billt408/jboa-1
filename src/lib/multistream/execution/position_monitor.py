@@ -1296,11 +1296,7 @@ class PositionMonitor:
         ):
             self.coordinator.update_shared_positions(positions)
 
-        if (
-            callable(self.on_positions_callback)
-            and positions
-            and (options or not _cfg.OPTIONS_ONLY)
-        ):
+        if callable(self.on_positions_callback):
             try:
                 self.on_positions_callback(positions, poll_now_dt)
             except Exception as cb_exc:

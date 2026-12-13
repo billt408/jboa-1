@@ -1860,12 +1860,43 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     "eod_flatten_min_profit_hold_pct": round(float(_cfg.OPTION_SELL_EOD_FLATTEN_MIN_PROFIT_HOLD_PCT), 2),
                     "fast_pnl_exit_enabled": bool(_cfg.OPTION_SELL_FAST_PNL_EXIT_ENABLED),
                 },
-                "dynamic_rules_by_symbol": {
-                    sym: dict(st)
-                    for sym, st in (
-                        getattr(osel, "dynamic_rules_state_by_symbol", {}) if osel else {}
-                    ).items()
-                },
+                "dynamic_rules_by_symbol": (
+                    lambda active_syms: {
+                        sym: dict(st)
+                        for sym, st in (
+                            getattr(osel, "dynamic_rules_state_by_symbol", {}) if osel else {}
+                        ).items()
+                        if active_syms is None or sym in active_syms
+                    }
+                )(
+                    (
+                        osel._extract_active_long_symbols(
+                            self.coordinator._shared_positions_cache[1]
+                        )
+                        if (
+                            osel is not None
+                            and hasattr(osel, "_extract_active_long_symbols")
+                            and isinstance(
+                                getattr(self.coordinator, "_shared_positions_cache", None),
+                                tuple,
+                            )
+                            and len(self.coordinator._shared_positions_cache) == 2
+                        )
+                        else (
+                            set()
+                            if (
+                                pm is not None
+                                and getattr(pm, "poll_count", 0) > 0
+                                and (
+                                    (pm.option_count == 0)
+                                    if _cfg.OPTIONS_ONLY
+                                    else (pm.position_count == 0)
+                                )
+                            )
+                            else None
+                        )
+                    )
+                ),
                 "stop_loss_watches": {
                     sym: {
                         "streak": st.get("streak", 0),
@@ -1880,6 +1911,17 @@ class AdminCliProvider(AdminTlsAuthMixin):
                         osel.stop_loss_state_by_symbol if osel else {}
                     ).items()
                     if st.get("streak", 0) > 0
+                    and (
+                        not (
+                            pm is not None
+                            and getattr(pm, "poll_count", 0) > 0
+                            and (
+                                (pm.option_count == 0)
+                                if _cfg.OPTIONS_ONLY
+                                else (pm.position_count == 0)
+                            )
+                        )
+                    )
                 },
                 "peak_profit_watches": {
                     sym: {
@@ -1891,6 +1933,17 @@ class AdminCliProvider(AdminTlsAuthMixin):
                         osel.peak_profit_state_by_symbol if osel else {}
                     ).items()
                     if st.get("peak_pnl_pct", 0.0) > 0
+                    and (
+                        not (
+                            pm is not None
+                            and getattr(pm, "poll_count", 0) > 0
+                            and (
+                                (pm.option_count == 0)
+                                if _cfg.OPTIONS_ONLY
+                                else (pm.position_count == 0)
+                            )
+                        )
+                    )
                 },
                 "last_order_utc": eff_sell_utc,
                 "last_order_contract": eff_sell_contract,

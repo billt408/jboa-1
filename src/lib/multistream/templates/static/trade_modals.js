@@ -77,10 +77,12 @@ function _fmtDynamicStatusBadge(status, mode) {
     return { label: 'UNARMED', cls: 'bg-slate-800/85 text-slate-300 border-slate-600/75', dotCls: 'bg-slate-400' };
 }
 
-function renderOptionSellerDynamicRulesCard(os) {
+function renderOptionSellerDynamicRulesCard(os, pmOverride) {
     const mode = _normalizeDynMode(os && os.dynamic_rules_mode);
     const mb = _fmtDynamicModeBadge(mode);
-    const dynMap = (os && os.dynamic_rules_by_symbol) || {};
+    const pm = pmOverride || ((typeof latestData === 'object' && latestData && latestData.telemetry && latestData.telemetry.position_monitor) ? latestData.telemetry.position_monitor : null);
+    const brokerZeroPositions = Boolean(pm && Number(pm.poll_count || 0) > 0 && Number(pm.active_total_positions ?? 0) === 0);
+    const dynMap = brokerZeroPositions ? {} : ((os && os.dynamic_rules_by_symbol) || {});
     const entries = Object.entries(dynMap);
     const shadowAlerts = Number((os && os.dynamic_shadow_alerts) || 0);
     const actionOrders = Number((os && os.dynamic_action_orders) || 0);
@@ -89,7 +91,7 @@ function renderOptionSellerDynamicRulesCard(os) {
     if (mode !== 'off') {
         if (entries.length === 0) {
             const tiersStr = (os && os.dynamic_ratchet_tiers) ? String(os.dynamic_ratchet_tiers) : '--';
-            bodyHtml = `<div class="text-[9.5px] text-slate-500 truncate" title="Tiers: ${escSvg(tiersStr)}">No open contracts evaluated yet · tiers ${escSvg(tiersStr)}</div>`;
+            bodyHtml = `<div class="text-[9.5px] text-slate-500 truncate" title="Tiers: ${escSvg(tiersStr)}">No open contracts · tiers ${escSvg(tiersStr)}</div>`;
         } else {
             bodyHtml = entries.map(([sym, st]) => {
                 const sb = _fmtDynamicStatusBadge(st.status, mode);
@@ -3537,7 +3539,10 @@ function selectDynamicExitMapTarget(val) {
 }
 
 function setDynamicExitMapResolution(mode) {
-    const next = mode === '5s' ? '5s' : '1m';
+    const req = mode === '5s' ? '5s' : '1m';
+    const selObj = _findSelectedDynExitContract ? _findSelectedDynExitContract() : null;
+    const fastLen = (selObj && Array.isArray(selObj.fast_history)) ? selObj.fast_history.length : 0;
+    const next = (req === '5s' && selObj && fastLen < 2) ? '1m' : req;
     if (_dynExitMapResolution === next) return;
     if (_dynExitReplay.active && _dynExitMapHoverState && _dynExitMapHoverState.points.length) {
         const curPt = _dynExitMapHoverState.points[Math.max(0, Math.min(_dynExitMapHoverState.points.length - 1, Number(_dynExitReplay.idx ?? 0)))];
@@ -3898,11 +3903,12 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
     // Extract hold points (1m bars or 5s live ticks) for selected contract
     const barPts = (selectedContract && Array.isArray(selectedContract.history)) ? selectedContract.history : [];
     const fastPts = (selectedContract && Array.isArray(selectedContract.fast_history)) ? selectedContract.fast_history : [];
+    const hasReplayable5s = fastPts.length >= 2;
     const want5s = _dynExitMapResolution === '5s';
     let effResolution = '1m';
-    let rawPts = barPts;
+    let rawPts = barPts.map((p) => ({ ...p, _isFastTick: false }));
     if (want5s) {
-        if (fastPts.length > 0) {
+        if (hasReplayable5s) {
             effResolution = '5s';
             let firstFastMs = NaN;
             for (let i = 0; i < fastPts.length; i++) {
@@ -3913,16 +3919,17 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
                 ? barPts.filter((p) => {
                     const ms = Date.parse(p.timestamp || p.minute_utc || '');
                     return Number.isFinite(ms) && ms < firstFastMs - 1500;
-                })
+                }).map((p) => ({ ...p, _isFastTick: false }))
                 : [];
-            rawPts = [...prefixBars, ...fastPts].sort((a, b) => {
+            const taggedFast = fastPts.map((p) => ({ ...p, _isFastTick: true }));
+            rawPts = [...prefixBars, ...taggedFast].sort((a, b) => {
                 const ta = Date.parse(a.timestamp || a.minute_utc || '') || 0;
                 const tb = Date.parse(b.timestamp || b.minute_utc || '') || 0;
                 return ta - tb;
             });
         } else {
             effResolution = '1m_fallback';
-            rawPts = barPts;
+            rawPts = barPts.map((p) => ({ ...p, _isFastTick: false }));
         }
     }
     const rawBuyMs = selectedContract && selectedContract.purchased_at_utc ? Date.parse(selectedContract.purchased_at_utc) : NaN;
@@ -3960,6 +3967,7 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
             stockPrice: safeNum(p.stock_price),
             tsIso,
             source: String(p.source || ''),
+            isFastTick: Boolean(p._isFastTick),
             peakPct: runningPeak,
             ddPct: dd,
         });
@@ -4436,7 +4444,7 @@ function _buildDynamicExitRulesChartSvg(cfg, selectedContract, isClosed, liveDyn
         compactTokens,
         compactEndAtIdx,
         replayStates,
-        hasFastTicks: fastPts.length > 0,
+        hasFastTicks: hasReplayable5s,
         fastTicksCount: fastPts.length,
         contract: selectedContract ? selectedContract.contract : null,
         isClosed,
@@ -4455,12 +4463,12 @@ function _computeDynExitReplayPace(speed, totalPts) {
     const sp = Number(speed || 2);
     const n = Math.max(0, Number(totalPts || 0));
     const cfg = sp >= 10
-        ? { targetMs: 4000, maxMs: 55, minMs: 40, targetFrames: 100 }
+        ? { targetMs: 4000, maxMs: 55, minMs: 35, targetFrames: 110 }
         : (sp >= 5
-            ? { targetMs: 7500, maxMs: 120, minMs: 45, targetFrames: 165 }
+            ? { targetMs: 7500, maxMs: 120, minMs: 40, targetFrames: 180 }
             : (sp >= 2
-                ? { targetMs: 15000, maxMs: 300, minMs: 55, targetFrames: 270 }
-                : { targetMs: 28000, maxMs: 600, minMs: 75, targetFrames: 370 }));
+                ? { targetMs: 15000, maxMs: 300, minMs: 45, targetFrames: 320 }
+                : { targetMs: 28000, maxMs: 600, minMs: 28, targetFrames: 1500 }));
     if (n <= 1) return { intervalMs: cfg.maxMs, stride: 1 };
     const steps = n - 1;
     if (steps <= cfg.targetFrames) {
@@ -4565,21 +4573,23 @@ function _syncDynExitReplayControlsUi() {
             resTag.className = 'px-1.5 py-0.5 rounded border text-[9px] font-bold bg-cyan-500/15 text-cyan-300 border-cyan-500/40';
             resTag.title = 'Replaying recorded 5-second live ticks';
         } else {
+            const fewNote = st.fastTicksCount === 1 ? 'Only 1 tick captured — 5s replay requires >= 2 live 5s ticks; replaying 1m bars' : 'No 5s fast_history ticks were recorded for this contract — replaying 1m bars';
             resTag.textContent = st.hasFastTicks ? '1m VIEW' : '1m FALLBACK';
             resTag.className = st.hasFastTicks
                 ? 'px-1.5 py-0.5 rounded border text-[9px] font-bold bg-sky-500/15 text-sky-300 border-sky-500/40'
                 : 'px-1.5 py-0.5 rounded border text-[9px] font-bold bg-amber-500/15 text-amber-300 border-amber-500/40';
             resTag.title = st.hasFastTicks
                 ? 'Viewing 1-minute bars (switch top toggle to 5s for fast ticks)'
-                : 'No 5s fast_history ticks were recorded for this contract — replaying 1m bars';
+                : fewNote;
         }
     }
 
     const stepLbl = document.getElementById('dynExitReplayStepLabel');
     if (stepLbl && pt) {
-        const tsStr = is5s ? fmtShortLocalTsWithSec(pt.tsIso) : fmtShortLocalTs(pt.tsIso);
-        const holdStr = _formatDynReplayHold(pt.holdMin, is5s);
-        stepLbl.textContent = `${is5s ? 'Tick' : 'Bar'} ${idx + 1}/${total} · ${holdStr} · ${tsStr}`;
+        const ptIsFast = is5s && Boolean(pt.isFastTick);
+        const tsStr = ptIsFast ? fmtShortLocalTsWithSec(pt.tsIso) : fmtShortLocalTs(pt.tsIso);
+        const holdStr = _formatDynReplayHold(pt.holdMin, ptIsFast);
+        stepLbl.textContent = `${ptIsFast ? 'Tick' : 'Bar'} ${idx + 1}/${total} · ${holdStr} · ${tsStr}`;
     }
 
     const chipEl = document.getElementById('dynExitReplayStateChip');
@@ -4877,6 +4887,11 @@ function _ensureDynExitReplayPreferred5s() {
     if (!st || !st.isClosed) return false;
     if (!_dynExitReplay.active && _dynExitMapResolution === '1m' && st.hasFastTicks) {
         _dynExitMapResolution = '5s';
+        _dynExitMapWindowMin = 0;
+        return true;
+    }
+    if (_dynExitMapResolution === '5s' && !st.hasFastTicks) {
+        _dynExitMapResolution = '1m';
         _dynExitMapWindowMin = 0;
         return true;
     }
@@ -5978,7 +5993,7 @@ function renderDynamicExitRulesModal() {
         }
 
         const fastPtsB = Array.isArray(selectedContract.fast_history) ? selectedContract.fast_history : [];
-        const fastModeOn = _dynExitMapResolution === '5s' && fastPtsB.length > 0;
+        const fastModeOn = _dynExitMapResolution === '5s' && fastPtsB.length >= 2;
         const holdTotalSecB = Math.max(0, Math.round(holdM * 60));
         const holdLabelB = fastModeOn
             ? (holdTotalSecB >= 60 ? `${Math.floor(holdTotalSecB / 60)}m ${String(holdTotalSecB % 60).padStart(2, '0')}s` : `${holdTotalSecB}s`)
@@ -5986,7 +6001,7 @@ function renderDynamicExitRulesModal() {
         const lastFastIsoB = fastModeOn ? (fastPtsB[fastPtsB.length - 1].timestamp || '') : '';
         const lastFastClockB = lastFastIsoB ? fmtShortLocalTsWithSec(lastFastIsoB) : '';
         const holdCountSuffix = fastModeOn
-            ? `(${fastPtsB.length} 5s tick${fastPtsB.length === 1 ? '' : 's'}${lastFastClockB ? ` · last ${lastFastClockB}` : ''})`
+            ? `(${fastPtsB.length} 5s ticks${lastFastClockB ? ` · last ${lastFastClockB}` : ''})`
             : `(${pts.length}m bars)`;
 
         const bannerPnlText = `${pnlP !== null ? (pnlP >= 0 ? '+' : '') + pnlP.toFixed(2) + '%' : '--'}${pnlD !== null ? ' (' + fmtSignedDollars(pnlD) + ')' : ''}`;
@@ -6187,14 +6202,20 @@ function renderDynamicExitRulesModal() {
             bg: 'rgba(30,41,59,0.44)',
             ring: 'rgba(203,213,225,0.88)',
             glow: 'rgba(148,163,184,0.42)',
-            summary: cfg.stagnant_exit_enabled
-                ? `Hold >= ${cfg.stagnant_exit_minutes}m inside ${cfg.stagnant_exit_min_pnl_pct.toFixed(1)}%..+${cfg.stagnant_exit_max_pnl_pct.toFixed(1)}% P/L band`
-                : 'Disabled (stagnant_exit_enabled=false)',
+            summary: (() => {
+                if (!cfg.stagnant_exit_enabled) return 'Disabled (stagnant_exit_enabled=false)';
+                const loTxt = `${cfg.stagnant_exit_min_pnl_pct >= 0 ? '+' : ''}${cfg.stagnant_exit_min_pnl_pct.toFixed(1)}%`;
+                const hiTxt = `${cfg.stagnant_exit_max_pnl_pct >= 0 ? '+' : ''}${cfg.stagnant_exit_max_pnl_pct.toFixed(1)}%`;
+                return `Hold >= ${cfg.stagnant_exit_minutes}m with P/L flat between ${loTxt} and ${hiTxt}`;
+            })(),
             border: cfg.stagnant_exit_enabled ? neutralEnabledBorder : neutralDisabledBorder,
             pill: neutralPill,
-            detail: cfg.stagnant_exit_enabled
-                ? `Hold &ge; <strong>${cfg.stagnant_exit_minutes}m</strong> ${pTag('stagnant_exit_minutes', cfg.stagnant_exit_minutes)} AND <strong>${cfg.stagnant_exit_min_pnl_pct.toFixed(1)}%</strong> &le; P/L &le; <strong>+${cfg.stagnant_exit_max_pnl_pct.toFixed(1)}%</strong> ${pTag('stagnant_exit_min_pnl_pct', cfg.stagnant_exit_min_pnl_pct.toFixed(1))} ${pTag('stagnant_exit_max_pnl_pct', cfg.stagnant_exit_max_pnl_pct.toFixed(1))} · ${pTag('stagnant_exit_require_nonpositive_velocity', cfg.stagnant_exit_require_nonpositive_velocity)} · ${pTag('stagnant_exit_enabled', 'true')}`
-                : `Disabled ${pTag('stagnant_exit_enabled', 'false')}`,
+            detail: (() => {
+                if (!cfg.stagnant_exit_enabled) return `Disabled ${pTag('stagnant_exit_enabled', 'false')}`;
+                const loTxt = `${cfg.stagnant_exit_min_pnl_pct >= 0 ? '+' : ''}${cfg.stagnant_exit_min_pnl_pct.toFixed(1)}%`;
+                const hiTxt = `${cfg.stagnant_exit_max_pnl_pct >= 0 ? '+' : ''}${cfg.stagnant_exit_max_pnl_pct.toFixed(1)}%`;
+                return `Hold &ge; <strong>${cfg.stagnant_exit_minutes}m</strong> ${pTag('stagnant_exit_minutes', cfg.stagnant_exit_minutes)} AND P/L stayed flat between <strong>${loTxt}</strong> and <strong>${hiTxt}</strong> ${pTag('stagnant_exit_min_pnl_pct', cfg.stagnant_exit_min_pnl_pct.toFixed(1))} ${pTag('stagnant_exit_max_pnl_pct', cfg.stagnant_exit_max_pnl_pct.toFixed(1))} · ${pTag('stagnant_exit_require_nonpositive_velocity', cfg.stagnant_exit_require_nonpositive_velocity)} · ${pTag('stagnant_exit_enabled', 'true')}`;
+            })(),
         },
     ];
 
@@ -6235,7 +6256,12 @@ function renderDynamicExitRulesModal() {
     const fastTicksCount = (selectedContract && Array.isArray(selectedContract.fast_history))
         ? selectedContract.fast_history.length
         : 0;
-    const is5sActive = _dynExitMapResolution === '5s' && fastTicksCount > 0;
+    const hasReplayable5s = fastTicksCount >= 2;
+    if (_dynExitMapResolution === '5s' && selectedContract && !hasReplayable5s) {
+        _dynExitMapResolution = '1m';
+        _dynExitMapWindowMin = 0;
+    }
+    const is5sActive = _dynExitMapResolution === '5s' && hasReplayable5s;
     const replayPtsCount = (_dynExitMapHoverState && _dynExitMapHoverState.points) ? _dynExitMapHoverState.points.length : 0;
     if (_dynExitReplay.active && replayPtsCount > 0) {
         if (_dynExitReplay.lastTsMs !== null) {
@@ -6254,11 +6280,18 @@ function renderDynamicExitRulesModal() {
         _dynExitReplay.idx = Math.max(0, Math.min(replayPtsCount - 1, Number(_dynExitReplay.idx ?? replayPtsCount - 1)));
     }
     const replayStartClock = (isClosed && replayPtsCount > 0)
-        ? (is5sActive ? fmtShortLocalTsWithSec(_dynExitMapHoverState.points[0].tsIso) : fmtShortLocalTs(_dynExitMapHoverState.points[0].tsIso))
+        ? (is5sActive && _dynExitMapHoverState.points[0].isFastTick ? fmtShortLocalTsWithSec(_dynExitMapHoverState.points[0].tsIso) : fmtShortLocalTs(_dynExitMapHoverState.points[0].tsIso))
         : '';
     const replayEndClock = (isClosed && replayPtsCount > 0)
-        ? (is5sActive ? fmtShortLocalTsWithSec(_dynExitMapHoverState.points[replayPtsCount - 1].tsIso) : fmtShortLocalTs(_dynExitMapHoverState.points[replayPtsCount - 1].tsIso))
+        ? (is5sActive && _dynExitMapHoverState.points[replayPtsCount - 1].isFastTick ? fmtShortLocalTsWithSec(_dynExitMapHoverState.points[replayPtsCount - 1].tsIso) : fmtShortLocalTs(_dynExitMapHoverState.points[replayPtsCount - 1].tsIso))
         : '';
+    const replayResTitle = is5sActive
+        ? 'Replaying recorded 5-second live ticks'
+        : (hasReplayable5s
+            ? 'Viewing 1-minute bars (switch top toggle to 5s for fast ticks)'
+            : (fastTicksCount === 1
+                ? 'Only 1 5s tick recorded — 5s replay needs >= 2 live 5s ticks recorded during hold; replaying 1m bars'
+                : 'No 5s fast_history ticks were recorded for this contract — replaying 1m bars'));
     const replayBarHtml = (isClosed && selectedContract && replayPtsCount > 0) ? `
         <div id="dynExitReplayBar" class="rounded-lg border border-indigo-500/35 bg-slate-900/90 px-2.5 py-2 space-y-1.5 text-[10.5px] mono">
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -6270,7 +6303,7 @@ function renderDynamicExitRulesModal() {
                     <div class="inline-flex items-center rounded border border-slate-700/80 bg-slate-950/90 p-0.5 text-[9.5px]" role="group" aria-label="Replay Speed">
                         ${[1, 2, 5, 10].map((spd) => `<button id="btnDynReplaySpeed_${spd}" type="button" onclick="setDynExitReplaySpeed(${spd})" class="px-1.5 py-0.5 rounded font-semibold text-slate-400 hover:text-white border border-transparent cursor-pointer">${spd}x</button>`).join('')}
                     </div>
-                    <span id="dynExitReplayResTag" class="px-1.5 py-0.5 rounded border text-[9px] font-bold bg-cyan-500/15 text-cyan-300 border-cyan-500/40" title="${is5sActive ? 'Replaying recorded 5-second live ticks' : (fastTicksCount > 0 ? 'Viewing 1-minute bars (switch top toggle to 5s for fast ticks)' : 'No 5s fast_history ticks were recorded for this contract — replaying 1m bars')}">${is5sActive ? '5s TICKS' : (fastTicksCount > 0 ? '1m VIEW' : '1m FALLBACK')}</span>
+                    <span id="dynExitReplayResTag" class="px-1.5 py-0.5 rounded border text-[9px] font-bold ${is5sActive ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40' : (hasReplayable5s ? 'bg-sky-500/15 text-sky-300 border-sky-500/40' : 'bg-amber-500/15 text-amber-300 border-amber-500/40')}" title="${escSvg(replayResTitle)}">${is5sActive ? '5s TICKS' : (hasReplayable5s ? '1m VIEW' : '1m FALLBACK')}</span>
                 </div>
                 <div class="flex items-center gap-2 min-w-0">
                     <span id="dynExitReplayStepLabel" class="text-slate-300 tabular-nums">${is5sActive ? 'Tick' : 'Bar'} ${replayPtsCount}/${replayPtsCount}</span>
@@ -6311,6 +6344,11 @@ function renderDynamicExitRulesModal() {
         })
         : '';
 
+    const btn5sTitle = hasReplayable5s
+        ? `Plot recorded 5-second live ticks (${fastTicksCount} ticks)`
+        : (fastTicksCount === 1
+            ? 'Only 1 tick captured (5s replay requires >= 2 live 5s ticks recorded during hold)'
+            : 'No 5s live ticks recorded for this contract (live 5s polling captures them while open)');
     const nextBodyHtml = `
         ${panicBannerHtml}
         ${contractBannerHtml}
@@ -6323,8 +6361,8 @@ function renderDynamicExitRulesModal() {
                             Live P/L % Threshold Ladder &amp; ${is5sActive ? '5-Second Tick' : 'Minute-by-Minute'} Progress
                         </div>
                         <div class="inline-flex items-center rounded-lg border border-slate-700/80 bg-slate-900/90 p-0.5 text-[10px] mono shrink-0" role="group" aria-label="Contract Curve Resolution">
-                            <button type="button" onclick="setDynamicExitMapResolution('1m')" class="px-2 py-0.5 rounded-md font-semibold transition cursor-pointer ${_dynExitMapResolution === '1m' ? 'bg-sky-500/25 text-sky-200 border border-sky-400/50' : 'text-slate-400 hover:text-slate-200 border border-transparent'}" title="Plot 1-minute bars (1 point per minute)">1m</button>
-                            <button type="button" onclick="setDynamicExitMapResolution('5s')" class="px-2 py-0.5 rounded-md font-semibold transition cursor-pointer ${_dynExitMapResolution === '5s' ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/50' : 'text-slate-400 hover:text-slate-200 border border-transparent'}" title="${fastTicksCount > 0 ? `Plot recorded 5-second live ticks (${fastTicksCount} ticks)` : 'Plot 5-second live ticks once recorded (falls back to 1m bars if none recorded yet)'}">5s${fastTicksCount > 0 ? ` (${fastTicksCount})` : ''}</button>
+                            <button type="button" onclick="setDynamicExitMapResolution('1m')" class="px-2 py-0.5 rounded-md font-semibold transition cursor-pointer ${!is5sActive ? 'bg-sky-500/25 text-sky-200 border border-sky-400/50' : 'text-slate-400 hover:text-slate-200 border border-transparent'}" title="Plot 1-minute bars (1 point per minute)">1m</button>
+                            <button type="button" ${selectedContract && !hasReplayable5s ? 'disabled' : ''} onclick="setDynamicExitMapResolution('5s')" class="px-2 py-0.5 rounded-md font-semibold transition ${selectedContract && !hasReplayable5s ? 'opacity-45 cursor-not-allowed text-slate-500 border border-transparent' : (is5sActive ? 'cursor-pointer bg-cyan-500/25 text-cyan-200 border border-cyan-400/50' : 'cursor-pointer text-slate-400 hover:text-slate-200 border border-transparent')}" title="${escSvg(btn5sTitle)}">5s${fastTicksCount > 0 ? ` (${fastTicksCount})` : ''}</button>
                         </div>
                         ${is5sActive ? `
                             <div class="inline-flex items-center rounded-lg border border-slate-700/80 bg-slate-900/90 p-0.5 text-[10px] mono shrink-0" role="group" aria-label="5s Window Zoom">
@@ -6960,6 +6998,8 @@ function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract
 
     // 8) Tier 5: Stagnant / Dead-Money Time-Stop
     if (reasonLower.includes('stagnant_exit')) {
+        const loTxt = `${cfg.stagnant_exit_min_pnl_pct >= 0 ? '+' : ''}${cfg.stagnant_exit_min_pnl_pct.toFixed(1)}%`;
+        const hiTxt = `${cfg.stagnant_exit_max_pnl_pct >= 0 ? '+' : ''}${cfg.stagnant_exit_max_pnl_pct.toFixed(1)}%`;
         return {
             tierCode: 'TIER 5',
             title: 'Stagnant / Dead-Money Time-Stop',
@@ -6969,11 +7009,11 @@ function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract
             borderCls: 'border-slate-600/60 bg-slate-900/60',
             isInferred: false,
             effectiveReason,
-            headline: `Exited flat position after ${holdM !== null ? fmtDurationMin(holdM) : '>=' + cfg.stagnant_exit_minutes + 'm'} inside the stalled [${cfg.stagnant_exit_min_pnl_pct.toFixed(1)}% .. +${cfg.stagnant_exit_max_pnl_pct.toFixed(1)}%] P/L band.`,
-            explanation: `Tier 5 frees capital when theta decay erodes side-ways positions without hitting profit targets or stop-losses for stagnant_exit_minutes=${cfg.stagnant_exit_minutes}m.`,
+            headline: `Exited flat position after ${holdM !== null ? fmtDurationMin(holdM) : '>=' + cfg.stagnant_exit_minutes + 'm'} with P/L staying flat between ${loTxt} and ${hiTxt}.`,
+            explanation: `Tier 5 frees capital when theta decay erodes sideways positions whose P/L stays flat between ${loTxt} and ${hiTxt} without hitting profit targets or stop-losses for stagnant_exit_minutes=${cfg.stagnant_exit_minutes}m.`,
             checks: [
                 { label: 'Minimum Stagnant Hold', threshold: `>= ${cfg.stagnant_exit_minutes}m`, actual: holdM !== null ? fmtDurationMin(holdM) : '--', met: true },
-                { label: 'Stagnant P/L Band', threshold: `${cfg.stagnant_exit_min_pnl_pct.toFixed(1)}% .. +${cfg.stagnant_exit_max_pnl_pct.toFixed(1)}%`, actual: fmtPct(pnlP), met: true },
+                { label: 'Stagnant P/L Band', threshold: `Between ${loTxt} and ${hiTxt}`, actual: fmtPct(pnlP), met: true },
                 { label: 'Non-Positive Velocity', threshold: cfg.stagnant_exit_require_nonpositive_velocity ? 'v <= 0 required' : 'Bypassed', actual: 'Confirmed', met: true },
             ],
             higherTiersSkipped,
@@ -7029,7 +7069,9 @@ function _parseClosingRuleAnalysis({ rawReason, matchedSellLog, selectedContract
         inferredQuick.push({ tag: '~TIER 4b', label: `Likely Soft Stop-Loss (> ${cfg.stop_loss_pct.toFixed(1)}% loss)` });
     }
     if (cfg.stagnant_exit_enabled && holdM !== null && holdM >= cfg.stagnant_exit_minutes && pnlP !== null && pnlP >= cfg.stagnant_exit_min_pnl_pct && pnlP <= cfg.stagnant_exit_max_pnl_pct) {
-        inferredMatches.push(`Tier 5 · Stagnant Exit: Held ${fmtDurationMin(holdM)} inside [${cfg.stagnant_exit_min_pnl_pct.toFixed(1)}%, +${cfg.stagnant_exit_max_pnl_pct.toFixed(1)}%].`);
+        const loTxt = `${cfg.stagnant_exit_min_pnl_pct >= 0 ? '+' : ''}${cfg.stagnant_exit_min_pnl_pct.toFixed(1)}%`;
+        const hiTxt = `${cfg.stagnant_exit_max_pnl_pct >= 0 ? '+' : ''}${cfg.stagnant_exit_max_pnl_pct.toFixed(1)}%`;
+        inferredMatches.push(`Tier 5 · Stagnant Exit: Held ${fmtDurationMin(holdM)} with P/L staying flat between ${loTxt} and ${hiTxt}.`);
         inferredQuick.push({ tag: '~TIER 5', label: `Likely Stagnant Exit (${fmtDurationMin(holdM)})` });
     }
 

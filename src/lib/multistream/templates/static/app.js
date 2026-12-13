@@ -2156,7 +2156,7 @@ function renderStatusMetrics(m) {
             : (ptOrders > 0 ? `0 tracked (${ptOrders} exited)` : '0 tracked');
         _getPairedEls('optionSellerPeakProfit').forEach(el => { el.textContent = ppTxt; });
 
-        renderOptionSellerDynamicRulesCard(os);
+        renderOptionSellerDynamicRulesCard(os, m.position_monitor || null);
     }
 
     renderNasdaqAndRsi30Telemetry(m.nasdaq_market || null, m.rsi_30d || null);

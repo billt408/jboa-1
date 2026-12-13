@@ -13,11 +13,13 @@ import ipaddress
 import json
 import logging
 import math
+import os
 import secrets
 import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -257,18 +259,25 @@ class AdminTlsAuthMixin:
         cert_path.parent.mkdir(parents=True, exist_ok=True)
         key_path.parent.mkdir(parents=True, exist_ok=True)
 
-        san_hosts = ["localhost", socket.gethostname()]
+        san_hosts = ["localhost"]
+        try:
+            hn = str(socket.gethostname() or "").strip()
+            if hn and hn not in san_hosts:
+                san_hosts.append(hn)
+        except Exception:
+            pass
         san_ips = ["127.0.0.1", "::1"]
         for cand in (self.host, lan_ip):
-            if not cand or cand in {"0.0.0.0", "::"}:
+            cand_s = str(cand or "").strip()
+            if not cand_s or cand_s in {"0.0.0.0", "::"}:
                 continue
             try:
-                ipaddress.ip_address(cand)
-                if cand not in san_ips:
-                    san_ips.append(cand)
+                ipaddress.ip_address(cand_s)
+                if cand_s not in san_ips:
+                    san_ips.append(cand_s)
             except ValueError:
-                if cand not in san_hosts:
-                    san_hosts.append(cand)
+                if cand_s not in san_hosts:
+                    san_hosts.append(cand_s)
 
         try:
             from cryptography import x509
@@ -286,10 +295,17 @@ class AdminTlsAuthMixin:
                     )
                 ]
             )
-            alt_names = [x509.DNSName(h) for h in san_hosts if h]
+            alt_names = []
+            for h in san_hosts:
+                if not h:
+                    continue
+                try:
+                    alt_names.append(x509.DNSName(h))
+                except Exception:
+                    pass
             for ip_s in san_ips:
                 alt_names.append(x509.IPAddress(ipaddress.ip_address(ip_s)))
-            cert = (
+            builder = (
                 x509.CertificateBuilder()
                 .subject_name(subject)
                 .issuer_name(issuer)
@@ -297,12 +313,15 @@ class AdminTlsAuthMixin:
                 .serial_number(x509.random_serial_number())
                 .not_valid_before(now - timedelta(days=1))
                 .not_valid_after(now + timedelta(days=825))
-                .add_extension(x509.SubjectAlternativeName(alt_names), critical=False)
                 .add_extension(
                     x509.BasicConstraints(ca=False, path_length=None), critical=True
                 )
-                .sign(key, hashes.SHA256())
             )
+            if alt_names:
+                builder = builder.add_extension(
+                    x509.SubjectAlternativeName(alt_names), critical=False
+                )
+            cert = builder.sign(key, hashes.SHA256())
             key_path.write_bytes(
                 key.private_bytes(
                     encoding=serialization.Encoding.PEM,
@@ -311,6 +330,10 @@ class AdminTlsAuthMixin:
                 )
             )
             cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+            try:
+                os.chmod(key_path, 0o600)
+            except OSError:
+                pass
             return True
         except ImportError:
             pass
@@ -319,7 +342,7 @@ class AdminTlsAuthMixin:
             f"IP:{i}" for i in san_ips if i
         ]
         cn = san_ips[-1] if san_ips else "localhost"
-        cmd = [
+        base_cmd = [
             "openssl",
             "req",
             "-x509",
@@ -334,15 +357,34 @@ class AdminTlsAuthMixin:
             "825",
             "-subj",
             f"/CN={cn}",
-            "-addext",
-            f"subjectAltName={','.join(san_entries)}",
         ]
+        cmd = base_cmd + (
+            ["-addext", f"subjectAltName={','.join(san_entries)}"]
+            if san_entries
+            else []
+        )
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        if res.returncode != 0 and san_entries:
+            res = subprocess.run(base_cmd, capture_output=True, text=True, timeout=15)
         if res.returncode != 0:
             raise RuntimeError(
                 f"openssl req failed: {(res.stderr or res.stdout or '').strip()}"
             )
+        try:
+            os.chmod(key_path, 0o600)
+        except OSError:
+            pass
         return True
+
+    @staticmethod
+    def _build_tls_server_context(cert_path: Path, key_path: Path) -> ssl.SSLContext:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        try:
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        except Exception:
+            pass
+        ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+        return ctx
 
     def _ensure_dashboard_ssl_context(self, lan_ip: str = None):
         mode = str(_cfg.DASHBOARD_SSL_MODE or "auto").strip().lower()
@@ -356,25 +398,62 @@ class AdminTlsAuthMixin:
         raw_key = Path(_cfg.DASHBOARD_SSL_KEY or "certs/dashboard.key")
         cert_path = raw_cert if raw_cert.is_absolute() else (base_dir / raw_cert)
         key_path = raw_key if raw_key.is_absolute() else (base_dir / raw_key)
+        auto_gen = bool(_cfg.DASHBOARD_SSL_AUTO_SELF_SIGNED)
 
         try:
-            if not (cert_path.exists() and key_path.exists()):
-                if not _cfg.DASHBOARD_SSL_AUTO_SELF_SIGNED:
-                    raise FileNotFoundError(
-                        f"Dashboard SSL enabled (mode={mode}) but cert/key not found: {cert_path}, {key_path}"
+            has_pair = (
+                cert_path.is_file()
+                and key_path.is_file()
+                and cert_path.stat().st_size > 0
+                and key_path.stat().st_size > 0
+            )
+            if has_pair:
+                try:
+                    ctx = self._build_tls_server_context(cert_path, key_path)
+                    self.ssl_active = True
+                    self.ssl_cert_path = str(cert_path)
+                    return ctx
+                except Exception as load_exc:
+                    if not auto_gen:
+                        raise
+                    logging.warning(
+                        "DASHBOARD_SSL_REGENERATING_INVALID_CERT cert=%s key=%s detail=%s",
+                        cert_path,
+                        key_path,
+                        load_exc,
                     )
+
+            if not auto_gen:
+                raise FileNotFoundError(
+                    f"Dashboard SSL enabled (mode={mode}) but cert/key not found: {cert_path}, {key_path}"
+                )
+
+            try:
                 self._generate_self_signed_cert(cert_path, key_path, lan_ip=lan_ip)
+                ctx = self._build_tls_server_context(cert_path, key_path)
                 logging.info(
                     "DASHBOARD_SSL_SELF_SIGNED_GENERATED cert=%s key=%s",
                     cert_path,
                     key_path,
                 )
-
-            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
-            self.ssl_active = True
-            self.ssl_cert_path = str(cert_path)
-            return ctx
+                self.ssl_active = True
+                self.ssl_cert_path = str(cert_path)
+                return ctx
+            except Exception as primary_exc:
+                tmp_dir = Path(tempfile.gettempdir()) / "jboa_dashboard_certs"
+                tmp_cert = tmp_dir / f"dashboard_{int(self.port)}.crt"
+                tmp_key = tmp_dir / f"dashboard_{int(self.port)}.key"
+                logging.warning(
+                    "DASHBOARD_SSL_PRIMARY_CERT_WRITE_FAILED cert=%s detail=%s; falling back to %s",
+                    cert_path,
+                    primary_exc,
+                    tmp_cert,
+                )
+                self._generate_self_signed_cert(tmp_cert, tmp_key, lan_ip=lan_ip)
+                ctx = self._build_tls_server_context(tmp_cert, tmp_key)
+                self.ssl_active = True
+                self.ssl_cert_path = str(tmp_cert)
+                return ctx
         except Exception as exc:
             self.ssl_active = False
             self.ssl_cert_path = None

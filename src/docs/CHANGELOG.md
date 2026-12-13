@@ -17,6 +17,34 @@
 
 ---
 
+## `v0.1.177` — 2026-12-12
+
+- **Harden Dashboard TLS Certificate Loading & Self-Signed Recovery (`multiStreamRSI.py`, `lib/multistream/web/tls_auth.py`):**
+  - **Auto-Regenerate Corrupt/Mismatched Certs & Prevent Silent HTTP Fallback (`tls_auth.py`):** Updated `AdminTlsAuthMixin._ensure_dashboard_ssl_context()` and `_generate_self_signed_cert()` so existing empty/corrupt/mismatched `certs/dashboard.crt` & `dashboard.key` files are automatically regenerated when `[dashboard] ssl_auto_self_signed = true`, falls back to a writable temp runtime cert directory if `certs/` is unwritable, retries `openssl req` without `-addext` on older OpenSSL builds, and sets explicit `0600` key permissions + `TLSv1_2` minimum protocol — preventing silent HTTP-only fallbacks that cause `ERR_SSL_PROTOCOL_ERROR` on HTTPS dashboard requests (`:5001` / `:6001`). Zero changes to live trading/risk logic or `lib/parms.ini`.
+
+## `v0.1.176` — 2026-12-12
+
+- **Fix `FEATURE_CONFIG` Startup Logging `TypeError` (`multiStreamRSI.py`, `lib/multistream/config.py`):**
+  - **Root Cause & Fix:** Added the missing `primary_only=%s` placeholder inside `early_finalize=%s(min=%.1fs,quorum=%.0f%%,primary_only=%s)` in `lib/multistream/config.py` (`load_ini_config()`), restoring 107-for-107 alignment between `%` format specifiers and arguments so `EARLY_FINALIZE_PRIMARY_ONLY` no longer shifts every subsequent parameter by one slot and raises `TypeError: must be real number, not str` during `load_settings()` startup logging. Zero changes to live trading/risk logic or `lib/parms.ini`.
+
+## `v0.1.175` — 2026-12-11
+
+- **Clear Stale `Dynamic Exit Rules` Contracts Immediately After Position Close (`multiStreamRSI.py`, `lib/multistream/execution/seller.py`, `lib/multistream/execution/position_monitor.py`, `lib/multistream/web/admin_server.py`, `lib/multistream/templates/static/trade_modals.js`, `lib/multistream/templates/static/app.js`):**
+  - **Root Cause Fixed (`seller.py`, `position_monitor.py`):** When the last open option position closed, `OptionSeller._evaluate_and_sell_locked()` cleared `stop_loss_state_by_symbol` and `peak_profit_state_by_symbol` and returned early (`no_open_positions`) without clearing `dynamic_rules_state_by_symbol` or `first_seen_at_by_symbol`, and `_execute_sell_order()` did not pop `dynamic_rules_state_by_symbol` on sell submission. Additionally, `PositionMonitor.poll()` skipped calling `on_positions_callback` when `positions` became empty, so stale contracts remained shown under `Dynamic Exit Rules` (`1 live · 0 act`) after market close.
+  - **Backend & UI Reconciliation (`seller.py`, `admin_server.py`, `trade_modals.js`, `app.js`):** Added unified `_prune_stale_position_state()` cleanup across `_execute_sell_order()`, `evaluate_fast_pnl_exits()`, `_evaluate_and_sell_locked()`, and `PositionMonitor` empty/closed-position callbacks; filtered `/cli/status` `dynamic_rules_by_symbol` and watch maps against the latest broker position snapshot; and guarded `renderOptionSellerDynamicRulesCard()` so `0` broker positions never displays stale `live` contracts. Zero changes to live trading/risk logic or `lib/parms.ini`.
+
+## `v0.1.174` — 2026-12-11
+
+- **Accurate 5-Second Replay Gating, Full 1x Tick Stepping & `fast_history` Preservation (`multiStreamRSI.py`, `lib/multistream/templates/static/trade_modals.js`, `lib/multistream/trackers/history_tracker.py`, `lib/multistream/trackers/history_backfill.py`):**
+  - **Fix Misleading `5s` Mode on Single-Tick Trades (`trade_modals.js`):** Previously, having just `1` point in `fast_history` (`5s (1)`) triggered `fastPts.length > 0`, automatically switching Replay to `5s`, showing `5s TICKS`, prepending all 1m bars, and stepping 1-minute bars under `"Tick"` labels. Now `5s` mode requires at least `2` recorded `5s` ticks (`hasReplayable5s = fastPts.length >= 2`); contracts with `< 2` `5s` ticks cleanly stay on `1m` bars with the `5s` toggle disabled and explanatory tooltip.
+  - **True 1x Tick-by-Tick 5s Replay & Honest Prefix Labeling (`trade_modals.js`):** Raised the `1x` replay frame cap in `_computeDynExitReplayPace()` from `370` to `1500` frames so `1x` steps through every single recorded `5s` tick without skipping multi-tick strides, and tagged `1m` backfill prefix bars vs `fast_history` points (`isFastTick`) so replay labels each frame accurately (`Bar` vs `Tick`).
+  - **Closed-Trade `fast_history` Preservation (`history_tracker.py`, `history_backfill.py`):** Added `(contract, sold_at ±90s)` fallback matching in `record_sell()` and `_publish_closed_contracts()` so previously captured `fast_history` 5s ticks are never dropped if a trade is reconciled with a different `trade_id`. Zero changes to live trading/risk logic or `lib/parms.ini`.
+
+## `v0.1.173` — 2026-12-11
+
+- **Clearer Plain-English Tier 5 Stagnant P/L Range Wording (`multiStreamRSI.py`, `lib/multistream/templates/static/trade_modals.js`):**
+  - Replaced the cramped `-2.5% <= P/L <= +2.5%` mathematical inequality string on the **Tier 5 (`Stagnant / Dead-Money Time-Stop`)** rule card, hover summary, and Exit Details breakdown with plain-English phrasing (`AND P/L stayed flat between -2.5% and +2.5%`). Zero changes to live trading/risk logic or `lib/parms.ini`.
+
 ## `v0.1.172` — 2026-12-10
 
 - **Tracker Hub KPI Grid & Workspace Toolbar Alignment Fixes (`multiStreamRSI.py`, `lib/multistream/templates/dashboard.html`, `lib/multistream/templates/static/app.js`):**
