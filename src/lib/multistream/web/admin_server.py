@@ -63,9 +63,13 @@ from lib.multistream.parms_watcher import (
     save_parms_ini_with_secret_preservation,
 )
 from lib.multistream.time_utils import (
+    MARKET_TZ,
     MINUTE,
     UTC,
     display_tz_abbr,
+    extended_session,
+    regular_session,
+    session_bounds,
 )
 
 from lib.multistream.web.cli import (
@@ -759,21 +763,32 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 include_live_ticks=inc_live,
             )
             if inc_cand_logs:
-                rsi_low = float(_cfg.OPTION_CHAIN_RSI_LOW)
-                cand_syms = set()
-                for row in (snap.get("consolidated_symbols") or []):
-                    r_val = row.get("rsi")
-                    if r_val is not None and float(r_val) <= rsi_low and row.get("symbol"):
-                        cand_syms.add(str(row["symbol"]).strip().upper())
-                for row in (snap.get("instruments") or []):
-                    r_val = row.get("rsi")
-                    if r_val is not None and float(r_val) <= rsi_low and row.get("symbol"):
-                        cand_syms.add(str(row["symbol"]).strip().upper())
-                try:
-                    buy_res = read_latest_buy_decisions_by_symbol(symbols=cand_syms)
-                    snap["latest_buy_decisions"] = buy_res.get("entries") or {}
-                except Exception:
+                if not (snap.get("market_status") or {}).get("is_regular_open"):
                     snap["latest_buy_decisions"] = {}
+                else:
+                    rsi_low = float(_cfg.OPTION_CHAIN_RSI_LOW)
+                    cand_syms = set()
+                    for row in (snap.get("consolidated_symbols") or []):
+                        r_val = row.get("rsi")
+                        if r_val is not None and float(r_val) <= rsi_low and row.get("symbol"):
+                            cand_syms.add(str(row["symbol"]).strip().upper())
+                    for row in (snap.get("instruments") or []):
+                        r_val = row.get("rsi")
+                        if r_val is not None and float(r_val) <= rsi_low and row.get("symbol"):
+                            cand_syms.add(str(row["symbol"]).strip().upper())
+                    try:
+                        cand_start_epoch = _parse_option_log_bound_epoch(
+                            raw_ms=request.args.get("cand_start_ms"),
+                            raw_iso=request.args.get("cand_start"),
+                            is_stop=False,
+                        )
+                        buy_res = read_latest_buy_decisions_by_symbol(
+                            symbols=cand_syms,
+                            start_epoch=cand_start_epoch,
+                        )
+                        snap["latest_buy_decisions"] = buy_res.get("entries") or {}
+                    except Exception:
+                        snap["latest_buy_decisions"] = {}
             return jsonify(status="ok", run_id=_get_run_id(), **snap), 200
 
         @app.get("/api/kinematics/history")
@@ -796,6 +811,45 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 include_live_ticks=inc_live,
             )
             return jsonify(status="ok", run_id=_get_run_id(), **payload), 200
+
+        @app.get("/api/visualize-buy")
+        def get_visualize_buy():
+            try:
+                from lib.multistream.analytics.visualize_buy import (
+                    build_visualize_buy_payload,
+                )
+
+                symbol = str(request.args.get("symbol") or "").strip().upper()
+                if not symbol:
+                    return jsonify(status="error", message="Missing symbol parameter"), 400
+                try:
+                    raw_limit = request.args.get("limit", "240")
+                    hist_limit = max(2, min(_cfg.KINEMATICS_HISTORY_MAX_BARS, int(raw_limit)))
+                except (TypeError, ValueError):
+                    hist_limit = 240
+                inc_live = str(request.args.get("include_live_ticks") or "").strip().lower() in {
+                    "1", "true", "yes", "on", "5s"
+                }
+                target_date = str(request.args.get("date") or "").strip() or None
+                dates_only = str(request.args.get("dates_only") or "").strip().lower() in {
+                    "1", "true", "yes", "on"
+                }
+                reg = _get_provider_registry()
+                ob = (reg.get("OPTION_BUYER") or {}).get("router")
+                pm = (reg.get("POSITIONS_MONITOR") or {}).get("router")
+                payload = build_visualize_buy_payload(
+                    self.coordinator,
+                    symbol,
+                    history_limit=hist_limit,
+                    include_live_ticks=inc_live,
+                    option_buyer=ob,
+                    position_monitor=pm,
+                    target_date=target_date,
+                    dates_only=dates_only,
+                )
+                return jsonify(status="ok", run_id=_get_run_id(), **payload), 200
+            except Exception as exc:
+                return jsonify(status="error", message=str(exc)), 500
 
         @app.get("/api/minute-summaries")
         def get_minute_summaries():
@@ -921,8 +975,16 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 if raw_syms
                 else None
             )
+            start_epoch = _parse_option_log_bound_epoch(
+                raw_ms=request.args.get("start_ms"),
+                raw_iso=request.args.get("start"),
+                is_stop=False,
+            )
             try:
-                payload = read_latest_buy_decisions_by_symbol(symbols=syms)
+                payload = read_latest_buy_decisions_by_symbol(
+                    symbols=syms,
+                    start_epoch=start_epoch,
+                )
             except Exception as exc:
                 return jsonify(status="error", message=str(exc)), 500
             return jsonify(status="ok", run_id=_get_run_id(), **payload), 200
@@ -2092,6 +2154,12 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 "early_finalized_count": int(self.coordinator.early_finalized_count),
                 "last_finalize_latency_seconds": self.coordinator.last_finalize_latency_seconds,
                 "server_time_utc": datetime.now(UTC).isoformat(),
+                "market_status": {
+                    "is_regular_open": bool(regular_session(datetime.now(UTC))),
+                    "is_extended_open": bool(extended_session(datetime.now(UTC))),
+                    "is_trading_day": session_bounds(datetime.now(UTC).astimezone(MARKET_TZ).date()) is not None,
+                    "session_mode": str(_cfg.RSI_SESSION_MODE or "regular"),
+                },
                 "pending_queue_size": len(self.coordinator.pending),
                 "loaded_providers": [
                     k

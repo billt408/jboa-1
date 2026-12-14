@@ -100,7 +100,7 @@ async function fetchFindBestAnalysis(selectedItem) {
     }
     const isOpenReq = Boolean(selectedItem._is_open);
     if (pane) {
-        pane.innerHTML = `<div class="text-xs text-slate-400 text-center py-14 mono">${isOpenReq ? 'Scanning option chain captures, 1-minute history &amp; dynamic rules from buy to now...' : 'Scanning option chain captures &amp; 1-minute contract history between buy and sell...'}</div>`;
+        pane.innerHTML = `<div class="text-xs text-center py-14 mono temp-info-blink">${isOpenReq ? 'Scanning option chain captures, 1-minute history &amp; dynamic rules from buy to now...' : 'Scanning option chain captures &amp; 1-minute contract history between buy and sell...'}</div>`;
     }
     if (_findBestAbortCtrl) {
         try { _findBestAbortCtrl.abort(); } catch (_) {}
@@ -5218,7 +5218,7 @@ async function runAnalyzeDailyPnl() {
     }
     _setAnalyzeDayActionsBusy('Loading...');
     if (pane && (!Array.isArray(_analyzeDayLastDates) || _analyzeDayLastDates.length === 0)) {
-        pane.innerHTML = '<div class="text-xs text-slate-400 text-center py-14 mono">Loading Single-Day P/L history...</div>';
+        pane.innerHTML = '<div class="text-xs text-center py-14 mono temp-info-blink">Loading Single-Day P/L history...</div>';
     }
     if (_analyzeDayAbortCtrl) {
         try { _analyzeDayAbortCtrl.abort(); } catch (_) {}
@@ -5716,7 +5716,7 @@ async function runAnalyzeBuy(explicitFrom, explicitTo) {
     if (badge) badge.textContent = scopeLabel;
     _setAnalyzeDayActionsBusy('Scanning...');
     if (pane) {
-        pane.innerHTML = `<div class="text-xs text-slate-400 text-center py-14 mono">Scanning <strong class="text-sky-300">logs/minute-summary-*.jsonl</strong> bars &amp; evaluating buy-side entry gates for <strong class="text-amber-300">${escSvg(scopeLabel)}</strong>...</div>`;
+        pane.innerHTML = `<div class="text-xs text-center py-14 mono temp-info-blink">Scanning <strong class="text-sky-300">logs/minute-summary-*.jsonl</strong> bars &amp; evaluating buy-side entry gates for <strong class="text-amber-300">${escSvg(scopeLabel)}</strong>...</div>`;
     }
     if (_analyzeDayAbortCtrl) {
         try { _analyzeDayAbortCtrl.abort(); } catch (_) {}
@@ -6535,7 +6535,7 @@ async function fetchStrikeAnalysis(forceRefresh = false) {
         btn.textContent = forceRefresh ? 'Analyzing...' : 'Loading...';
     }
     if (pane && (!latestStrikeAnalysis || forceRefresh)) {
-        pane.innerHTML = `<div class="text-xs text-slate-400 text-center py-12 mono">Scanning saved BUY option chains, linking trades &amp; fetching 1m option bars...</div>`;
+        pane.innerHTML = `<div class="text-xs text-center py-12 mono temp-info-blink">Scanning saved BUY option chains, linking trades &amp; fetching 1m option bars...</div>`;
     }
     if (_strikeAbortCtrl) {
         try { _strikeAbortCtrl.abort(); } catch (_) {}
@@ -6939,7 +6939,7 @@ function renderSafeMarkdown(mdText) {
                     `<div class="doc-mermaid-block my-3 rounded-xl border border-slate-800 bg-slate-950/90 overflow-hidden">` +
                     `<div class="px-3 py-1.5 bg-slate-900/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">` +
                     `<div class="flex items-center gap-2"><span class="text-[10px] mono uppercase tracking-wider text-indigo-300 font-semibold">MERMAID</span>` +
-                    `<span class="doc-mermaid-status text-[10px] mono text-slate-500">rendering diagram...</span></div>` +
+                    `<span class="doc-mermaid-status text-[10px] mono temp-info-blink">rendering diagram...</span></div>` +
                     `<div class="flex flex-wrap items-center gap-1">` +
                     `<div class="doc-mermaid-controls hidden items-center gap-1 mr-1">` +
                     `<button type="button" data-mermaid-zoom="out" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono leading-none transition whitespace-nowrap cursor-pointer" title="Zoom Out (-)">&minus;</button>` +
@@ -7482,7 +7482,7 @@ function renderDocsContent(anchorToScroll = '') {
 async function loadDocFile(docId, anchorToScroll = '') {
     const pane = document.getElementById('docsContentPane');
     if (pane) {
-        pane.innerHTML = `<div class="text-xs text-slate-400 text-center py-12 mono">Loading ${_docEsc(docId)}...</div>`;
+        pane.innerHTML = `<div class="text-xs text-center py-12 mono temp-info-blink">Loading ${_docEsc(docId)}...</div>`;
     }
     try {
         const res = await fetch(`/api/docs?file=${encodeURIComponent(docId)}`, { cache: 'no-store' });
@@ -7495,7 +7495,10 @@ async function loadDocFile(docId, anchorToScroll = '') {
         _docsActiveId = (data.file && data.file.id) || docId;
         _docsActiveContent = String(data.content || '');
         const sub = document.getElementById('docsRootSubtitle');
-        if (sub) sub.textContent = `Server docs directory: ${_docsRootPath}`;
+        if (sub) {
+            sub.classList.remove('temp-info-blink');
+            sub.textContent = `Server docs directory: ${_docsRootPath}`;
+        }
         renderDocsFileList();
         renderDocsContent(anchorToScroll);
     } catch (err) {
@@ -7513,6 +7516,11 @@ async function openDocsModal(initialDocId = '') {
 
 async function refreshDocsModal(preferredDocId = '') {
     const pane = document.getElementById('docsContentPane');
+    const subEl = document.getElementById('docsRootSubtitle');
+    if (subEl) {
+        subEl.classList.add('temp-info-blink');
+        subEl.textContent = 'Loading documentation directory...';
+    }
     try {
         const res = await fetch('/api/docs', { cache: 'no-store' });
         const data = await res.json();
@@ -7522,7 +7530,10 @@ async function refreshDocsModal(preferredDocId = '') {
         _docsFilesList = Array.isArray(data.files) ? data.files : [];
         _docsRootPath = data.docs_root || '';
         const sub = document.getElementById('docsRootSubtitle');
-        if (sub) sub.textContent = `Server docs directory: ${_docsRootPath || '(not found)'}`;
+        if (sub) {
+            sub.classList.remove('temp-info-blink');
+            sub.textContent = `Server docs directory: ${_docsRootPath || '(not found)'}`;
+        }
         renderDocsFileList();
         const targetId = preferredDocId || (_docsFilesList.some((f) => f.id === _docsActiveId) ? _docsActiveId : (_docsFilesList[0] ? _docsFilesList[0].id : ''));
         if (targetId) {
@@ -7533,6 +7544,7 @@ async function refreshDocsModal(preferredDocId = '') {
             renderDocsContent();
         }
     } catch (err) {
+        if (subEl) subEl.classList.remove('temp-info-blink');
         if (pane) {
             pane.innerHTML = `<div class="text-xs text-rose-300 text-center py-12 mono">Unable to fetch documentation catalog: ${_docEsc(err.message || err)}</div>`;
         }

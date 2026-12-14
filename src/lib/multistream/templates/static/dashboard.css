@@ -323,3 +323,44 @@ html.dark .focus\:border-emerald-400:focus {
 .ws-exec-block-amber:hover {
     box-shadow: inset 0 0 0 1.5px rgba(253, 230, 138, 0.78), inset 0 0 24px rgba(245, 158, 11, 0.16);
 }
+
+/* Slow blink + standard color rotation for temporary informational/loading messages */
+@keyframes tempInfoBlinkColorRotate {
+    0%, 100% {
+        opacity: 1;
+        color: #38bdf8;
+    }
+    12% {
+        opacity: 0.38;
+        color: #38bdf8;
+    }
+    25% {
+        opacity: 1;
+        color: #34d399;
+    }
+    37% {
+        opacity: 0.38;
+        color: #34d399;
+    }
+    50% {
+        opacity: 1;
+        color: #fbbf24;
+    }
+    62% {
+        opacity: 0.38;
+        color: #fbbf24;
+    }
+    75% {
+        opacity: 1;
+        color: #818cf8;
+    }
+    87% {
+        opacity: 0.38;
+        color: #f472b6;
+    }
+}
+.temp-info-blink {
+    animation: tempInfoBlinkColorRotate 7.5s ease-in-out infinite;
+    font-weight: 500;
+}
+

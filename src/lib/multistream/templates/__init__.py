@@ -13,6 +13,7 @@ ALLOWED_STATIC_ASSETS: dict[str, str] = {
     "charts.js": "application/javascript; charset=utf-8",
     "trade_modals.js": "application/javascript; charset=utf-8",
     "analytics_modals.js": "application/javascript; charset=utf-8",
+    "visualize_buy.js": "application/javascript; charset=utf-8",
 }
 
 

@@ -36,14 +36,18 @@ from lib.multistream.occ_utils import (
     _parse_occ_contract,
 )
 from lib.multistream.time_utils import (
+    MARKET_TZ,
     MINUTE,
     UTC,
     _opt_parse_utc,
     as_display_tz,
     as_utc,
     display_tz_abbr,
+    extended_session,
     format_display_iso,
     minute_utc,
+    regular_session,
+    session_bounds,
 )
 from lib.multistream.trackers import _hist_minute_utc
 
@@ -1268,6 +1272,9 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20, include_live_t
         int(v or 0) for v in (getattr(coordinator, "late_counts", {}) or {}).values()
     )
 
+    now_utc = datetime.now(UTC)
+    today_et = now_utc.astimezone(MARKET_TZ).date()
+
     return {
         "total_unique_symbols": len(consolidated_symbols),
         "total_provider_streams": len(records_flat),
@@ -1275,6 +1282,13 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20, include_live_t
         "configured_providers": configured_providers,
         "provider_coverage": provider_coverage,
         "total_late_records": total_late,
+        "market_status": {
+            "is_regular_open": bool(regular_session(now_utc)),
+            "is_extended_open": bool(extended_session(now_utc)),
+            "is_trading_day": session_bounds(today_et) is not None,
+            "session_mode": str(_cfg.RSI_SESSION_MODE or "regular"),
+            "checked_at_utc": now_utc.isoformat(),
+        },
         "smooth_config": {
             "method": _cfg.KINEMATICS_SMOOTH_METHOD,
             "period": _cfg.KINEMATICS_SMOOTH_PERIOD,

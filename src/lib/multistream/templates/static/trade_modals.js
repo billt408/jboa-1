@@ -316,10 +316,40 @@ function resetOptPanView(newContractKey = null) {
     }
 }
 
+function _applyOptionDrilldownHeaderShell(isBuyer) {
+    const tabBuyer = document.getElementById('tabOptBuyer');
+    const tabSeller = document.getElementById('tabOptSeller');
+    const modalDot = document.getElementById('optModalDot');
+    const modalTitle = document.getElementById('optModalTitle');
+    const listHeaderLabel = document.getElementById('optListHeaderLabel');
+    if (isBuyer) {
+        if (tabBuyer) tabBuyer.className = 'px-2.5 py-1 rounded-md transition bg-cyan-600 text-white';
+        if (tabSeller) tabSeller.className = 'px-2.5 py-1 rounded-md transition text-slate-400 hover:text-white';
+        if (modalDot) modalDot.className = 'w-2.5 h-2.5 rounded-full bg-indigo-400';
+        if (modalTitle) modalTitle.textContent = 'Option Buyer (1m Sync) — Open Contracts';
+        if (listHeaderLabel) listHeaderLabel.textContent = 'Select Open Contract';
+    } else {
+        if (tabSeller) tabSeller.className = 'px-2.5 py-1 rounded-md transition bg-amber-600 text-white';
+        if (tabBuyer) tabBuyer.className = 'px-2.5 py-1 rounded-md transition text-slate-400 hover:text-white';
+        if (modalDot) modalDot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400';
+        if (modalTitle) modalTitle.textContent = 'Option Seller (1m Sync) — Closed Contracts';
+        if (listHeaderLabel) listHeaderLabel.textContent = 'Select Closed Contract';
+    }
+}
+
 async function openOptionDrilldown(mode = 'buyer', focusContract = null) {
     const nextMode = mode === 'seller' ? 'seller' : 'buyer';
-    if (optionDrilldownMode !== nextMode) {
-        resetOptPanView();
+    if (window._optPanState) {
+        if (window._optPanState.dragState) window._optPanState.dragState.active = false;
+        window._optPanState.rangeDragging = false;
+    }
+    const modeChanged = optionDrilldownMode !== nextMode;
+    const focusChanged = Boolean(focusContract) && (
+        (nextMode === 'buyer' && selectedBuyerContract !== String(focusContract))
+        || (nextMode === 'seller' && selectedSellerTradeId !== String(focusContract))
+    );
+    if (modeChanged || focusChanged) {
+        resetOptPanView(focusContract ? `${nextMode}:${focusContract}` : null);
     }
     optionDrilldownMode = nextMode;
     if (focusContract && nextMode === 'buyer') {
@@ -329,7 +359,24 @@ async function openOptionDrilldown(mode = 'buyer', focusContract = null) {
     }
     const modal = document.getElementById('optionDrilldownModal');
     if (modal) modal.classList.remove('hidden');
-    await fetchOptionHistory();
+
+    if (latestOptionHistory) {
+        renderOptionDrilldown();
+    } else {
+        const isBuyer = nextMode === 'buyer';
+        _applyOptionDrilldownHeaderShell(isBuyer);
+        const listEl = document.getElementById('optContractList');
+        const detailEl = document.getElementById('optContractDetailPane');
+        if (listEl) {
+            listEl.innerHTML = `<div class="text-xs text-center py-8 temp-info-blink">Loading ${isBuyer ? 'open' : 'closed'} contracts...</div>`;
+            delete listEl.dataset.lastHtml;
+        }
+        if (detailEl) {
+            detailEl.innerHTML = `<div class="text-xs text-center py-12 temp-info-blink">Fetching ${isBuyer ? 'open position' : 'closed trade'} history from broker tracker...</div>`;
+            delete detailEl.dataset.lastHtml;
+        }
+    }
+    await fetchOptionHistory({ retry: true });
 }
 
 let _openActionMenuId = null;
@@ -441,10 +488,19 @@ function closeOptionDrilldown() {
 
 function switchOptionDrilldownMode(mode) {
     const nextMode = mode === 'seller' ? 'seller' : 'buyer';
+    if (window._optPanState) {
+        if (window._optPanState.dragState) window._optPanState.dragState.active = false;
+        window._optPanState.rangeDragging = false;
+    }
     if (optionDrilldownMode !== nextMode) {
         resetOptPanView();
     }
     optionDrilldownMode = nextMode;
+    if (!latestOptionHistory) {
+        _applyOptionDrilldownHeaderShell(nextMode === 'buyer');
+        fetchOptionHistory({ retry: true });
+        return;
+    }
     renderOptionDrilldown();
 }
 
@@ -661,7 +717,7 @@ async function fetchOptionLogDetails() {
     const pane = document.getElementById('optLogDetailsPane');
     const t = optionLogDetailsTarget;
     if (!pane || !t) return;
-    pane.innerHTML = `<div class="text-xs text-slate-400 text-center py-12 mono">Loading triggering BUY &amp; SELL log entries (±3 context rows) for ${escSvg(t.contract || t.symbol)}...</div>`;
+    pane.innerHTML = `<div class="text-xs text-center py-12 mono temp-info-blink">Loading triggering BUY &amp; SELL log entries (±3 context rows) for ${escSvg(t.contract || t.symbol)}...</div>`;
 
     if (_optLogDetailsAbortCtrl) {
         try { _optLogDetailsAbortCtrl.abort(); } catch (_) {}
@@ -970,7 +1026,7 @@ function closeOptionLogsModal() {
 async function fetchOptionLogs(resetScroll = false) {
     const logsEl = document.getElementById('optLogsPane');
     if (logsEl && !latestOptionLogs) {
-        logsEl.innerHTML = `<div class="text-xs text-slate-400 text-center py-12 mono">Retrieving buy &amp; sell analysis logs...</div>`;
+        logsEl.innerHTML = `<div class="text-xs text-center py-12 mono temp-info-blink">Retrieving buy &amp; sell analysis logs...</div>`;
     }
     if (_optionLogsAbortCtrl) {
         try { _optionLogsAbortCtrl.abort(); } catch (_) {}
@@ -1685,17 +1741,104 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
     }
 }
 
-async function fetchOptionHistory() {
-    try {
-        const res = await fetch('/api/option-history');
-        const data = await res.json();
-        if (res.ok && data && data.status === 'ok') {
-            latestOptionHistory = data;
-            renderOptionDrilldown();
-            if (typeof renderContractWorkspaceLedger === 'function') renderContractWorkspaceLedger();
+let _optHistoryReqSeq = 0;
+let _optHistoryInFlight = false;
+
+function _renderOptionHistoryLoadError(errMsg) {
+    const modal = document.getElementById('optionDrilldownModal');
+    const isModalVisible = modal && !modal.classList.contains('hidden');
+    if (isModalVisible && !latestOptionHistory) {
+        const isBuyer = optionDrilldownMode === 'buyer';
+        _applyOptionDrilldownHeaderShell(isBuyer);
+        const listEl = document.getElementById('optContractList');
+        const detailEl = document.getElementById('optContractDetailPane');
+        if (listEl) {
+            listEl.innerHTML = `
+                <div class="p-4 rounded-xl bg-rose-950/30 border border-rose-800/60 text-center space-y-2.5">
+                    <div class="text-xs font-semibold text-rose-300">Failed to load contracts</div>
+                    <p class="text-[11px] text-slate-400 mono break-words">${escSvg(errMsg || 'Request timed out or server returned an error.')}</p>
+                    <button type="button" onclick="fetchOptionHistory({ retry: true, forceUiRetry: true })" class="px-3 py-1 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/40 text-cyan-200 border border-cyan-500/40 text-xs font-semibold transition cursor-pointer">
+                        Retry
+                    </button>
+                </div>`;
+            delete listEl.dataset.lastHtml;
         }
+        if (detailEl) {
+            detailEl.innerHTML = `<div class="text-xs text-rose-300/90 text-center py-12 mono">Unable to load ${isBuyer ? 'open' : 'closed'} contracts (${escSvg(errMsg || 'network error')}). Click Retry on the left to reload.</div>`;
+            delete detailEl.dataset.lastHtml;
+        }
+    }
+    const ledgerBody = document.getElementById('wsContractLedgerBody');
+    if (ledgerBody && !latestOptionHistory) {
+        ledgerBody.innerHTML = `<div class="px-5 py-8 text-center text-xs text-rose-300 mono">Unable to load contracts (${escSvg(errMsg || 'network error')}). <button type="button" onclick="fetchOptionHistory({ retry: true, forceUiRetry: true })" class="ml-2 px-2.5 py-0.5 rounded bg-cyan-600/25 hover:bg-cyan-600/40 text-cyan-200 border border-cyan-500/40 font-semibold cursor-pointer">Retry</button></div>`;
+        delete ledgerBody.dataset.lastHtml;
+    }
+}
+
+async function fetchOptionHistory(opts = {}) {
+    const allowRetry = opts.retry !== false;
+    if (opts.forceUiRetry && !latestOptionHistory) {
+        const isBuyer = optionDrilldownMode === 'buyer';
+        const listEl = document.getElementById('optContractList');
+        if (listEl) {
+            listEl.innerHTML = `<div class="text-xs text-center py-8 temp-info-blink">Loading ${isBuyer ? 'open' : 'closed'} contracts...</div>`;
+            delete listEl.dataset.lastHtml;
+        }
+    }
+    const reqSeq = ++_optHistoryReqSeq;
+    _optHistoryInFlight = true;
+    const doFetchOnce = async () => {
+        const url = `/api/option-history?_ts=${Date.now()}`;
+        const res = typeof _fetchWithTimeout === 'function'
+            ? await _fetchWithTimeout(url, { cache: 'no-store' }, 15000)
+            : await fetch(url, { cache: 'no-store' });
+        const data = await res.json();
+        if (!res.ok || !data || data.status !== 'ok') {
+            throw new Error((data && data.message) || `HTTP ${res.status}`);
+        }
+        return data;
+    };
+    try {
+        let data = null;
+        let lastErr = null;
+        const maxAttempts = allowRetry ? 2 : 1;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+            try {
+                data = await doFetchOnce();
+                lastErr = null;
+                break;
+            } catch (attemptErr) {
+                lastErr = attemptErr;
+                if (attempt + 1 < maxAttempts) {
+                    await new Promise((r) => setTimeout(r, 350));
+                }
+            }
+        }
+        if (lastErr) throw lastErr;
+        if (reqSeq < _optHistoryReqSeq && latestOptionHistory) {
+            return latestOptionHistory;
+        }
+        latestOptionHistory = data;
+        const modal = document.getElementById('optionDrilldownModal');
+        if (modal && !modal.classList.contains('hidden')) {
+            renderOptionDrilldown();
+        }
+        if (typeof renderContractWorkspaceLedger === 'function') renderContractWorkspaceLedger();
+        if (typeof renderDynamicExitRulesModal === 'function') {
+            const dynExitModal = document.getElementById('dynamicExitRulesModal');
+            if (dynExitModal && !dynExitModal.classList.contains('hidden')) {
+                renderDynamicExitRulesModal();
+            }
+        }
+        return data;
     } catch (err) {
         console.error('Option history fetch error:', err);
+        _renderOptionHistoryLoadError(err && err.message ? err.message : 'Request failed');
+        return null;
+    } finally {
+        if (reqSeq === _optHistoryReqSeq) {
+            _optHistoryInFlight = false;
+        }
     }
 }
 
@@ -2355,7 +2498,7 @@ function renderOptionDrilldown() {
         <div class="rounded-xl border border-slate-800/80 bg-slate-950/50 overflow-hidden">
             <div class="px-3.5 py-2 bg-slate-950/80 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 <span>Minute-by-Minute History (${allChartPts.length} bars · ${pts.length}m hold${prePts.length ? ` · ${prePts.length}m pre-entry` : ''})</span>
-                <span id="optLedgerLogStatus" class="font-normal text-slate-400 normal-case mono text-[10px]">${escSvg(ledgerLogStatusText)}</span>
+                <span id="optLedgerLogStatus" class="font-normal normal-case mono text-[10px] ${cachedLedgerLogs ? 'text-slate-400' : 'temp-info-blink'}">${escSvg(ledgerLogStatusText)}</span>
             </div>
             <div id="optLedgerScrollContainer" class="max-h-72 overflow-auto">
                 <table class="w-full text-left text-[10.5px] mono border-collapse">
@@ -2847,6 +2990,8 @@ async function fetchOptionLedgerLogsForItem(selectedItem, allChartPts, renderKey
         if (!res.ok || !data || data.status !== 'ok') {
             const stEl = document.getElementById('optLedgerLogStatus');
             if (stEl && window._optLedgerActiveRenderKey === renderKey) {
+                stEl.classList.remove('temp-info-blink');
+                stEl.classList.add('text-slate-400');
                 stEl.textContent = 'Logs unavailable · Newest First';
             }
             return;
@@ -2872,12 +3017,16 @@ async function fetchOptionLedgerLogsForItem(selectedItem, allChartPts, renderKey
             }
         }
         if (stEl) {
+            stEl.classList.remove('temp-info-blink');
+            stEl.classList.add('text-slate-400');
             stEl.textContent = _fmtLedgerLogStatusLabel(entries, allChartPts, selectedItem);
         }
     } catch (err) {
         if (err && err.name === 'AbortError') return;
         const stEl = document.getElementById('optLedgerLogStatus');
         if (stEl && window._optLedgerActiveRenderKey === renderKey) {
+            stEl.classList.remove('temp-info-blink');
+            stEl.classList.add('text-slate-400');
             stEl.textContent = 'Newest First';
         }
     }
@@ -3422,7 +3571,7 @@ function renderContractParmsModal() {
                 <div class="rounded-xl border border-indigo-500/40 bg-indigo-950/20 overflow-hidden">
                     <div class="px-3.5 py-2 bg-indigo-950/40 border-b border-indigo-500/30 flex items-center justify-between gap-2 mono">
                         <span class="font-bold text-indigo-200">${allDiffs.length} Parameter${allDiffs.length === 1 ? '' : 's'} Changed Since Trade (At-Trade &rarr; Active Live)</span>
-                        ${tradeSnapEntry && tradeSnapEntry.status === 'loading' ? '<span class="text-[10px] text-slate-400">Loading full snapshot...</span>' : ''}
+                        ${tradeSnapEntry && tradeSnapEntry.status === 'loading' ? '<span class="text-[10px] temp-info-blink">Loading full snapshot...</span>' : ''}
                     </div>
                     <div class="max-h-48 overflow-y-auto">
                         <table class="w-full text-left text-[11px] mono">
@@ -3483,7 +3632,7 @@ function renderContractParmsModal() {
                 <pre class="p-3.5 text-[11px] mono text-slate-200 overflow-x-auto max-h-[45vh] leading-relaxed">${escSvg(iniText)}</pre>
             </div>
         `
-        : `<div class="text-slate-400 text-center py-8 mono">${tradeSnapEntry && tradeSnapEntry.status === 'loading' ? 'Loading full redacted parms.ini...' : 'Full redacted parms.ini file is unavailable for this contract.'}</div>`;
+        : `<div class="text-center py-8 mono ${tradeSnapEntry && tradeSnapEntry.status === 'loading' ? 'temp-info-blink' : 'text-slate-400'}">${tradeSnapEntry && tradeSnapEntry.status === 'loading' ? 'Loading full redacted parms.ini...' : 'Full redacted parms.ini file is unavailable for this contract.'}</div>`;
 
     body.innerHTML = `
         <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-950/75 border border-slate-800 mono text-[11px]">
@@ -3540,7 +3689,9 @@ function selectDynamicExitMapTarget(val) {
 
 function setDynamicExitMapResolution(mode) {
     const req = mode === '5s' ? '5s' : '1m';
-    const selObj = _findSelectedDynExitContract ? _findSelectedDynExitContract() : null;
+    const opts = _buildDynExitTargetOptions();
+    const activeOpt = _resolveDynExitOption(opts, _dynExitMapSelectedTarget);
+    const selObj = activeOpt ? activeOpt.item : null;
     const fastLen = (selObj && Array.isArray(selObj.fast_history)) ? selObj.fast_history.length : 0;
     const next = (req === '5s' && selObj && fastLen < 2) ? '1m' : req;
     if (_dynExitMapResolution === next) return;
@@ -7312,7 +7463,7 @@ function _renderClosingRulePopup(ctx, matchedSellLog = null, logLookupStatus = '
     });
 
     const logStatusHtml = logLookupStatus === 'loading'
-        ? `<span class="text-[10px] mono text-slate-300">Checking option_seller log files...</span>`
+        ? `<span class="text-[10px] mono temp-info-blink">Checking option_seller log files...</span>`
         : (matchedSellLog
             ? `<span class="text-[10px] mono text-emerald-300">Matched OptionSeller execution log</span>`
             : `<span class="text-[10px] mono text-slate-500">${escSvg(logLookupLabel || 'From recorded contract history')}</span>`);

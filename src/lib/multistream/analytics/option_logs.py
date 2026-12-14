@@ -912,8 +912,17 @@ def _extract_buy_log_symbol(rec: dict) -> str:
 def read_latest_buy_decisions_by_symbol(
     symbols=None,
     limit_per_file: int = 50000,
+    start_epoch: float = None,
 ):
-    """Return the newest cached option_buyer log record keyed by underlying symbol."""
+    """Return the newest today/realtime cached option_buyer log record keyed by underlying symbol."""
+    if start_epoch is None:
+        disp_tz = getattr(_cfg, "DISPLAY_TZ", timezone.utc)
+        now_disp = datetime.now(disp_tz)
+        start_epoch = now_disp.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    else:
+        start_epoch = float(start_epoch)
+    mtime_cutoff = start_epoch - 60.0
+
     tx_tag = str(_cfg.OPTION_TRANSACTION_PROVIDER or "alpaca").strip().upper() or "ALPACA"
     buyer_candidates = _list_provider_option_log_files_with_mtime(
         "option_buyer", f"{tx_tag}-OPTION_BUYER-"
@@ -927,24 +936,30 @@ def read_latest_buy_decisions_by_symbol(
     if target_syms is not None and len(target_syms) == 0:
         return {
             "provider": tx_tag,
+            "start_epoch": start_epoch,
             "buyer_log_files": [p.name for p, _m in buyer_candidates],
             "entries": {},
         }
 
     latest_by_sym = {}
     active_files = []
-    for file_idx, (path, _file_mtime) in enumerate(reversed(buyer_candidates)):
+    for file_idx, (path, file_mtime) in enumerate(reversed(buyer_candidates)):
+        if file_mtime < mtime_cutoff:
+            continue
         records = _load_cached_option_log_file(path, "BUY", per_file_cap)
         if not records:
             continue
         active_files.append(path)
         for rec in records:
+            row_epoch = rec["_epoch"]
+            if row_epoch <= 0.0 or row_epoch < start_epoch:
+                continue
             sym = _extract_buy_log_symbol(rec)
             if not sym:
                 continue
             if target_syms is not None and sym not in target_syms:
                 continue
-            rank = (rec["_epoch"], file_idx, rec["_line_seq"])
+            rank = (row_epoch, file_idx, rec["_line_seq"])
             prev = latest_by_sym.get(sym)
             if prev is None or rank > prev[0]:
                 latest_by_sym[sym] = (rank, rec)
@@ -955,6 +970,7 @@ def read_latest_buy_decisions_by_symbol(
     }
     return {
         "provider": tx_tag,
+        "start_epoch": start_epoch,
         "buyer_log_files": [p.name for p in reversed(active_files)],
         "entries": exported,
     }
