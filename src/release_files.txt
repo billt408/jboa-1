@@ -7,6 +7,40 @@
 #   [vX.Y.Z] YYYY-MM-DD
 #   relative/path/to/file
 
+[v0.1.194] 2026-12-14
+multiStreamRSI.py
+lib/multistream/analytics/visualize_buy.py
+sh/download_release.sh
+docs/CHANGELOG.md
+release_files.txt
+
+[v0.1.193] 2026-12-14
+multiStreamRSI.py
+lib/parms.ini
+lib/multistream/config.py
+lib/multistream/parms_watcher.py
+lib/multistream/parms_snapshots.py
+lib/multistream/trackers/market_trackers.py
+lib/multistream/execution/buyer.py
+lib/multistream/web/admin_server.py
+lib/multistream/templates/dashboard.html
+lib/multistream/templates/static/app.js
+lib/multistream/analytics/visualize_buy.py
+lib/multistream/templates/static/visualize_buy.js
+docs/CHANGELOG.md
+docs/CONFIGURATION_AND_API_REFERENCE.md
+docs/FRONTEND_DASHBOARD.md
+docs/OPTION_BUYER_GUIDE.md
+release_files.txt
+
+[v0.1.192] 2026-12-14
+multiStreamRSI.py
+lib/multistream/analytics/option_logs.py
+lib/multistream/analytics/kinematics_snapshot.py
+lib/multistream/analytics/visualize_buy.py
+lib/multistream/templates/static/visualize_buy.js
+docs/CHANGELOG.md
+
 [v0.1.191] 2026-12-14
 multiStreamRSI.py
 lib/multistream/templates/static/trade_modals.js

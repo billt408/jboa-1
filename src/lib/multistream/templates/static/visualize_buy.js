@@ -29,6 +29,12 @@
         chartCols: [],
         chartSvgW: 840,
         buyNowBanner: null,
+        viewInFlight: false,
+        datesReqSeq: 0,
+        viewReqSeq: 0,
+        datesAbortCtrl: null,
+        viewAbortCtrl: null,
+        viewCache: {},
     };
 
     function _localTodayIso() {
@@ -170,6 +176,7 @@
                                     <span>Visualize Buy &amp; Active parms.ini Map</span>
                                     <span id="vizBuyModeBadge" class="inline-flex items-center px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 text-[10px] mono font-semibold uppercase tracking-wide whitespace-nowrap">--</span>
                                     <span id="vizBuyNasdaqChip" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>QQQ --</span></span>
+                                    <span id="vizBuyNasdaqOpenChip" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="NASDAQ Intraday Open / Gap-Fade tracker vs today's 09:30 ET open"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>vs Open --</span></span>
                                 </h3>
                                 <p id="vizBuySubtitle" class="text-[11px] text-slate-400">Minute-by-minute [option_buyer] parms.ini map, enabled status, gate proximity &amp; Inspect kinematics</p>
                             </div>
@@ -240,6 +247,7 @@
         }
 
         const nqChip = document.getElementById('vizBuyNasdaqChip');
+        const nqOpenChip = document.getElementById('vizBuyNasdaqOpenChip');
         const nq = (p && p.nasdaq_market) || (typeof latestStatus !== 'undefined' && latestStatus ? latestStatus.nasdaq_market : null);
         if (nqChip) {
             const sym = (cfg.nasdaq_symbol || (nq && nq.symbol) || 'QQQ');
@@ -253,6 +261,24 @@
             const gateNote = cfg.nasdaq_must_be_positive ? ' · GATE' : '';
             nqChip.className = `inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap ${boxCls}`;
             nqChip.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${dotCls} shrink-0"></span><span>${_esc(sym)} ${cur !== null ? _px(cur) : '--'}${dp !== null ? ` (${dp >= 0 ? '+' : ''}${dp.toFixed(2)}%)` : ''}${gateNote}</span>`;
+        }
+        if (nqOpenChip) {
+            const sym = (cfg.nasdaq_symbol || (nq && nq.symbol) || 'QQQ');
+            const openPx = nq ? _num(nq.open_price) : null;
+            const cur = nq ? _num(nq.current_price) : null;
+            let odp = nq ? _num(nq.open_diff_pct) : null;
+            if (odp === null && openPx !== null && openPx > 0 && cur !== null) {
+                odp = ((cur - openPx) / openPx) * 100.0;
+            }
+            const isAboveOpen = odp !== null ? odp > 0 : (nq && typeof nq.is_above_open === 'boolean' ? nq.is_above_open : null);
+            const oDotCls = isAboveOpen === true ? 'bg-emerald-400' : (isAboveOpen === false ? 'bg-rose-400' : 'bg-slate-400');
+            const oBoxCls = cfg.nasdaq_must_be_above_open
+                ? (isAboveOpen === true ? 'bg-emerald-500/15 text-emerald-200 border-emerald-500/40' : 'bg-rose-500/15 text-rose-200 border-rose-500/40')
+                : 'bg-slate-800/85 text-slate-300 border-slate-600/75';
+            const oGateNote = cfg.nasdaq_must_be_above_open ? ' · OPEN GATE' : '';
+            nqOpenChip.className = `inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap ${oBoxCls}`;
+            nqOpenChip.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${oDotCls} shrink-0"></span><span>vs Open ${openPx !== null ? _px(openPx) : '--'}${odp !== null ? ` (${odp >= 0 ? '+' : ''}${odp.toFixed(2)}%)` : ''}${oGateNote}</span>`;
+            nqOpenChip.title = `NASDAQ Intraday Open / Gap-Fade (${sym}) | 09:30 Open: ${openPx !== null ? _px(openPx) : '--'} | Current: ${cur !== null ? _px(cur) : '--'} | nasdaq_must_be_above_open=${Boolean(cfg.nasdaq_must_be_above_open)}`;
         }
 
         const sel = document.getElementById('vizBuySymbolSelect');
@@ -717,7 +743,7 @@
         const active = Number(bar.total_enabled ?? 0);
         const dis = Number(bar.disabled_count ?? 0);
         const na = Number(bar.na_count ?? 0);
-        const tot = Number(bar.total_gates ?? (active + dis + na)) || 8;
+        const tot = Number(bar.total_gates ?? (active + dis + na)) || 9;
         const extras = [];
         if (dis > 0) extras.push(`${dis} off`);
         if (na > 0) extras.push(`${na} N/A`);
@@ -820,7 +846,7 @@
             actualSummary: g30.actual ? `30D ${g30.actual}` : '--',
         });
 
-        // GATE 6: NASDAQ Direction Gate
+        // GATE 6: NASDAQ Direction Gate (vs Prev Close)
         const gNq = g.nasdaq || { enabled: cfg.nasdaq_must_be_positive, status: cfg.nasdaq_must_be_positive ? 'N/A' : 'DISABLED', proximity_pct: 100, detail: '' };
         cards.push({
             id: 'nasdaq',
@@ -834,7 +860,21 @@
             actualSummary: gNq.actual || (nqMarket && _num(nqMarket.diff_pct) !== null ? `${_num(nqMarket.diff_pct) >= 0 ? '+' : ''}${_num(nqMarket.diff_pct).toFixed(2)}%` : '--'),
         });
 
-        // GATE 7: Portfolio, Exposure & Cooldown
+        // GATE 7: NASDAQ Intraday Open / Gap-Fade Gate (vs 09:30 ET Open)
+        const gNqOpen = g.nasdaq_open || { enabled: cfg.nasdaq_must_be_above_open, status: cfg.nasdaq_must_be_above_open ? 'N/A' : 'DISABLED', proximity_pct: 100, detail: '' };
+        cards.push({
+            id: 'nasdaq_open',
+            code: 'GATE 7',
+            title: `NASDAQ Intraday Open / Gap-Fade (${cfg.nasdaq_symbol || 'QQQ'} > 09:30 Open)`,
+            enabled: gNqOpen.enabled,
+            status: gNqOpen.status,
+            proximity: gNqOpen.proximity_pct,
+            cadence: gNqOpen.enabled ? '15s + 1m' : 'OFF (tracked)',
+            detail: `${_pTag('nasdaq_must_be_above_open', cfg.nasdaq_must_be_above_open)} · ${_pTag('nasdaq_symbol', cfg.nasdaq_symbol)}<div class="text-[10px] text-slate-300 mt-0.5">${_esc(gNqOpen.detail || '')}</div>`,
+            actualSummary: gNqOpen.actual || (nqMarket && _num(nqMarket.open_diff_pct) !== null ? `${_num(nqMarket.open_diff_pct) >= 0 ? '+' : ''}${_num(nqMarket.open_diff_pct).toFixed(2)}%` : '--'),
+        });
+
+        // GATE 8: Portfolio, Exposure & Cooldown
         const openN = Number(portfolio.open_option_count || 0);
         const maxOpen = Number(cfg.max_open_contracts || 1);
         const cdRem = Number(portfolio.cooldown_remaining_sec || 0);
@@ -852,7 +892,7 @@
         const cdText = cdRem > 0 ? `${Math.ceil(cdRem / 60)}m ${cdRem % 60}s left` : 'ready';
         cards.push({
             id: 'portfolio',
-            code: 'GATE 7',
+            code: 'GATE 8',
             title: 'Portfolio Caps, Cooldown & Order Sizing',
             enabled: gPort.enabled !== false,
             status: gPort.status,
@@ -862,7 +902,7 @@
             actualSummary: gPort.actual || (dupBlocked ? 'HELD' : `${openN}/${maxOpen} open`),
         });
 
-        // GATE 8: Contract Selection, Spread & Liquidity
+        // GATE 9: Contract Selection, Spread & Liquidity
         const cc = portfolio.cached_contract;
         const spreadPct = cc ? _num(cc.spread_pct) : null;
         const maxSpr = Number(cfg.max_spread_pct || 0);
@@ -881,7 +921,7 @@
         const volEn = (cfg.contract_min_volume || 0) > 0;
         cards.push({
             id: 'contract_sel',
-            code: 'GATE 8',
+            code: 'GATE 9',
             title: 'Option Strike Selection, Spread & Liquidity',
             enabled: gCont.enabled !== false,
             status: gCont.status,
@@ -991,8 +1031,9 @@
             ['projection', 'G4 Projection'],
             ['rsi_30d', 'G5 30D RSI'],
             ['nasdaq', 'G6 NASDAQ'],
-            ['portfolio', 'G7 Portfolio'],
-            ['contract_sel', 'G8 Contract'],
+            ['nasdaq_open', 'G7 NQ Open'],
+            ['portfolio', 'G8 Portfolio'],
+            ['contract_sel', 'G9 Contract'],
         ];
         return rows.map(({ b, idx }) => {
             const isSel = state.pinnedBarIdx === idx || (state.pinnedBarIdx === null && state.hoverBarIdx === idx);
@@ -1036,6 +1077,11 @@
                 const st = g.nasdaq.status;
                 const cCls = st === 'PASS' ? 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10' : (st === 'CLOSE' ? 'text-amber-200 border-amber-400/50 bg-amber-500/15' : 'text-rose-300 border-rose-500/40 bg-rose-500/10');
                 chips.push(`<span class="px-1 py-0.2 rounded border text-[9px] ${cCls}">${_esc(cfg.nasdaq_symbol || 'QQQ')} ${st}</span>`);
+            }
+            if (g.nasdaq_open && g.nasdaq_open.enabled) {
+                const st = g.nasdaq_open.status;
+                const cCls = st === 'PASS' ? 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10' : (st === 'CLOSE' ? 'text-amber-200 border-amber-400/50 bg-amber-500/15' : 'text-rose-300 border-rose-500/40 bg-rose-500/10');
+                chips.push(`<span class="px-1 py-0.2 rounded border text-[9px] ${cCls}">vsOpen ${st}</span>`);
             }
 
             const vVal = _num(b.smoothed_velocity !== null && b.smoothed_velocity !== undefined ? b.smoothed_velocity : b.price_velocity);
@@ -1370,10 +1416,11 @@
         if ((cfg.oversold_lookback_minutes || 0) > 0) {
             notes.push({ cls: 'border-cyan-500/35 bg-cyan-950/20 text-cyan-100', html: `<strong>Bounce Lookback Active (<code>oversold_lookback_minutes=${cfg.oversold_lookback_minutes}</code>):</strong> Allows entry up to <code>bounce_rsi_max=${Number(cfg.bounce_rsi_max).toFixed(1)}</code> if a prior bar dipped &le; <code>rsi_low=${Number(cfg.rsi_low).toFixed(1)}</code> and velocity <code>v &gt; 0</code>.` });
         }
-        if (!cfg.rsi_30d_enabled || !cfg.nasdaq_must_be_positive) {
+        if (!cfg.rsi_30d_enabled || !cfg.nasdaq_must_be_positive || !cfg.nasdaq_must_be_above_open) {
             const offList = [
                 !cfg.rsi_30d_enabled ? 'rsi_30d_enabled=false' : null,
                 !cfg.nasdaq_must_be_positive ? 'nasdaq_must_be_positive=false' : null,
+                !cfg.nasdaq_must_be_above_open ? 'nasdaq_must_be_above_open=false' : null,
             ].filter(Boolean).join(', ');
             notes.push({ cls: 'border-slate-700 bg-slate-900/60 text-slate-300', html: `<strong>Informational Filters OFF (<code>${_esc(offList)}</code>):</strong> Values are still tracked and displayed live above, but do not block buys.` });
         }
@@ -1617,14 +1664,46 @@
         });
     }
 
+    function _vizCacheKey(sym, dateStr, cad) {
+        return `${String(sym || '').trim().toUpperCase()}|${String(dateStr || '').trim()}|${cad === '5s' ? '5s' : '1m'}`;
+    }
+
+    function _getCachedVizPayload(sym, dateStr, cad, maxAgeMs = 20000) {
+        const key = _vizCacheKey(sym, dateStr, cad);
+        const entry = state.viewCache && state.viewCache[key];
+        if (!entry || !entry.payload) return null;
+        if ((Date.now() - entry.ts) > maxAgeMs) return null;
+        return entry.payload;
+    }
+
+    function _storeCachedVizPayload(sym, dateStr, cad, payload) {
+        if (!payload || !state.viewCache) return;
+        const key = _vizCacheKey(sym, dateStr, cad);
+        state.viewCache[key] = { ts: Date.now(), payload };
+        const keys = Object.keys(state.viewCache);
+        if (keys.length > 24) {
+            delete state.viewCache[keys[0]];
+        }
+    }
+
     async function _fetchAvailableDates() {
         if (!state.isOpen || !state.symbol) return;
+        if (state.datesAbortCtrl) {
+            try { state.datesAbortCtrl.abort(); } catch (_) {}
+            state.datesAbortCtrl = null;
+        }
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        state.datesAbortCtrl = ctrl;
+        const reqSeq = ++state.datesReqSeq;
         state.datesLoading = true;
         _renderBody();
         try {
             const url = `/api/visualize-buy?symbol=${encodeURIComponent(state.symbol)}&dates_only=1&_ts=${Date.now()}`;
-            const resp = await fetch(url, { cache: 'no-store' });
+            const fetchOpts = { cache: 'no-store' };
+            if (ctrl) fetchOpts.signal = ctrl.signal;
+            const resp = await fetch(url, fetchOpts);
             const data = await resp.json();
+            if (reqSeq !== state.datesReqSeq || !state.isOpen) return;
             if (!resp.ok || !data || data.status !== 'ok') {
                 throw new Error((data && data.message) || `HTTP ${resp.status}`);
             }
@@ -1638,29 +1717,48 @@
                 state.payload = { nasdaq_market: data.nasdaq_market, buy_config: data.buy_config, available_symbols: data.available_symbols };
             }
         } catch (err) {
+            if (err && err.name === 'AbortError') return;
+            if (reqSeq !== state.datesReqSeq) return;
             state.error = String(err && err.message ? err.message : err);
         } finally {
-            state.datesLoading = false;
-            _syncHeaderChrome();
-            if (state.stage === 'date_prompt') {
-                _renderBody();
+            if (reqSeq === state.datesReqSeq) {
+                state.datesAbortCtrl = null;
+                state.datesLoading = false;
+                _syncHeaderChrome();
+                if (state.stage === 'date_prompt') {
+                    _renderBody();
+                }
             }
         }
     }
 
     async function _fetchVisualizeBuy(showLoader = false) {
         if (!state.isOpen || !state.symbol || state.stage !== 'view') return;
+        if (state.viewAbortCtrl) {
+            try { state.viewAbortCtrl.abort(); } catch (_) {}
+            state.viewAbortCtrl = null;
+        }
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        state.viewAbortCtrl = ctrl;
+        const reqSeq = ++state.viewReqSeq;
+        const reqSym = state.symbol;
+        const reqDate = state.selectedDate || '';
+        const reqCad = state.cadence;
+        state.viewInFlight = true;
         if (showLoader && (!state.payload || !Array.isArray(state.payload.history))) {
             state.loading = true;
             _renderBody();
         }
         try {
             const limit = Math.max(390, state.windowBars || 60);
-            const isToday = !state.selectedDate || !state.todayDate || state.selectedDate === state.todayDate;
-            const dateQ = state.selectedDate ? `&date=${encodeURIComponent(state.selectedDate)}` : '';
-            const url = `/api/visualize-buy?symbol=${encodeURIComponent(state.symbol)}&limit=${limit}&include_live_ticks=${(isToday && state.cadence === '5s') ? '1' : '0'}${dateQ}&_ts=${Date.now()}`;
-            const resp = await fetch(url, { cache: 'no-store' });
+            const isToday = !reqDate || !state.todayDate || reqDate === state.todayDate;
+            const dateQ = reqDate ? `&date=${encodeURIComponent(reqDate)}` : '';
+            const url = `/api/visualize-buy?symbol=${encodeURIComponent(reqSym)}&limit=${limit}&include_live_ticks=${(isToday && reqCad === '5s') ? '1' : '0'}${dateQ}&_ts=${Date.now()}`;
+            const fetchOpts = { cache: 'no-store' };
+            if (ctrl) fetchOpts.signal = ctrl.signal;
+            const resp = await fetch(url, fetchOpts);
             const data = await resp.json();
+            if (reqSeq !== state.viewReqSeq || !state.isOpen || state.stage !== 'view') return;
             if (!resp.ok || !data || data.status !== 'ok') {
                 throw new Error((data && data.message) || `HTTP ${resp.status}`);
             }
@@ -1668,13 +1766,20 @@
             state.todayDate = data.today_date || state.todayDate || _localTodayIso();
             state.selectedDate = data.selected_date || state.selectedDate || state.todayDate;
             if (Array.isArray(data.available_dates)) state.availableDates = data.available_dates;
+            _storeCachedVizPayload(reqSym, state.selectedDate || reqDate, reqCad, data);
             state.error = null;
         } catch (err) {
+            if (err && err.name === 'AbortError') return;
+            if (reqSeq !== state.viewReqSeq) return;
             state.error = String(err && err.message ? err.message : err);
         } finally {
-            state.loading = false;
-            _syncHeaderChrome();
-            _renderBody();
+            if (reqSeq === state.viewReqSeq) {
+                state.viewAbortCtrl = null;
+                state.viewInFlight = false;
+                state.loading = false;
+                _syncHeaderChrome();
+                _renderBody();
+            }
         }
     }
 
@@ -1690,7 +1795,7 @@
         _updateMinuteCountdown();
         state.tickTimer = setInterval(_updateMinuteCountdown, 1000);
         state.pollTimer = setInterval(() => {
-            if (state.isOpen && state.stage === 'view' && state.hoverBarIdx === null && state.pinnedBarIdx === null) {
+            if (state.isOpen && state.stage === 'view' && !state.viewInFlight && state.hoverBarIdx === null && state.pinnedBarIdx === null) {
                 _fetchVisualizeBuy(false);
             }
         }, 5000);
@@ -1699,6 +1804,9 @@
     window.openVisualizeBuyModal = function (symbol) {
         const cleanSym = String(symbol || (typeof selectedSymbol !== 'undefined' ? selectedSymbol : '') || '').trim().toUpperCase();
         const modal = _ensureModalDom();
+        if (state.datesAbortCtrl) { try { state.datesAbortCtrl.abort(); } catch (_) {} state.datesAbortCtrl = null; }
+        if (state.viewAbortCtrl) { try { state.viewAbortCtrl.abort(); } catch (_) {} state.viewAbortCtrl = null; }
+        state.viewInFlight = false;
         state.symbol = cleanSym;
         state.stage = 'date_prompt';
         state.selectedDate = '';
@@ -1723,10 +1831,15 @@
         const modal = document.getElementById('visualizeBuyModal');
         if (modal) modal.classList.add('hidden');
         state.isOpen = false;
+        state.viewInFlight = false;
+        if (state.datesAbortCtrl) { try { state.datesAbortCtrl.abort(); } catch (_) {} state.datesAbortCtrl = null; }
+        if (state.viewAbortCtrl) { try { state.viewAbortCtrl.abort(); } catch (_) {} state.viewAbortCtrl = null; }
         _stopTimers();
     };
 
     window._vizBuyOpenDatePrompt = function () {
+        if (state.viewAbortCtrl) { try { state.viewAbortCtrl.abort(); } catch (_) {} state.viewAbortCtrl = null; }
+        state.viewInFlight = false;
         state.stage = 'date_prompt';
         state.hoverBarIdx = null;
         state.pinnedBarIdx = null;
@@ -1741,11 +1854,13 @@
         state.stage = 'view';
         state.hoverBarIdx = null;
         state.pinnedBarIdx = null;
-        state.payload = null;
+        const cached = _getCachedVizPayload(state.symbol, cleanDate, state.cadence);
+        state.payload = cached || null;
         state.error = null;
         _syncHeaderChrome();
+        if (cached) _renderBody();
         _startTimers();
-        _fetchVisualizeBuy(true);
+        _fetchVisualizeBuy(!cached);
     };
 
     window._vizBuyConfirmDateFromInput = function () {
@@ -1760,17 +1875,34 @@
         state.symbol = s;
         state.hoverBarIdx = null;
         state.pinnedBarIdx = null;
-        state.payload = null;
+        state.error = null;
         if (state.stage === 'date_prompt') {
+            state.payload = null;
             _fetchAvailableDates();
         } else {
-            _fetchVisualizeBuy(true);
+            const cached = _getCachedVizPayload(s, state.selectedDate || state.todayDate, state.cadence);
+            state.payload = cached || null;
+            if (cached) {
+                _syncHeaderChrome();
+                _renderBody();
+            }
+            _fetchVisualizeBuy(!cached);
         }
     };
 
     window._vizBuySetCadence = function (cad) {
-        state.cadence = cad === '5s' ? '5s' : '1m';
-        _syncHeaderChrome();
+        const nextCad = cad === '5s' ? '5s' : '1m';
+        if (nextCad === state.cadence) return;
+        state.cadence = nextCad;
+        state.error = null;
+        const cached = _getCachedVizPayload(state.symbol, state.selectedDate || state.todayDate, nextCad);
+        if (cached) {
+            state.payload = cached;
+            _syncHeaderChrome();
+            _renderBody();
+        } else {
+            _syncHeaderChrome();
+        }
         _fetchVisualizeBuy(false);
     };
 

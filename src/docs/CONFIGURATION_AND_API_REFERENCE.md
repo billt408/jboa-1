@@ -69,6 +69,7 @@ flowchart LR
 | `timezone` | `DISPLAY_TIMEZONE` | String (`PST`, `EST`, `CST`, `MST`, `UTC`, or IANA string like `America/Los_Angeles`) | `PST` | Controls display timezone for dashboard charts, countdown labels, option-chain filenames, and chart PNG filenames. Internal market-session math and RSI cutoffs remain anchored to `America/New_York` (US/Eastern) and UTC. |
 | `owner` | `INSTANCE_OWNER` | String (e.g., `billt`, `jboa`) | `""` | Drives dashboard multi-instance color identity, browser tab prefix (`[owner - tx_provider]`), and header/panel chips. |
 | `nasdaq_must_be_positive` | `NASDAQ_MUST_BE_POSITIVE` | Bool | `false` | When `true`, `OptionBuyer` requires the tracked NASDAQ symbol's live price minus its previous trading day's close (`prev_close`, matching brokers/Yahoo/TradingView) to be strictly positive (`diff > 0`) before placing a buy order, logging `nasdaq_down(...)` on rejection. Even when `false`, the engine always collects `prev_close` and every 1-minute price during RTH, persisting snapshots to `logs/nasdaq/<SYMBOL>-<RUN_ID>.log` and `minute-summary-*.jsonl`. |
+| `nasdaq_must_be_above_open` | `NASDAQ_MUST_BE_ABOVE_OPEN` | Bool | `false` *(enabled `true` in `lib/parms.ini`)* | When `true`, `OptionBuyer` separately requires the tracked NASDAQ symbol's live price minus today's `09:30 ET` RTH opening price (`open_price`) to be strictly positive (`open_diff > 0`) before placing a buy order, logging `nasdaq_below_open(...)` on rejection to block gap-up intraday fades even when `QQQ > prev_close`. Today's RTH open and intraday delta are always collected and tracked separately across all dashboard panels. |
 | `nasdaq_symbol` | `NASDAQ_SYMBOL` | String (ticker) | `QQQ` | Ticker symbol tracked by `NasdaqMarketTracker` at the start of the trading day and every minute during regular market hours. Normalized to uppercase. |
 | `rsi_30d_enabled` | `RSI_30D_ENABLED` | Bool | `false` | When `true`, activates the `OptionBuyer` buy gate requiring strictly `rsi_30d > rsi_30d_min` before purchasing an option. Even when `false`, the engine always seeds 30-day daily Wilder RSI baselines, computes live `rsi_30d` alongside every 1-minute RSI update, persists `rsi_30d` in logs (`minute-summary-*.jsonl`, `option_buyer/*.log`, `option_seller/*.log`), and displays `30D RSI` across all dashboard panels. |
 | `rsi_30d_min` | `RSI_30D_MIN` | Float | `30.0` | Minimum 30-day Wilder RSI threshold required when `rsi_30d_enabled = true`; `OptionBuyer` requires strictly `rsi_30d > rsi_30d_min` and logs `rsi_30d_below_min(...)` or `rsi_30d_unavailable(...)` when blocked. |
@@ -289,6 +290,7 @@ flowchart LR
 timezone = PST
 owner = billt
 nasdaq_must_be_positive = false
+nasdaq_must_be_above_open = true
 nasdaq_symbol = QQQ
 rsi_30d_enabled = false
 rsi_30d_min = 30.0

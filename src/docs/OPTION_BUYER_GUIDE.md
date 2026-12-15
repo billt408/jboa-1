@@ -247,6 +247,7 @@ Designed for operators who want clean RSI oversold/bounce entries without requir
 Configured in `[general]` (always collected, logged, and displayed on the dashboard even when disabled as buy gates):
 
 * **`[general] nasdaq_must_be_positive`** (default `false`) & **`[general] nasdaq_symbol`** (default `QQQ`): When `true`, requires $(\text{current\_price} - \text{prev\_trading\_day\_close}) > 0$ on `nasdaq_symbol`. Blocks long CALL entries during red market sessions (`nasdaq_down(...)`).
+* **`[general] nasdaq_must_be_above_open`** (default `false` in code; `true` in `lib/parms.ini`): When `true`, separately requires $(\text{current\_price} - \text{today\_0930\_rth\_open}) > 0$ on `nasdaq_symbol`. Blocks long CALL entries during gap-up intraday fades (`nasdaq_below_open(...)`) even when `QQQ` remains positive relative to yesterday's close.
 * **`[general] rsi_30d_enabled`** (default `false`) & **`[general] rsi_30d_min`** (default `30.0`): When `true`, requires the symbol's 30-day daily Wilder RSI (blending prior daily closes with live intraday close) to be **strictly greater** than `rsi_30d_min` (`rsi_30d > rsi_30d_min`). Blocks buying falling-knife downtrends (`rsi_30d_below_min(...)`).
 
 ---
@@ -415,7 +416,8 @@ Upon broker acceptance of a live/paper/sandbox order:
 | Section & Parameter | Default | Effect on `OptionBuyer` |
 | :--- | :---: | :--- |
 | `[general] nasdaq_must_be_positive` | `false` | When `true`, blocks all buys unless `(current - prev_trading_day_close) > 0` on `nasdaq_symbol`. |
-| `[general] nasdaq_symbol` | `QQQ` | Reference index ETF tracked every minute for `nasdaq_must_be_positive`. |
+| `[general] nasdaq_must_be_above_open` | `false` *(`true` in `lib/parms.ini`)* | When `true`, blocks all buys unless `(current - today_0930_rth_open) > 0` on `nasdaq_symbol` (`nasdaq_below_open(...)`). |
+| `[general] nasdaq_symbol` | `QQQ` | Reference index ETF tracked every minute for `nasdaq_must_be_positive` and `nasdaq_must_be_above_open`. |
 | `[general] rsi_30d_enabled` | `false` | When `true`, blocks buys unless the symbol's 30-day daily RSI `> rsi_30d_min`. |
 | `[general] rsi_30d_min` | `30.0` | Strict lower bound on 30-day daily RSI when `rsi_30d_enabled = true`. |
 | `[general] options_only` | `true` | Major buy & sell gate: restricts `OptionBuyer` purchases (`options_only_non_option_contract`) and `OptionSeller` exits/peak-profit guards strictly to OCC option contracts. |

@@ -1464,11 +1464,12 @@ class OptionBuyer:
             self.last_eval_minute_utc = now.isoformat()
             self.last_status = "evaluating"
 
-        # Refresh NASDAQ market gate synchronously ONLY when nasdaq_must_be_positive is enabled;
-        # otherwise refresh in the background so entries never wait on an unused QQQ quote.
+        # Refresh NASDAQ market gate synchronously when either nasdaq_must_be_positive or
+        # nasdaq_must_be_above_open is enabled; otherwise refresh in the background so entries
+        # never wait on an unused QQQ quote.
         nq_tracker = getattr(self.coordinator, "nasdaq_tracker", None)
         if nq_tracker is not None:
-            if _cfg.NASDAQ_MUST_BE_POSITIVE:
+            if _cfg.NASDAQ_MUST_BE_POSITIVE or _cfg.NASDAQ_MUST_BE_ABOVE_OPEN:
                 try:
                     await nq_tracker.refresh_for_minute(target_minute)
                 except Exception as exc:
@@ -1668,6 +1669,11 @@ class OptionBuyer:
         if _cfg.NASDAQ_MUST_BE_POSITIVE:
             if nq_tracker is not None:
                 nq_gate_ok_global, _, _ = nq_tracker.evaluate_buy_gate()
+            else:
+                nq_gate_ok_global = False
+        if nq_gate_ok_global and _cfg.NASDAQ_MUST_BE_ABOVE_OPEN:
+            if nq_tracker is not None:
+                nq_gate_ok_global, _, _ = nq_tracker.evaluate_above_open_gate()
             else:
                 nq_gate_ok_global = False
 
@@ -1940,6 +1946,41 @@ class OptionBuyer:
                         nq_snap.get("prev_close") if nq_snap.get("prev_close") is not None else nq_snap.get("open_price"),
                         nq_snap.get("current_price"),
                         nq_snap.get("diff"),
+                        minute_key,
+                    )
+                    continue
+
+            # Ex-ante gate: NASDAQ must remain strictly above today's 09:30 ET open (blocks gap-up fades)
+            if _cfg.NASDAQ_MUST_BE_ABOVE_OPEN:
+                if nq_tracker is not None:
+                    nq_open_ok, nq_open_reason, nq_open_snap = nq_tracker.evaluate_above_open_gate()
+                else:
+                    nq_open_ok, nq_open_reason, nq_open_snap = (
+                        False,
+                        f"nasdaq_below_open({_cfg.NASDAQ_SYMBOL}_tracker_unavailable)",
+                        {"symbol": _cfg.NASDAQ_SYMBOL},
+                    )
+                if not nq_open_ok:
+                    if is_15s:
+                        self._15s_confirm_streak.pop(symbol, None)
+                    self._log_buy_analysis(
+                        minute_key,
+                        symbol,
+                        provider,
+                        entry,
+                        "REJECTED",
+                        nq_open_reason,
+                        cadence=cadence,
+                    )
+                    self.logger.info(
+                        "OPTION_BUY_SKIPPED symbol=%s reason=nasdaq_below_open detail=%s "
+                        "nasdaq_symbol=%s open_price=%s current=%s open_diff=%s minute=%s",
+                        symbol,
+                        nq_open_reason,
+                        nq_open_snap.get("symbol", _cfg.NASDAQ_SYMBOL),
+                        nq_open_snap.get("open_price"),
+                        nq_open_snap.get("current_price"),
+                        nq_open_snap.get("open_diff"),
                         minute_key,
                     )
                     continue

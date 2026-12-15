@@ -731,6 +731,9 @@ ANALYZE_DAY_ENABLED = os.getenv(
 NASDAQ_MUST_BE_POSITIVE = os.getenv(
     "NASDAQ_MUST_BE_POSITIVE", "false"
 ).strip().lower() in {"1", "true", "yes"}
+NASDAQ_MUST_BE_ABOVE_OPEN = os.getenv(
+    "NASDAQ_MUST_BE_ABOVE_OPEN", "false"
+).strip().lower() in {"1", "true", "yes"}
 NASDAQ_SYMBOL = os.getenv("NASDAQ_SYMBOL", "QQQ").strip().upper() or "QQQ"
 RSI_30D_ENABLED = os.getenv(
     "RSI_30D_ENABLED", "false"
@@ -917,7 +920,7 @@ def _provider_priority_score(provider):
 def _apply_ini_feature_settings(cfg):
     """Load [general], [market_signal_providers], [kinematics], [option_trading], [option_buyer], [option_seller], [chart_capture], [dashboard], [webhook], and [tastytrade_api] overrides from lib/parms.ini."""
     global DISPLAY_TIMEZONE_SETTING, DISPLAY_TZ, DISPLAY_TZ_IANA, INSTANCE_OWNER
-    global NASDAQ_MUST_BE_POSITIVE, NASDAQ_SYMBOL
+    global NASDAQ_MUST_BE_POSITIVE, NASDAQ_MUST_BE_ABOVE_OPEN, NASDAQ_SYMBOL
     global RSI_30D_ENABLED, RSI_30D_MIN, OPTIONS_ONLY, HIDE_LEGACY_MAIN_PNL
     global PROVIDER_PRIORITY
     global OPTION_CHAIN_PROVIDER, OPTION_TRANSACTION_PROVIDER
@@ -995,6 +998,9 @@ def _apply_ini_feature_settings(cfg):
     INSTANCE_OWNER = _ini_str(cfg, "general", "owner", "INSTANCE_OWNER", "").strip()
     NASDAQ_MUST_BE_POSITIVE = _ini_bool(
         cfg, "general", "nasdaq_must_be_positive", "NASDAQ_MUST_BE_POSITIVE", False
+    )
+    NASDAQ_MUST_BE_ABOVE_OPEN = _ini_bool(
+        cfg, "general", "nasdaq_must_be_above_open", "NASDAQ_MUST_BE_ABOVE_OPEN", False
     )
     NASDAQ_SYMBOL = (
         _ini_str(cfg, "general", "nasdaq_symbol", "NASDAQ_SYMBOL", "QQQ")
@@ -2410,7 +2416,7 @@ def _apply_ini_feature_settings(cfg):
         )
 
     logging.info(
-        "FEATURE_CONFIG owner=%s tz=%s(%s) options_only=%s nasdaq_pos=%s(%s) rsi_30d=%s(min>%.1f) rsi_session=%s warmup_sessions=%d alpaca_feed=%s "
+        "FEATURE_CONFIG owner=%s tz=%s(%s) options_only=%s nasdaq_pos=%s nasdaq_above_open=%s(%s) rsi_30d=%s(min>%.1f) rsi_session=%s warmup_sessions=%d alpaca_feed=%s "
         "opt_chain=%s opt_tx=%s tt_tx_env=%s chain_cd=%ds chain_pace=%.2fs chain_greeks=%s chain_max_strikes=%d "
         "dashboard=%s:%d webhook=%s:%d "
         "smooth=%s(%d) rsi_ob=%.1f rsi_os=%.1f history_max_bars=%d summary_delay=%.1fs early_finalize=%s(min=%.1fs,quorum=%.0f%%,primary_only=%s) opt_hist_bars=%d opt_pre_min=%d opt_poll_s=%ds(open=%ds) "
@@ -2428,6 +2434,7 @@ def _apply_ini_feature_settings(cfg):
         DISPLAY_TZ_IANA,
         OPTIONS_ONLY,
         NASDAQ_MUST_BE_POSITIVE,
+        NASDAQ_MUST_BE_ABOVE_OPEN,
         NASDAQ_SYMBOL,
         RSI_30D_ENABLED,
         RSI_30D_MIN,
@@ -2895,6 +2902,7 @@ _SYNCED_CONFIG_NAMES: tuple[str, ...] = (
     "KINEMATICS_SMOOTH_METHOD",
     "KINEMATICS_SMOOTH_PERIOD",
     "LOG_ROOT",
+    "NASDAQ_MUST_BE_ABOVE_OPEN",
     "NASDAQ_MUST_BE_POSITIVE",
     "NASDAQ_SYMBOL",
     "OPTIONS_ONLY",

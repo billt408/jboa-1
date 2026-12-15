@@ -139,6 +139,7 @@ def _build_active_trading_parms_dict() -> dict:
         "stagnant_exit_max_pnl_pct": round(float(_cfg.OPTION_SELL_STAGNANT_EXIT_MAX_PNL_PCT), 2),
         "stagnant_exit_require_nonpositive_velocity": bool(_cfg.OPTION_SELL_STAGNANT_EXIT_REQUIRE_NONPOSITIVE_VELOCITY),
         "nasdaq_must_be_positive": bool(_cfg.NASDAQ_MUST_BE_POSITIVE),
+        "nasdaq_must_be_above_open": bool(_cfg.NASDAQ_MUST_BE_ABOVE_OPEN),
         "rsi_30d_enabled": bool(_cfg.RSI_30D_ENABLED),
         "rsi_30d_min": round(float(_cfg.RSI_30D_MIN), 2),
         "smooth_method": str(_cfg.KINEMATICS_SMOOTH_METHOD),

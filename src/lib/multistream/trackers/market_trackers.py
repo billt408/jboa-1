@@ -471,6 +471,8 @@ class NasdaqMarketTracker:
 
     When [general] nasdaq_must_be_positive = true, OptionBuyer consults
     evaluate_buy_gate() so buys are only permitted when (current - prev_close) > 0.
+    When [general] nasdaq_must_be_above_open = true, OptionBuyer also consults
+    evaluate_above_open_gate() so buys are only permitted when (current - today_rth_open) > 0.
     """
 
     def __init__(self, symbol=None, credentials=None, coordinator=None):
@@ -622,12 +624,21 @@ class NasdaqMarketTracker:
             rth_points = []
             for h in hist:
                 c_val = h.get("close")
+                o_val = h.get("open")
                 m_dt = h.get("minute")
                 if c_val is None or not isinstance(m_dt, datetime):
                     continue
                 m_u = as_utc(m_dt)
                 if opening_utc <= m_u < closing_utc:
-                    rth_points.append((m_u, float(c_val), prov))
+                    o_px = None
+                    if o_val is not None:
+                        try:
+                            o_f = float(o_val)
+                            if math.isfinite(o_f) and o_f > 0.0:
+                                o_px = o_f
+                        except (TypeError, ValueError):
+                            o_px = None
+                    rth_points.append((m_u, float(c_val), prov, o_px))
             if rth_points:
                 candidates.append(rth_points)
                 break
@@ -635,15 +646,16 @@ class NasdaqMarketTracker:
             return None, None, None
         pts = candidates[0]
         if want_open:
-            first_m, first_c, prov = pts[0]
+            first_m, first_c, prov, first_o = pts[0]
             if first_m <= opening_utc + timedelta(minutes=2):
-                return first_c, first_m.isoformat(), f"coordinator_{prov.lower()}_rth_open"
+                open_px = first_o if first_o is not None else first_c
+                return open_px, first_m.isoformat(), f"coordinator_{prov.lower()}_rth_open"
             return None, None, None
         if target_min_utc is not None:
-            for m_u, c_val, prov in reversed(pts):
+            for m_u, c_val, prov, _ in reversed(pts):
                 if abs((m_u - target_min_utc).total_seconds()) <= 90.0:
                     return c_val, m_u.isoformat(), f"coordinator_{prov.lower()}"
-        last_m, last_c, prov = pts[-1]
+        last_m, last_c, prov, _ = pts[-1]
         return last_c, last_m.isoformat(), f"coordinator_{prov.lower()}"
 
     def _fetch_prev_close_yfinance(self, day, prev_day):
@@ -711,20 +723,6 @@ class NasdaqMarketTracker:
                     )
                     if snap_obj is None:
                         continue
-                    # Opportunistically capture today's RTH open if valid
-                    try:
-                        dbar = getattr(snap_obj, "daily_bar", None)
-                        d_ts = getattr(dbar, "timestamp", None) if dbar is not None else None
-                        o_val = getattr(dbar, "open", None) if dbar is not None else None
-                        if o_val is not None and self._daily_bar_date(d_ts) == day:
-                            o_px = float(o_val)
-                            if math.isfinite(o_px) and o_px > 0.0:
-                                with self._lock:
-                                    if self.open_price is None:
-                                        self.open_price = round(o_px, 4)
-                                        self.open_source = "alpaca_snapshot_open"
-                    except Exception:
-                        pass
                     pbar = getattr(snap_obj, "previous_daily_bar", None) or getattr(snap_obj, "prev_daily_bar", None)
                     if pbar is not None:
                         p_ts = getattr(pbar, "timestamp", None)
@@ -817,6 +815,185 @@ class NasdaqMarketTracker:
                                 return px, prev_day, f"tastytrade_{fld}"
             except Exception:
                 pass
+
+        return None, None, "unavailable"
+
+    def _fetch_today_rth_open_yfinance(self, day, opening_utc):
+        """Fetch today's official 09:30 ET RTH open price via yfinance (1m first bar -> 1d bar -> fast_info)."""
+        try:
+            import yfinance as yf
+
+            ticker = yf.Ticker(self.symbol)
+            try:
+                hist_1m = ticker.history(
+                    period="5d", interval="1m", auto_adjust=False, prepost=False, timeout=15
+                )
+                if hist_1m is not None and not hist_1m.empty:
+                    for idx_ts, row in hist_1m.iterrows():
+                        try:
+                            ts_dt = idx_ts.to_pydatetime() if hasattr(idx_ts, "to_pydatetime") else idx_ts
+                            ts_u = (
+                                as_utc(ts_dt)
+                                if ts_dt.tzinfo is not None
+                                else ts_dt.replace(tzinfo=MARKET_TZ).astimezone(UTC)
+                            )
+                            if ts_u < opening_utc or ts_u > opening_utc + timedelta(minutes=10):
+                                continue
+                            raw_o = row["Open"] if "Open" in row else row.get("Close")
+                            px = float(raw_o)
+                            if math.isfinite(px) and px > 0.0:
+                                return px, ts_u.isoformat(), "yfinance_1m_open"
+                        except Exception:
+                            continue
+            except Exception:
+                pass
+
+            try:
+                hist_1d = ticker.history(
+                    period="5d", interval="1d", auto_adjust=False, prepost=False, timeout=15
+                )
+                if hist_1d is not None and not hist_1d.empty and "Open" in hist_1d.columns:
+                    for idx_ts, row in hist_1d.iterrows():
+                        try:
+                            if self._daily_bar_date(idx_ts) != day:
+                                continue
+                            px = float(row["Open"])
+                            if math.isfinite(px) and px > 0.0:
+                                return px, opening_utc.isoformat(), "yfinance_1d_open"
+                        except Exception:
+                            continue
+            except Exception:
+                pass
+
+            if datetime.now(MARKET_TZ).date() == day and datetime.now(UTC) >= opening_utc:
+                try:
+                    fi = getattr(ticker, "fast_info", None)
+                    fi_open = None
+                    if fi is not None:
+                        fi_open = fi.get("open") if hasattr(fi, "get") else getattr(fi, "open", None)
+                    if fi_open is not None:
+                        px = float(fi_open)
+                        if math.isfinite(px) and px > 0.0:
+                            return px, opening_utc.isoformat(), "yfinance_fast_info_open"
+                except Exception:
+                    pass
+        except Exception as exc:
+            logging.warning(
+                "NASDAQ_OPEN_YFINANCE_FAILED symbol=%s error_type=%s detail=%s",
+                self.symbol,
+                type(exc).__name__,
+                exc,
+            )
+        return None, None, None
+
+    def _fetch_today_rth_open_alpaca(self, day, opening_utc):
+        """Fetch today's 09:30 ET RTH open price via Alpaca 1m bars or StockSnapshot.daily_bar."""
+        client = self._get_alpaca_stock_client()
+        if client is None:
+            return None, None, None
+
+        for feed_cand in self._alpaca_feed_candidates():
+            try:
+                req = StockBarsRequest(
+                    symbol_or_symbols=[self.symbol],
+                    timeframe=TimeFrame.Minute,
+                    start=opening_utc,
+                    end=opening_utc + timedelta(minutes=10),
+                    feed=feed_cand,
+                )
+                resp = client.get_stock_bars(req)
+                bars = []
+                if hasattr(resp, "data") and isinstance(resp.data, dict):
+                    bars = list(resp.data.get(self.symbol) or [])
+                elif isinstance(resp, dict):
+                    bars = list(resp.get(self.symbol) or [])
+                else:
+                    try:
+                        bars = list(resp[self.symbol] or [])
+                    except Exception:
+                        bars = []
+                for b in sorted(bars, key=lambda x: getattr(x, "timestamp", opening_utc)):
+                    b_ts = getattr(b, "timestamp", None)
+                    if b_ts is None:
+                        continue
+                    b_u = as_utc(b_ts)
+                    if b_u < opening_utc or b_u > opening_utc + timedelta(minutes=5):
+                        continue
+                    o_val = getattr(b, "open", None)
+                    if o_val is None:
+                        o_val = getattr(b, "close", None)
+                    if o_val is not None:
+                        px = float(o_val)
+                        if math.isfinite(px) and px > 0.0:
+                            feed_lbl = str(getattr(feed_cand, "value", feed_cand) or "").lower()
+                            return px, b_u.isoformat(), f"alpaca_1m_open_{feed_lbl}"
+            except Exception:
+                continue
+
+        try:
+            from alpaca.data.requests import StockSnapshotRequest
+
+            for feed_cand in self._alpaca_feed_candidates():
+                try:
+                    s_resp = client.get_stock_snapshot(
+                        StockSnapshotRequest(symbol_or_symbols=[self.symbol], feed=feed_cand)
+                    )
+                    snap_obj = (
+                        s_resp.get(self.symbol)
+                        if isinstance(s_resp, dict)
+                        else getattr(s_resp, "data", {}).get(self.symbol)
+                    )
+                    if snap_obj is None:
+                        continue
+                    dbar = getattr(snap_obj, "daily_bar", None)
+                    d_ts = getattr(dbar, "timestamp", None) if dbar is not None else None
+                    o_val = getattr(dbar, "open", None) if dbar is not None else None
+                    if o_val is not None and self._daily_bar_date(d_ts) == day:
+                        px = float(o_val)
+                        if math.isfinite(px) and px > 0.0:
+                            feed_lbl = str(getattr(feed_cand, "value", feed_cand) or "").lower()
+                            return px, opening_utc.isoformat(), f"alpaca_snapshot_open_{feed_lbl}"
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        return None, None, None
+
+    def _fetch_today_rth_open_sync(self, day, opening_utc):
+        """Fetch today's 09:30 ET RTH open price for self.symbol.
+
+        Reuses coordinator 09:30 bar if nasdaq_symbol is in target_symbols; otherwise
+        prefers yfinance consolidated 09:30 open on IEX (to avoid thin IEX prints) or
+        Alpaca 09:30 bar/daily_bar on SIP, with Tastytrade fallback.
+        """
+        c_px, c_ts, c_src = self._lookup_coordinator_price(day, want_open=True)
+        if c_px is not None:
+            return c_px, c_ts, c_src
+
+        if _cfg.FEED == DataFeed.IEX:
+            providers = (self._fetch_today_rth_open_yfinance, self._fetch_today_rth_open_alpaca)
+        else:
+            providers = (self._fetch_today_rth_open_alpaca, self._fetch_today_rth_open_yfinance)
+
+        for fetcher in providers:
+            px, ts_s, src = fetcher(day, opening_utc)
+            if px is not None:
+                return px, ts_s, src
+
+        if datetime.now(MARKET_TZ).date() == day and datetime.now(UTC) >= opening_utc:
+            tt_client = self._get_tastytrade_client()
+            if tt_client is not None:
+                try:
+                    q = tt_client.get_quote(self.symbol, is_option=False)
+                    if q is not None:
+                        for fld in ("open_price", "open", "day_open"):
+                            raw_p = q.get(fld) if isinstance(q, dict) else getattr(q, fld, None)
+                            if raw_p is not None:
+                                px = float(raw_p)
+                                if math.isfinite(px) and px > 0.0:
+                                    return px, opening_utc.isoformat(), f"tastytrade_{fld}"
+                except Exception:
+                    pass
 
         return None, None, "unavailable"
 
@@ -980,9 +1157,16 @@ class NasdaqMarketTracker:
         with self._lock:
             if self.trading_date != day:
                 self._reset_day_locked(day)
-            if not force and self.last_refreshed_minute_key == min_key and self.current_price is not None and self.prev_close is not None:
+            if (
+                not force
+                and self.last_refreshed_minute_key == min_key
+                and self.current_price is not None
+                and self.prev_close is not None
+                and self.open_price is not None
+            ):
                 return self._build_status_locked()
             need_prev_close = self.prev_close is None
+            need_open_price = self.open_price is None
 
         # Only fetch intraday RTH prices on NYSE trading days during or after 09:30 ET
         opening_utc, closing_utc = self._get_session_bounds(day)
@@ -1001,9 +1185,16 @@ class NasdaqMarketTracker:
         if need_prev_close:
             prev_px, prev_dt, prev_src = self._fetch_prev_close_sync(day)
 
+        open_px = None
+        open_ts = None
+        open_src = None
+        if need_open_price:
+            open_px, open_ts, open_src = self._fetch_today_rth_open_sync(day, opening_utc)
+
         cur_px, cur_ts, cur_src = self._fetch_minute_price_sync(day, ref_dt)
 
         logged_new_prev_close = False
+        logged_new_open_price = False
         with self._lock:
             if self.trading_date != day:
                 self._reset_day_locked(day)
@@ -1019,6 +1210,19 @@ class NasdaqMarketTracker:
                     self.prev_close,
                     self.prev_close_date,
                     self.prev_close_source,
+                )
+            if self.open_price is None and open_px is not None:
+                self.open_price = round(float(open_px), 4)
+                self.open_minute_utc = open_ts or opening_utc.isoformat()
+                self.open_source = open_src
+                logged_new_open_price = True
+                self.logger.info(
+                    "NASDAQ_OPEN_PRICE symbol=%s date=%s open_price=%.4f open_minute=%s source=%s",
+                    self.symbol,
+                    day,
+                    self.open_price,
+                    self.open_minute_utc,
+                    self.open_source,
                 )
             if cur_px is not None:
                 self.current_price = round(float(cur_px), 4)
@@ -1044,11 +1248,24 @@ class NasdaqMarketTracker:
                 snap["prev_close_date"],
                 snap["prev_close_source"],
             )
+        if logged_new_open_price:
+            logging.info(
+                "NASDAQ_OPEN_PRICE symbol=%s date=%s open_price=%.4f open_minute=%s source=%s",
+                self.symbol,
+                day,
+                snap["open_price"],
+                snap["open_minute_utc"],
+                snap["open_source"],
+            )
 
         if cur_px is not None and snap["prev_close"] is not None:
+            open_px_s = f"{snap['open_price']:.4f}" if snap.get("open_price") is not None else "None"
+            open_diff_s = f"{snap['open_diff']:+.4f}" if snap.get("open_diff") is not None else "None"
+            open_pct_s = f"{snap['open_diff_pct']:+.3f}%" if snap.get("open_diff_pct") is not None else "None"
             self.logger.info(
                 "NASDAQ_MINUTE symbol=%s date=%s minute=%s prev_close=%.4f current=%.4f "
-                "diff=%+.4f diff_pct=%+.3f%% positive=%s gate_enabled=%s source=%s",
+                "diff=%+.4f diff_pct=%+.3f%% positive=%s gate_enabled=%s "
+                "open_price=%s open_diff=%s open_diff_pct=%s above_open=%s open_gate_enabled=%s source=%s",
                 self.symbol,
                 day,
                 format_display_iso(ref_dt),
@@ -1058,6 +1275,11 @@ class NasdaqMarketTracker:
                 snap["diff_pct"],
                 snap["is_positive"],
                 bool(_cfg.NASDAQ_MUST_BE_POSITIVE),
+                open_px_s,
+                open_diff_s,
+                open_pct_s,
+                snap.get("is_above_open"),
+                bool(_cfg.NASDAQ_MUST_BE_ABOVE_OPEN),
                 cur_src,
             )
         else:
@@ -1112,9 +1334,21 @@ class NasdaqMarketTracker:
             if ref_px > 0:
                 diff_pct = round((diff / ref_px) * 100.0, 4)
             is_positive = diff > 0.0
+
+        open_diff = None
+        open_diff_pct = None
+        is_above_open = None
+        open_px = self.open_price
+        if open_px is not None and self.current_price is not None:
+            open_diff = round(self.current_price - open_px, 4)
+            if open_px > 0:
+                open_diff_pct = round((open_diff / open_px) * 100.0, 4)
+            is_above_open = open_diff > 0.0
+
         return {
             "symbol": self.symbol,
             "gate_enabled": bool(_cfg.NASDAQ_MUST_BE_POSITIVE),
+            "open_gate_enabled": bool(_cfg.NASDAQ_MUST_BE_ABOVE_OPEN),
             "status": self.session_state,
             "trading_date": str(self.trading_date) if self.trading_date else None,
             "reference_type": "prev_close",
@@ -1125,6 +1359,9 @@ class NasdaqMarketTracker:
             "open_price": self.open_price,
             "open_minute_utc": self.open_minute_utc,
             "open_source": self.open_source,
+            "open_diff": open_diff,
+            "open_diff_pct": open_diff_pct,
+            "is_above_open": is_above_open,
             "current_price": self.current_price,
             "current_minute_utc": self.current_minute_utc,
             "current_source": self.current_source,
@@ -1170,21 +1407,51 @@ class NasdaqMarketTracker:
             snap,
         )
 
+    def evaluate_above_open_gate(self):
+        """Return (allowed: bool, reason: str, status: dict) for OptionBuyer intraday open / gap-fade gate."""
+        snap = self.get_status()
+        if not _cfg.NASDAQ_MUST_BE_ABOVE_OPEN:
+            return True, "nasdaq_open_gate_disabled", snap
+        open_px = snap.get("open_price")
+        c_px = snap.get("current_price")
+        open_diff = snap.get("open_diff")
+        open_diff_pct = snap.get("open_diff_pct")
+        if open_px is None or c_px is None or open_diff is None:
+            return (
+                False,
+                f"nasdaq_below_open({self.symbol}_open_unavailable:open={open_px},cur={c_px})",
+                snap,
+            )
+        pct_s = f"/{open_diff_pct:+.2f}%" if open_diff_pct is not None else ""
+        if open_diff > 0.0:
+            return (
+                True,
+                f"nasdaq_above_open({self.symbol}:{c_px:.2f}-open:{open_px:.2f}={open_diff:+.2f}{pct_s})",
+                snap,
+            )
+        return (
+            False,
+            f"nasdaq_below_open({self.symbol}:{c_px:.2f}-open:{open_px:.2f}={open_diff:+.2f}{pct_s}<=0)",
+            snap,
+        )
+
     async def run(self):
         """Background 1-minute collector synced to MinuteCoordinator finalization.
 
-        Always collects day-open and 1-minute prices during RTH regardless of
-        whether nasdaq_must_be_positive is true or false.
+        Always collects prev_close, today 09:30 RTH open, and 1-minute prices during RTH
+        regardless of whether nasdaq_must_be_positive / nasdaq_must_be_above_open are true or false.
         """
         self.logger.info(
-            "NASDAQ_TRACKER_START symbol=%s gate_enabled=%s",
+            "NASDAQ_TRACKER_START symbol=%s gate_enabled=%s open_gate_enabled=%s",
             self.symbol,
             bool(_cfg.NASDAQ_MUST_BE_POSITIVE),
+            bool(_cfg.NASDAQ_MUST_BE_ABOVE_OPEN),
         )
         logging.info(
-            "NASDAQ_TRACKER_START symbol=%s gate_enabled=%s log=%s",
+            "NASDAQ_TRACKER_START symbol=%s gate_enabled=%s open_gate_enabled=%s log=%s",
             self.symbol,
             bool(_cfg.NASDAQ_MUST_BE_POSITIVE),
+            bool(_cfg.NASDAQ_MUST_BE_ABOVE_OPEN),
             self.log_file or "--",
         )
         try:

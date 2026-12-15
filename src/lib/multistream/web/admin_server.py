@@ -130,6 +130,17 @@ def _get_run_id() -> str:
     return _RUN_ID
 
 
+def _sanitize_json_payload(value):
+    """Recursively replace non-finite floats with None so jsonify never emits NaN/Infinity."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _sanitize_json_payload(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_payload(v) for v in value]
+    return value
+
+
 def _get_provider_registry() -> dict:
     return _PROVIDER_REGISTRY if isinstance(_PROVIDER_REGISTRY, dict) else {}
 
@@ -695,6 +706,10 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     "true" if _cfg.NASDAQ_MUST_BE_POSITIVE else "false",
                 )
                 .replace(
+                    "__NASDAQ_MUST_BE_ABOVE_OPEN__",
+                    "true" if _cfg.NASDAQ_MUST_BE_ABOVE_OPEN else "false",
+                )
+                .replace(
                     "__NASDAQ_SYMBOL__",
                     str(_cfg.NASDAQ_SYMBOL or "QQQ"),
                 )
@@ -872,16 +887,29 @@ class AdminCliProvider(AdminTlsAuthMixin):
         @app.get("/api/option-history")
         def get_option_history():
             if not hasattr(self.coordinator, "option_history"):
-                return (
+                resp = make_response(
                     jsonify(
                         status="error", message="Option history tracker unavailable"
                     ),
                     503,
                 )
-            return (
-                jsonify(status="ok", **self.coordinator.option_history.get_snapshot()),
-                200,
-            )
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
+            try:
+                snap = _sanitize_json_payload(
+                    self.coordinator.option_history.get_snapshot()
+                )
+                resp = make_response(jsonify(status="ok", **snap), 200)
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
+            except Exception as exc:
+                logging.exception("OPTION_HISTORY_API_ERROR detail=%s", exc)
+                resp = make_response(
+                    jsonify(status="error", message=str(exc)),
+                    500,
+                )
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
 
         @app.get("/api/option-logs")
         def get_option_logs():
@@ -1394,10 +1422,18 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 future.result(timeout=20.0)
             except Exception as exc:
                 return jsonify(status="error", message=str(exc)), 500
-            return (
-                jsonify(status="ok", **self.coordinator.option_history.get_snapshot()),
-                200,
-            )
+            try:
+                snap = _sanitize_json_payload(
+                    self.coordinator.option_history.get_snapshot()
+                )
+                resp = make_response(jsonify(status="ok", **snap), 200)
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
+            except Exception as exc:
+                logging.exception("OPTION_HISTORY_REFRESH_SNAPSHOT_ERROR detail=%s", exc)
+                resp = make_response(jsonify(status="error", message=str(exc)), 500)
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
 
         @app.post("/api/option-orders/panic-sell")
         def panic_sell_option_contract():
@@ -1820,6 +1856,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 "entry_window_start_et": _cfg.OPTION_BUY_ENTRY_WINDOW_START_ET,
                 "entry_window_end_et": _cfg.OPTION_BUY_ENTRY_WINDOW_END_ET,
                 "nasdaq_must_be_positive": bool(_cfg.NASDAQ_MUST_BE_POSITIVE),
+                "nasdaq_must_be_above_open": bool(_cfg.NASDAQ_MUST_BE_ABOVE_OPEN),
                 "nasdaq_symbol": str(_cfg.NASDAQ_SYMBOL or "QQQ"),
                 "rsi_30d_enabled": bool(_cfg.RSI_30D_ENABLED),
                 "rsi_30d_min": float(_cfg.RSI_30D_MIN),

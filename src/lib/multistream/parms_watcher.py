@@ -450,6 +450,7 @@ _KNOWN_SECTION_KEYS: dict[str, frozenset[str]] = {
             "timezone",
             "owner",
             "nasdaq_must_be_positive",
+            "nasdaq_must_be_above_open",
             "nasdaq_symbol",
             "rsi_30d_enabled",
             "rsi_30d_min",
@@ -1145,6 +1146,7 @@ def validate_parms_ini_text(
                     f"Unknown timezone {tz_raw!r}; use a valid IANA name (e.g. America/New_York) or PST/EST/CST/MST/UTC.",
                 )
     check_bool("general", "nasdaq_must_be_positive", False)
+    check_bool("general", "nasdaq_must_be_above_open", False)
     nasdaq_sym = read_clean("general", "nasdaq_symbol")
     if nasdaq_sym is not None:
         ns_clean = str(nasdaq_sym).strip()

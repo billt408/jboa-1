@@ -387,8 +387,11 @@
                         <div class="flex flex-wrap items-center justify-between gap-2">
                             <p class="text-[11px] text-slate-400">Positions monitor, execution status, exit rules &amp; feed heartbeat</p>
                             <div class="flex flex-wrap items-center gap-1.5">
-                                <span id="nasdaqHeaderBadge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap shrink-0" title="NASDAQ intraday tracker vs. 09:30 ET open (always collected)">
+                                <span id="nasdaqHeaderBadge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap shrink-0" title="NASDAQ daily tracker vs. previous trading day's close (always collected)">
                                     <span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>__NASDAQ_SYMBOL__ --</span>
+                                </span>
+                                <span id="nasdaqOpenHeaderBadge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap shrink-0" title="NASDAQ intraday open / gap-fade tracker vs. 09:30 ET open (always collected)">
+                                    <span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>vs Open --</span>
                                 </span>
                                 <span id="rsi30HeaderBadge" class="inline-flex items-center px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 text-[10px] mono font-semibold uppercase tracking-wide cursor-default select-none whitespace-nowrap shrink-0" title="Startup config: 30-day daily RSI ([general] rsi_30d_enabled / rsi_30d_min)">
                                     30D RSI
@@ -527,8 +530,22 @@
                                 <span id="hubTelemetryNasdaqDiff" class="mono text-[11px] font-semibold text-slate-300 text-right">--</span>
                             </div>
                             <div class="flex justify-between items-center text-[10px] mono text-slate-400 gap-2">
-                                <span id="hubTelemetryNasdaqPrices">Open -- &middot; Now --</span>
+                                <span id="hubTelemetryNasdaqPrices">Prev Close -- &middot; Now --</span>
                                 <span id="hubTelemetryNasdaqMeta" class="text-slate-500 truncate">--</span>
+                            </div>
+                        </div>
+
+                        <div id="hubTelemetryNasdaqOpenRow" class="px-3 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-1">
+                            <div class="flex justify-between items-center gap-2">
+                                <span class="text-slate-300 font-medium flex items-center gap-1.5">
+                                    <span>NASDAQ Intraday Open (<span id="hubTelemetryNasdaqOpenSym">__NASDAQ_SYMBOL__</span>)</span>
+                                    <span id="hubTelemetryNasdaqOpenGateBadge" class="inline-flex items-center px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 text-[10px] mono font-semibold uppercase tracking-wide cursor-default select-none">MONITOR</span>
+                                </span>
+                                <span id="hubTelemetryNasdaqOpenDiff" class="mono text-[11px] font-semibold text-slate-300 text-right">--</span>
+                            </div>
+                            <div class="flex justify-between items-center text-[10px] mono text-slate-400 gap-2">
+                                <span id="hubTelemetryNasdaqOpenPrices">09:30 Open -- &middot; Now --</span>
+                                <span id="hubTelemetryNasdaqOpenMeta" class="text-slate-500 truncate">--</span>
                             </div>
                         </div>
 
@@ -819,6 +836,7 @@
                         <span class="w-2 h-2 rounded-full bg-indigo-400"></span>
                         Kinematics 4-Quadrant Phase Matrix
                         <span class="nasdaq-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap normal-case tracking-normal" title="Latest NASDAQ proxy price &amp; daily % vs previous close"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>__NASDAQ_SYMBOL__ --</span></span>
+                        <span class="nasdaq-open-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap normal-case tracking-normal" title="Latest NASDAQ proxy intraday delta vs today's 09:30 ET open"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>vs Open --</span></span>
                         __INSTANCE_OWNER_PANEL_TAG_HTML__
                     </h2>
                     <p class="text-[11px] text-slate-400">Velocity (v) vs Acceleration (a) regime classification. Click any symbol to inspect below.</p>
@@ -903,6 +921,7 @@
                 </div>
 
                 <span class="nasdaq-panel-chip inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy price &amp; daily % vs previous close"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>__NASDAQ_SYMBOL__ --</span></span>
+                <span class="nasdaq-open-panel-chip inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy intraday delta vs today's 09:30 ET open"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>vs Open --</span></span>
             </div>
 
             <!-- Candidate Buy-Log Toggle + Regime Filter Buttons -->
@@ -1029,6 +1048,7 @@
                                     <span id="detailSymbolTitle">Symbol Multi-Stream Inspector</span>
                                     <span id="detailRegimeBadge" class="text-[10px] px-2 py-0.5 rounded-full font-semibold border bg-slate-800 text-slate-300 border-slate-700">Neutral</span>
                                     <span class="nasdaq-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy price &amp; daily % vs previous close"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>__NASDAQ_SYMBOL__ --</span></span>
+                                    <span class="nasdaq-open-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy intraday delta vs today's 09:30 ET open"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>vs Open --</span></span>
                                     __INSTANCE_OWNER_PANEL_TAG_HTML__
                                 </h3>
                             </div>
@@ -1266,6 +1286,7 @@
                                 <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
                                 Emitted Minute Summaries Log Feed
                                 <span class="nasdaq-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap normal-case tracking-normal" title="Latest NASDAQ proxy price &amp; daily % vs previous close"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>__NASDAQ_SYMBOL__ --</span></span>
+                                <span class="nasdaq-open-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap normal-case tracking-normal" title="Latest NASDAQ proxy intraday delta vs today's 09:30 ET open"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>vs Open --</span></span>
                                 __INSTANCE_OWNER_PANEL_TAG_HTML__
                             </h3>
                             <p class="text-[11px] text-slate-400">Records from <code class="mono text-indigo-300">minute-summary-{RUN_ID}.jsonl</code></p>
@@ -1287,6 +1308,7 @@
                         <h3 class="text-xs font-bold text-white uppercase tracking-wider flex flex-wrap items-center gap-2">
                             <span>Engine Diagnostic Telemetry</span>
                             <span class="nasdaq-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap normal-case tracking-normal" title="Latest NASDAQ proxy price &amp; daily % vs previous close"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>__NASDAQ_SYMBOL__ --</span></span>
+                            <span class="nasdaq-open-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap normal-case tracking-normal" title="Latest NASDAQ proxy intraday delta vs today's 09:30 ET open"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>vs Open --</span></span>
                             __INSTANCE_OWNER_PANEL_TAG_HTML__
                         </h3>
                         <p class="text-[11px] text-slate-400">Positions monitor &amp; feed heartbeat</p>
@@ -1462,8 +1484,22 @@
                                 <span id="telemetryNasdaqDiff" class="mono text-[11px] font-semibold text-slate-300 text-right">--</span>
                             </div>
                             <div class="flex justify-between items-center text-[10px] mono text-slate-400 gap-2">
-                                <span id="telemetryNasdaqPrices">Open -- · Now --</span>
+                                <span id="telemetryNasdaqPrices">Prev Close -- · Now --</span>
                                 <span id="telemetryNasdaqMeta" class="text-slate-500 truncate">--</span>
+                            </div>
+                        </div>
+
+                        <div id="telemetryNasdaqOpenRow" class="p-2 rounded-xl bg-slate-950/50 border border-slate-800/80 space-y-1">
+                            <div class="flex justify-between items-center gap-2">
+                                <span class="text-slate-300 font-medium flex items-center gap-1.5">
+                                    <span>NASDAQ Intraday Open (<span id="telemetryNasdaqOpenSym">__NASDAQ_SYMBOL__</span>)</span>
+                                    <span id="telemetryNasdaqOpenGateBadge" class="inline-flex items-center px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 text-[10px] mono font-semibold uppercase tracking-wide cursor-default select-none">MONITOR</span>
+                                </span>
+                                <span id="telemetryNasdaqOpenDiff" class="mono text-[11px] font-semibold text-slate-300 text-right">--</span>
+                            </div>
+                            <div class="flex justify-between items-center text-[10px] mono text-slate-400 gap-2">
+                                <span id="telemetryNasdaqOpenPrices">09:30 Open -- · Now --</span>
+                                <span id="telemetryNasdaqOpenMeta" class="text-slate-500 truncate">--</span>
                             </div>
                         </div>
 
@@ -1499,6 +1535,7 @@
                     <span class="w-2.5 h-2.5 rounded-full bg-indigo-500"></span>
                     Inject Live Test Bar
                     <span class="nasdaq-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy price &amp; daily % vs previous close"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>__NASDAQ_SYMBOL__ --</span></span>
+                    <span class="nasdaq-open-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy intraday delta vs today's 09:30 ET open"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>vs Open --</span></span>
                     __INSTANCE_OWNER_PANEL_TAG_HTML__
                 </h3>
                 <button type="button" onclick="toggleInjectModal()" class="ml-auto shrink-0 w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-base transition" title="Close">&times;</button>
@@ -1550,6 +1587,7 @@
                                 <span id="optModalDot" class="w-2.5 h-2.5 rounded-full bg-indigo-400"></span>
                                 <span id="optModalTitle">Option Buyer — Open Contracts</span>
                                 <span class="nasdaq-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy price &amp; daily % vs previous close"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>__NASDAQ_SYMBOL__ --</span></span>
+                                <span class="nasdaq-open-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy intraday delta vs today's 09:30 ET open"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>vs Open --</span></span>
                                 __INSTANCE_OWNER_PANEL_TAG_HTML__
                             </h3>
                             <p id="optModalSubtitle" class="text-[11px] text-slate-400">Minute-by-minute contract valuation, price history, and P/L ($ &amp; %)</p>
@@ -1666,6 +1704,7 @@
                                 <span>Dynamic Exit Rules &amp; Active parms.ini Map</span>
                                 <span id="dynExitMapModeBadge" class="inline-flex items-center px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 text-[10px] mono font-semibold uppercase tracking-wide cursor-default select-none whitespace-nowrap">--</span>
                                 <span class="nasdaq-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy price &amp; daily % vs previous close"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>__NASDAQ_SYMBOL__ --</span></span>
+                                <span class="nasdaq-open-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy intraday delta vs today's 09:30 ET open"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>vs Open --</span></span>
                                 __INSTANCE_OWNER_PANEL_TAG_HTML__
                             </h3>
                             <p id="dynExitMapSubtitle" class="text-[11px] text-slate-400">Live [option_seller] threshold ladder, parameter relationships, Tier 0–5 evaluation order, and minute-by-minute contract P/L tracking</p>
@@ -1985,6 +2024,7 @@
                             <h3 class="text-sm font-bold text-white">Buy / Sell Log Details</h3>
                             <span id="optLogDetailsBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">--</span>
                             <span class="nasdaq-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy price &amp; daily % vs previous close"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>__NASDAQ_SYMBOL__ --</span></span>
+                            <span class="nasdaq-open-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy intraday delta vs today's 09:30 ET open"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>vs Open --</span></span>
                             __INSTANCE_OWNER_PANEL_TAG_HTML__
                         </div>
                         <p id="optLogDetailsSubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-4xl">Triggering BUY &amp; SELL log entries plus 3 entries before and 3 entries after each transaction</p>
@@ -2017,6 +2057,7 @@
                             <h3 class="text-sm font-bold text-white">Buy / Sell Decision &amp; Execution Logs</h3>
                             <span id="optLogsRowBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">0 rows</span>
                             <span class="nasdaq-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy price &amp; daily % vs previous close"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>__NASDAQ_SYMBOL__ --</span></span>
+                            <span class="nasdaq-open-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy intraday delta vs today's 09:30 ET open"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>vs Open --</span></span>
                             __INSTANCE_OWNER_PANEL_TAG_HTML__
                         </div>
                         <p id="optLogsFileSubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-4xl">Minute-by-minute Option Buyer &amp; Option Seller evaluations</p>
@@ -2049,6 +2090,7 @@
                             <h3 class="text-sm font-bold text-white">Option Chain Strike Selection &amp; Exit Horizon Analyzer</h3>
                             <span id="strikeModalBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">0 BUY signals</span>
                             <span class="nasdaq-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy price &amp; daily % vs previous close"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>__NASDAQ_SYMBOL__ --</span></span>
+                            <span class="nasdaq-open-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy intraday delta vs today's 09:30 ET open"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>vs Open --</span></span>
                             __INSTANCE_OWNER_PANEL_TAG_HTML__
                         </div>
                         <p id="strikeModalSubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-4xl">Compares -2 ITM through +4 OTM strikes captured at BUY signals across +5m, +10m, +15m, +30m, +60m, Actual Exit &amp; Peak</p>
@@ -2085,6 +2127,7 @@
                             <h3 class="text-sm font-bold text-white">Find Best — Contract Exit &amp; Parameter Tuning Analyzer</h3>
                             <span id="findBestContractBadge" class="text-[10px] mono px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/40">--</span>
                             <span class="nasdaq-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy price &amp; daily % vs previous close"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>__NASDAQ_SYMBOL__ --</span></span>
+                            <span class="nasdaq-open-panel-chip inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy intraday delta vs today's 09:30 ET open"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>vs Open --</span></span>
                             __INSTANCE_OWNER_PANEL_TAG_HTML__
                         </div>
                         <p id="findBestSubtitle" class="text-[10.5px] text-slate-400 mono mt-0.5 truncate max-w-4xl">Analyzing captured option chain &amp; minute valuation data between buy and sell...</p>
@@ -2458,6 +2501,7 @@
             rsi30dMin: Number('__RSI_30D_MIN__') || 30.0,
             optionBuyRsiLow: Number('__OPTION_BUY_RSI_LOW__') || 35.0,
             nasdaqMustBePositive: ('__NASDAQ_MUST_BE_POSITIVE__' === 'true'),
+            nasdaqMustBeAboveOpen: ('__NASDAQ_MUST_BE_ABOVE_OPEN__' === 'true'),
             nasdaqSymbol: '__NASDAQ_SYMBOL__' || 'QQQ',
             displayTzIana: '__DISPLAY_TZ_IANA__',
             displayTzLabel: '__DISPLAY_TZ_LABEL__',

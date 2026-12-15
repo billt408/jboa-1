@@ -9,14 +9,21 @@ operators can see which parameters are enabled, passing, close, or blocking.
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from functools import lru_cache
 import json
 import math
 import re
+import threading
 from datetime import datetime
 from typing import Any, Optional
 
 from lib.multistream import config as _cfg
-from lib.multistream.analytics.kinematics_snapshot import build_symbol_kinematics_history
+from lib.multistream.analytics.kinematics_snapshot import (
+    _gather_symbol_trade_events,
+    build_symbol_kinematics_history,
+)
+from lib.multistream.analytics import option_logs as _option_logs_mod
 from lib.multistream.analytics.option_logs import read_option_analysis_logs
 from lib.multistream.indicators import (
     classify_kinematic_regime,
@@ -35,6 +42,11 @@ from lib.multistream.time_utils import (
 __all__ = ["build_visualize_buy_payload"]
 
 
+def _display_tz():
+    return getattr(_cfg, "DISPLAY_TZ", None) or MARKET_TZ
+
+
+@lru_cache(maxsize=128)
 def _parse_hhmm_minutes(raw: Optional[str]) -> Optional[int]:
     txt = str(raw or "").strip()
     if not txt or ":" not in txt:
@@ -50,26 +62,60 @@ def _parse_hhmm_minutes(raw: Optional[str]) -> Optional[int]:
     return hh * 60 + mm
 
 
-def _minute_iso_key(raw_ts: Any) -> Optional[str]:
-    if not raw_ts:
-        return None
-    dt = _opt_parse_utc(str(raw_ts))
+@lru_cache(maxsize=16384)
+def _ts_meta_cached(
+    ts_str: str, tz_key: str
+) -> Optional[tuple[float, str, str, str, int]]:
+    """Parse ISO timestamp once per (ts_str, tz_key) -> (min_epoch, min_iso, disp_date, et_hhmm, et_mod)."""
+    dt = _opt_parse_utc(ts_str)
     if dt is None:
         return None
-    return minute_utc(as_utc(dt)).isoformat()
+    utc_dt = as_utc(dt)
+    min_dt = minute_utc(utc_dt)
+    disp_dt = utc_dt.astimezone(_display_tz())
+    et_dt = utc_dt.astimezone(MARKET_TZ)
+    return (
+        min_dt.timestamp(),
+        min_dt.isoformat(),
+        disp_dt.strftime("%Y-%m-%d"),
+        et_dt.strftime("%H:%M"),
+        et_dt.hour * 60 + et_dt.minute,
+    )
 
 
-def _display_tz():
-    return getattr(_cfg, "DISPLAY_TZ", None) or MARKET_TZ
+def _ts_meta(raw_ts: Any) -> Optional[tuple[float, str, str, str, int]]:
+    if not raw_ts:
+        return None
+    tz_key = str(_display_tz())
+    if isinstance(raw_ts, str):
+        s = raw_ts.strip()
+        if not s:
+            return None
+        return _ts_meta_cached(s, tz_key)
+    if isinstance(raw_ts, datetime):
+        utc_dt = as_utc(raw_ts) if raw_ts.tzinfo is not None else raw_ts.replace(tzinfo=UTC)
+        min_dt = minute_utc(utc_dt)
+        disp_dt = utc_dt.astimezone(_display_tz())
+        et_dt = utc_dt.astimezone(MARKET_TZ)
+        return (
+            min_dt.timestamp(),
+            min_dt.isoformat(),
+            disp_dt.strftime("%Y-%m-%d"),
+            et_dt.strftime("%H:%M"),
+            et_dt.hour * 60 + et_dt.minute,
+        )
+    s = str(raw_ts).strip()
+    return _ts_meta_cached(s, tz_key) if s else None
+
+
+def _minute_iso_key(raw_ts: Any) -> Optional[str]:
+    meta = _ts_meta(raw_ts)
+    return meta[1] if meta is not None else None
 
 
 def _date_key_in_display_tz(raw_ts: Any) -> Optional[str]:
-    if not raw_ts:
-        return None
-    dt = _opt_parse_utc(str(raw_ts))
-    if dt is None:
-        return None
-    return as_utc(dt).astimezone(_display_tz()).strftime("%Y-%m-%d")
+    meta = _ts_meta(raw_ts)
+    return meta[2] if meta is not None else None
 
 
 def _normalize_target_date(raw_date: Optional[str]) -> Optional[str]:
@@ -187,6 +233,7 @@ def _build_buy_config_payload() -> dict[str, Any]:
         "contract_budget_stepdown": bool(_cfg.OPTION_BUY_CONTRACT_BUDGET_STEPDOWN),
         # [general] buy gates
         "nasdaq_must_be_positive": bool(_cfg.NASDAQ_MUST_BE_POSITIVE),
+        "nasdaq_must_be_above_open": bool(getattr(_cfg, "NASDAQ_MUST_BE_ABOVE_OPEN", False)),
         "nasdaq_symbol": str(_cfg.NASDAQ_SYMBOL or "QQQ"),
         "rsi_30d_enabled": bool(_cfg.RSI_30D_ENABLED),
         "rsi_30d_min": round(float(_cfg.RSI_30D_MIN), 2),
@@ -203,16 +250,15 @@ def _build_buy_config_payload() -> dict[str, Any]:
 def _find_recent_oversold(bars: list[dict], idx: int, lookback_min: int, rsi_low: float) -> Optional[tuple[int, float]]:
     if idx <= 0 or lookback_min <= 0:
         return None
-    cur_dt = _opt_parse_utc(bars[idx].get("timestamp"))
-    if cur_dt is None:
+    cur_meta = _ts_meta(bars[idx].get("timestamp"))
+    if cur_meta is None:
         return None
-    cur_m = minute_utc(as_utc(cur_dt))
+    cur_ep = cur_meta[0]
     for j in range(idx - 1, -1, -1):
-        prev_dt = _opt_parse_utc(bars[j].get("timestamp"))
-        if prev_dt is None:
+        prev_meta = _ts_meta(bars[j].get("timestamp"))
+        if prev_meta is None:
             continue
-        prev_m = minute_utc(as_utc(prev_dt))
-        diff_min = (cur_m - prev_m).total_seconds() / 60.0
+        diff_min = (cur_ep - prev_meta[0]) / 60.0
         if diff_min <= 0:
             continue
         if diff_min > lookback_min:
@@ -225,6 +271,12 @@ def _find_recent_oversold(bars: list[dict], idx: int, lookback_min: int, rsi_low
 
 _KV_TOKEN_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=([^\s]+)")
 _REASON_PREV_CLOSE_RE = re.compile(r"prev_close:(\d+(?:\.\d+)?)")
+_REASON_OPEN_PRICE_RE = re.compile(r"open:(\d+(?:\.\d+)?)")
+
+_NQ_FILE_CACHE_LOCK = threading.Lock()
+_MINUTE_SUMMARY_NQ_CACHE: "OrderedDict[tuple, dict]" = OrderedDict()
+_NASDAQ_LOG_CACHE: "OrderedDict[tuple, dict]" = OrderedDict()
+_NQ_CACHE_MAX_ENTRIES = 128
 
 
 def _extract_sym_close_from_summary(sym_val: Any, prio_order: tuple[str, ...]) -> Optional[float]:
@@ -247,21 +299,414 @@ def _extract_sym_close_from_summary(sym_val: Any, prio_order: tuple[str, ...]) -
     return None
 
 
+def _extract_sym_open_from_summary(sym_val: Any, prio_order: tuple[str, ...]) -> Optional[float]:
+    if not isinstance(sym_val, dict):
+        return None
+    for fld in ("open", "close"):
+        direct = _opt_safe_float(sym_val.get(fld), None)
+        if direct is not None and direct > 0:
+            return direct
+    for prov in prio_order:
+        sub = sym_val.get(prov)
+        if isinstance(sub, dict):
+            for fld in ("open", "close"):
+                val = _opt_safe_float(sub.get(fld), None)
+                if val is not None and val > 0:
+                    return val
+    for sub in sym_val.values():
+        if isinstance(sub, dict):
+            for fld in ("open", "close"):
+                val = _opt_safe_float(sub.get(fld), None)
+                if val is not None and val > 0:
+                    return val
+    return None
+
+
+def _parse_minute_summary_line_into_state(
+    line_str: str,
+    state: dict[str, Any],
+    nq_sym: str,
+    prio_order: tuple[str, ...],
+) -> None:
+    line = line_str.strip()
+    if not line:
+        return
+    try:
+        rec = json.loads(line)
+    except Exception:
+        return
+    meta = _ts_meta(
+        rec.get("minute_start_utc") or rec.get("minute_utc") or rec.get("minute")
+    )
+    if meta is None:
+        return
+    mk = meta[1]
+    dk = meta[2]
+    et_mod = meta[4]
+    nq_block = rec.get("nasdaq_market") if isinstance(rec.get("nasdaq_market"), dict) else None
+    if isinstance(nq_block, dict):
+        blk_sym = str(nq_block.get("symbol") or nq_sym).strip().upper()
+        if blk_sym == nq_sym:
+            pc = _opt_safe_float(
+                nq_block.get("prev_close")
+                if nq_block.get("prev_close") is not None
+                else nq_block.get("reference_price"),
+                None,
+            )
+            op = _opt_safe_float(nq_block.get("open_price"), None)
+            cl = _opt_safe_float(nq_block.get("current_price"), None)
+            diff = _opt_safe_float(nq_block.get("diff"), None)
+            dpct = _opt_safe_float(nq_block.get("diff_pct"), None)
+            is_pos = (
+                nq_block.get("is_positive")
+                if isinstance(nq_block.get("is_positive"), bool)
+                else None
+            )
+            odiff = _opt_safe_float(nq_block.get("open_diff"), None)
+            odpct = _opt_safe_float(nq_block.get("open_diff_pct"), None)
+            above_open = (
+                nq_block.get("is_above_open")
+                if isinstance(nq_block.get("is_above_open"), bool)
+                else None
+            )
+            if pc is not None and pc > 0:
+                state["prev_close_any"] = pc
+                state["prev_close_by_date"][dk] = pc
+            if op is not None and op > 0:
+                state["open_any"] = op
+                state["open_by_date"][dk] = op
+            if diff is None and cl is not None and pc is not None and pc > 0:
+                diff = cl - pc
+                dpct = (diff / pc) * 100.0
+            if is_pos is None and diff is not None:
+                is_pos = diff > 0.0
+            if odiff is None and cl is not None and op is not None and op > 0:
+                odiff = cl - op
+                odpct = (odiff / op) * 100.0
+            if above_open is None and odiff is not None:
+                above_open = odiff > 0.0
+            if diff is not None or is_pos is not None or cl is not None or odiff is not None:
+                state["entries_by_date"].setdefault(dk, {})[mk] = {
+                    "close": round(cl, 4) if cl is not None else None,
+                    "prev_close": round(pc, 4) if pc is not None else None,
+                    "diff": round(diff, 4) if diff is not None else None,
+                    "diff_pct": round(dpct, 3) if dpct is not None else None,
+                    "is_positive": is_pos,
+                    "open_price": round(op, 4) if op is not None else None,
+                    "open_diff": round(odiff, 4) if odiff is not None else None,
+                    "open_diff_pct": round(odpct, 3) if odpct is not None else None,
+                    "is_above_open": above_open,
+                }
+    syms_block = rec.get("symbols")
+    if isinstance(syms_block, dict) and nq_sym in syms_block:
+        cl_s = _extract_sym_close_from_summary(syms_block.get(nq_sym), prio_order)
+        if cl_s is not None:
+            state["closes_by_date"].setdefault(dk, {})[mk] = cl_s
+        if et_mod >= 9 * 60 + 30 and dk not in state["open_by_date"]:
+            op_s = _extract_sym_open_from_summary(syms_block.get(nq_sym), prio_order)
+            if op_s is not None and et_mod <= 9 * 60 + 35:
+                state["open_by_date"][dk] = op_s
+                if state["open_any"] is None:
+                    state["open_any"] = op_s
+
+
+def _load_minute_summary_nq_state(
+    path: Any,
+    nq_sym: str,
+    tz_key: str,
+    prio_order: tuple[str, ...],
+) -> Optional[dict[str, Any]]:
+    """Incrementally tail and cache NASDAQ entries from a minute-summary-*.jsonl file."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    st_ino = int(getattr(st, "st_ino", 0) or 0)
+    st_mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+    st_size = int(st.st_size)
+    cache_key = (str(path), nq_sym, tz_key, prio_order)
+
+    with _NQ_FILE_CACHE_LOCK:
+        cached = _MINUTE_SUMMARY_NQ_CACHE.get(cache_key)
+        if cached is not None and cached["mtime_ns"] == st_mtime_ns and cached["size"] == st_size:
+            _MINUTE_SUMMARY_NQ_CACHE.move_to_end(cache_key)
+            return cached
+        can_tail = (
+            cached is not None
+            and cached["ino"] == st_ino
+            and st_ino != 0
+            and st_size >= cached["offset"]
+            and cached["offset"] > 0
+        )
+        base_state = cached if can_tail else None
+        start_offset = base_state["offset"] if base_state is not None else 0
+
+    try:
+        with open(path, "rb") as fh:
+            if start_offset > 0:
+                fh.seek(start_offset)
+            chunk = fh.read()
+    except OSError:
+        return None
+
+    if base_state is None:
+        state: dict[str, Any] = {
+            "ino": st_ino,
+            "mtime_ns": st_mtime_ns,
+            "size": st_size,
+            "offset": 0,
+            "prev_close_any": None,
+            "prev_close_by_date": {},
+            "open_any": None,
+            "open_by_date": {},
+            "entries_by_date": {},
+            "closes_by_date": {},
+        }
+    else:
+        state = {
+            "ino": st_ino,
+            "mtime_ns": st_mtime_ns,
+            "size": st_size,
+            "offset": start_offset,
+            "prev_close_any": base_state["prev_close_any"],
+            "prev_close_by_date": dict(base_state["prev_close_by_date"]),
+            "open_any": base_state.get("open_any"),
+            "open_by_date": dict(base_state.get("open_by_date") or {}),
+            "entries_by_date": {k: dict(v) for k, v in base_state["entries_by_date"].items()},
+            "closes_by_date": {k: dict(v) for k, v in base_state["closes_by_date"].items()},
+        }
+
+    if chunk:
+        last_nl = chunk.rfind(b"\n")
+        if last_nl >= 0:
+            complete_bytes = chunk[: last_nl + 1]
+            state["offset"] = start_offset + len(complete_bytes)
+            for raw_b in complete_bytes.splitlines():
+                _parse_minute_summary_line_into_state(
+                    raw_b.decode("utf-8", errors="replace"),
+                    state,
+                    nq_sym,
+                    prio_order,
+                )
+            trailing = chunk[last_nl + 1 :]
+        else:
+            trailing = chunk
+        if trailing.strip():
+            _parse_minute_summary_line_into_state(
+                trailing.decode("utf-8", errors="replace"),
+                state,
+                nq_sym,
+                prio_order,
+            )
+
+    with _NQ_FILE_CACHE_LOCK:
+        _MINUTE_SUMMARY_NQ_CACHE[cache_key] = state
+        _MINUTE_SUMMARY_NQ_CACHE.move_to_end(cache_key)
+        while len(_MINUTE_SUMMARY_NQ_CACHE) > _NQ_CACHE_MAX_ENTRIES:
+            _MINUTE_SUMMARY_NQ_CACHE.popitem(last=False)
+
+    return state
+
+
+def _parse_nasdaq_log_line_into_state(
+    raw: str,
+    state: dict[str, Any],
+    nq_sym: str,
+) -> None:
+    if "NASDAQ_MINUTE" not in raw and "NASDAQ_PREV_CLOSE" not in raw and "NASDAQ_OPEN_PRICE" not in raw:
+        return
+    kv = dict(_KV_TOKEN_RE.findall(raw))
+    if str(kv.get("symbol") or "").strip().upper() != nq_sym:
+        return
+    if "NASDAQ_PREV_CLOSE" in raw:
+        pc = _opt_safe_float(kv.get("prev_close"), None)
+        if pc is not None and pc > 0:
+            state["prev_close_any"] = pc
+            d_str = str(kv.get("date") or "").strip()
+            if d_str:
+                state["prev_close_by_date"][d_str] = pc
+        return
+    if "NASDAQ_OPEN_PRICE" in raw:
+        op = _opt_safe_float(kv.get("open_price"), None)
+        if op is not None and op > 0:
+            state["open_any"] = op
+            d_str = str(kv.get("date") or "").strip()
+            if d_str:
+                state["open_by_date"][d_str] = op
+        return
+    if "NASDAQ_MINUTE" in raw:
+        meta = _ts_meta(kv.get("minute"))
+        if meta is None:
+            return
+        mk = meta[1]
+        mk_day = meta[2]
+        kv_date = str(kv.get("date") or "").strip()
+        pc = _opt_safe_float(kv.get("prev_close"), None)
+        cl = _opt_safe_float(kv.get("current"), None)
+        diff = _opt_safe_float(kv.get("diff"), None)
+        dpct_raw = str(kv.get("diff_pct") or "").rstrip("%")
+        dpct = _opt_safe_float(dpct_raw, None)
+        pos_s = str(kv.get("positive") or "").strip().lower()
+        is_pos = True if pos_s == "true" else (False if pos_s == "false" else None)
+
+        op = _opt_safe_float(kv.get("open_price"), None)
+        odiff = _opt_safe_float(kv.get("open_diff"), None)
+        odpct_raw = str(kv.get("open_diff_pct") or "").rstrip("%")
+        odpct = _opt_safe_float(odpct_raw, None)
+        above_s = str(kv.get("above_open") or "").strip().lower()
+        above_open = True if above_s == "true" else (False if above_s == "false" else None)
+
+        if pc is not None and pc > 0:
+            state["prev_close_any"] = pc
+            state["prev_close_by_date"][mk_day] = pc
+            if kv_date:
+                state["prev_close_by_date"][kv_date] = pc
+        if op is not None and op > 0:
+            state["open_any"] = op
+            state["open_by_date"][mk_day] = op
+            if kv_date:
+                state["open_by_date"][kv_date] = op
+        if diff is None and cl is not None and pc is not None and pc > 0:
+            diff = cl - pc
+            if dpct is None:
+                dpct = (diff / pc) * 100.0
+        if is_pos is None and diff is not None:
+            is_pos = diff > 0.0
+        if odiff is None and cl is not None and op is not None and op > 0:
+            odiff = cl - op
+            if odpct is None:
+                odpct = (odiff / op) * 100.0
+        if above_open is None and odiff is not None:
+            above_open = odiff > 0.0
+        if diff is not None or is_pos is not None or cl is not None or odiff is not None:
+            date_keys = {mk_day}
+            if kv_date:
+                date_keys.add(kv_date)
+            for target_dk in date_keys:
+                bucket = state["entries_by_date"].setdefault(target_dk, {})
+                prev_entry = bucket.get(mk) or {}
+                bucket[mk] = {
+                    "close": round(cl, 4) if cl is not None else prev_entry.get("close"),
+                    "prev_close": round(pc, 4) if pc is not None else prev_entry.get("prev_close"),
+                    "diff": round(diff, 4) if diff is not None else prev_entry.get("diff"),
+                    "diff_pct": round(dpct, 3) if dpct is not None else prev_entry.get("diff_pct"),
+                    "is_positive": is_pos if is_pos is not None else prev_entry.get("is_positive"),
+                    "open_price": round(op, 4) if op is not None else prev_entry.get("open_price"),
+                    "open_diff": round(odiff, 4) if odiff is not None else prev_entry.get("open_diff"),
+                    "open_diff_pct": round(odpct, 3) if odpct is not None else prev_entry.get("open_diff_pct"),
+                    "is_above_open": above_open if above_open is not None else prev_entry.get("is_above_open"),
+                }
+
+
+def _load_nasdaq_log_state(
+    path: Any,
+    nq_sym: str,
+    tz_key: str,
+) -> Optional[dict[str, Any]]:
+    """Incrementally tail and cache NASDAQ entries from a logs/nasdaq/*.log file."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    st_ino = int(getattr(st, "st_ino", 0) or 0)
+    st_mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+    st_size = int(st.st_size)
+    cache_key = (str(path), nq_sym, tz_key)
+
+    with _NQ_FILE_CACHE_LOCK:
+        cached = _NASDAQ_LOG_CACHE.get(cache_key)
+        if cached is not None and cached["mtime_ns"] == st_mtime_ns and cached["size"] == st_size:
+            _NASDAQ_LOG_CACHE.move_to_end(cache_key)
+            return cached
+        can_tail = (
+            cached is not None
+            and cached["ino"] == st_ino
+            and st_ino != 0
+            and st_size >= cached["offset"]
+            and cached["offset"] > 0
+        )
+        base_state = cached if can_tail else None
+        start_offset = base_state["offset"] if base_state is not None else 0
+
+    try:
+        with open(path, "rb") as fh:
+            if start_offset > 0:
+                fh.seek(start_offset)
+            chunk = fh.read()
+    except OSError:
+        return None
+
+    if base_state is None:
+        state: dict[str, Any] = {
+            "ino": st_ino,
+            "mtime_ns": st_mtime_ns,
+            "size": st_size,
+            "offset": 0,
+            "prev_close_any": None,
+            "prev_close_by_date": {},
+            "open_any": None,
+            "open_by_date": {},
+            "entries_by_date": {},
+        }
+    else:
+        state = {
+            "ino": st_ino,
+            "mtime_ns": st_mtime_ns,
+            "size": st_size,
+            "offset": start_offset,
+            "prev_close_any": base_state["prev_close_any"],
+            "prev_close_by_date": dict(base_state["prev_close_by_date"]),
+            "open_any": base_state.get("open_any"),
+            "open_by_date": dict(base_state.get("open_by_date") or {}),
+            "entries_by_date": {k: dict(v) for k, v in base_state["entries_by_date"].items()},
+        }
+
+    if chunk:
+        last_nl = chunk.rfind(b"\n")
+        if last_nl >= 0:
+            complete_bytes = chunk[: last_nl + 1]
+            state["offset"] = start_offset + len(complete_bytes)
+            for raw_b in complete_bytes.splitlines():
+                _parse_nasdaq_log_line_into_state(
+                    raw_b.decode("utf-8", errors="replace"),
+                    state,
+                    nq_sym,
+                )
+            trailing = chunk[last_nl + 1 :]
+        else:
+            trailing = chunk
+        if trailing.strip():
+            _parse_nasdaq_log_line_into_state(
+                trailing.decode("utf-8", errors="replace"),
+                state,
+                nq_sym,
+            )
+
+    with _NQ_FILE_CACHE_LOCK:
+        _NASDAQ_LOG_CACHE[cache_key] = state
+        _NASDAQ_LOG_CACHE.move_to_end(cache_key)
+        while len(_NASDAQ_LOG_CACHE) > _NQ_CACHE_MAX_ENTRIES:
+            _NASDAQ_LOG_CACHE.popitem(last=False)
+
+    return state
+
+
 def _build_nasdaq_minute_map(
     coordinator: Any,
     nq_symbol: str,
     *,
     target_date: Optional[str] = None,
     date_logs: Optional[list[dict[str, Any]]] = None,
-) -> tuple[Optional[float], dict[str, dict[str, Any]]]:
-    """Return (prev_close, {minute_iso: {close, prev_close, diff, diff_pct, is_positive}}) for NASDAQ proxy.
+) -> tuple[Optional[float], Optional[float], dict[str, dict[str, Any]]]:
+    """Return (prev_close, open_price, {minute_iso: {...}}) for NASDAQ proxy.
 
-    Combines persisted ``logs/minute-summary-*.jsonl`` snapshots, persisted
-    ``logs/nasdaq/*.log`` tracker output (``NASDAQ_MINUTE`` / ``NASDAQ_PREV_CLOSE``),
-    and live in-memory ``nasdaq_tracker`` / ``kinematics_history`` state.
+    Combines incrementally cached ``logs/minute-summary-*.jsonl`` snapshots,
+    ``logs/nasdaq/*.log`` tracker output (``NASDAQ_MINUTE`` / ``NASDAQ_PREV_CLOSE`` /
+    ``NASDAQ_OPEN_PRICE``), and live in-memory ``nasdaq_tracker`` / ``kinematics_history`` state.
     """
     nq_sym = str(nq_symbol or "QQQ").strip().upper() or "QQQ"
     prev_close: Optional[float] = None
+    open_price: Optional[float] = None
     minute_map: dict[str, dict[str, Any]] = {}
     nq_close_by_min: dict[str, float] = {}
 
@@ -270,9 +715,10 @@ def _build_nasdaq_minute_map(
         day_start_ep, _ = _date_bounds_utc_epoch(target_date)
 
     log_root = getattr(_cfg, "LOG_ROOT", None)
+    tz_key = str(_display_tz())
     prio_order = tuple(str(x).upper() for x in (getattr(_cfg, "PROVIDER_PRIORITY", None) or ()))
 
-    # 1. Persisted minute-summary-*.jsonl files (contain full nasdaq_market block per minute)
+    # 1. Persisted minute-summary-*.jsonl files (stat/tail cached)
     if log_root is not None and log_root.exists() and log_root.is_dir():
         for p in sorted(log_root.glob("minute-summary-*.jsonl")):
             try:
@@ -280,64 +726,35 @@ def _build_nasdaq_minute_map(
                     continue
                 if day_start_ep is not None and p.stat().st_mtime < (day_start_ep - 60.0):
                     continue
-                with open(p, "r", encoding="utf-8", errors="replace") as fh:
-                    for raw in fh:
-                        line = raw.strip()
-                        if not line:
-                            continue
-                        try:
-                            rec = json.loads(line)
-                        except Exception:
-                            continue
-                        mk = _minute_iso_key(
-                            rec.get("minute_start_utc") or rec.get("minute_utc") or rec.get("minute")
-                        )
-                        if not mk:
-                            continue
-                        if target_date and _date_key_in_display_tz(mk) != target_date:
-                            continue
-                        nq_block = rec.get("nasdaq_market") if isinstance(rec.get("nasdaq_market"), dict) else None
-                        if isinstance(nq_block, dict):
-                            blk_sym = str(nq_block.get("symbol") or nq_sym).strip().upper()
-                            if blk_sym == nq_sym:
-                                pc = _opt_safe_float(
-                                    nq_block.get("prev_close")
-                                    if nq_block.get("prev_close") is not None
-                                    else nq_block.get("reference_price"),
-                                    None,
-                                )
-                                cl = _opt_safe_float(nq_block.get("current_price"), None)
-                                diff = _opt_safe_float(nq_block.get("diff"), None)
-                                dpct = _opt_safe_float(nq_block.get("diff_pct"), None)
-                                is_pos = (
-                                    nq_block.get("is_positive")
-                                    if isinstance(nq_block.get("is_positive"), bool)
-                                    else None
-                                )
-                                if pc is not None and pc > 0:
-                                    prev_close = pc
-                                if diff is None and cl is not None and pc is not None and pc > 0:
-                                    diff = cl - pc
-                                    dpct = (diff / pc) * 100.0
-                                if is_pos is None and diff is not None:
-                                    is_pos = diff > 0.0
-                                if diff is not None or is_pos is not None or cl is not None:
-                                    minute_map[mk] = {
-                                        "close": round(cl, 4) if cl is not None else None,
-                                        "prev_close": round(pc, 4) if pc is not None else None,
-                                        "diff": round(diff, 4) if diff is not None else None,
-                                        "diff_pct": round(dpct, 3) if dpct is not None else None,
-                                        "is_positive": is_pos,
-                                    }
-                        syms_block = rec.get("symbols")
-                        if isinstance(syms_block, dict) and nq_sym in syms_block:
-                            cl_s = _extract_sym_close_from_summary(syms_block.get(nq_sym), prio_order)
-                            if cl_s is not None:
-                                nq_close_by_min[mk] = cl_s
             except OSError:
                 continue
+            f_state = _load_minute_summary_nq_state(p, nq_sym, tz_key, prio_order)
+            if not f_state:
+                continue
+            if target_date:
+                pc = f_state["prev_close_by_date"].get(target_date) or f_state["prev_close_any"]
+                if pc is not None and pc > 0:
+                    prev_close = pc
+                op = (f_state.get("open_by_date") or {}).get(target_date) or f_state.get("open_any")
+                if op is not None and op > 0:
+                    open_price = op
+                d_entries = f_state["entries_by_date"].get(target_date)
+                if d_entries:
+                    minute_map.update(d_entries)
+                d_closes = f_state["closes_by_date"].get(target_date)
+                if d_closes:
+                    nq_close_by_min.update(d_closes)
+            else:
+                if f_state["prev_close_any"] is not None:
+                    prev_close = f_state["prev_close_any"]
+                if f_state.get("open_any") is not None:
+                    open_price = f_state.get("open_any")
+                for d_entries in f_state["entries_by_date"].values():
+                    minute_map.update(d_entries)
+                for d_closes in f_state["closes_by_date"].values():
+                    nq_close_by_min.update(d_closes)
 
-        # 2. Persisted logs/nasdaq/*.log files written by NasdaqMarketTracker
+        # 2. Persisted logs/nasdaq/*.log files written by NasdaqMarketTracker (stat/tail cached)
         nq_dir = log_root / "nasdaq"
         if nq_dir.exists() and nq_dir.is_dir():
             for p in sorted(nq_dir.glob("*.log")):
@@ -349,53 +766,52 @@ def _build_nasdaq_minute_map(
                         continue
                     if day_start_ep is not None and p.stat().st_mtime < (day_start_ep - 60.0):
                         continue
-                    with open(p, "r", encoding="utf-8", errors="replace") as fh:
-                        for raw in fh:
-                            if "NASDAQ_MINUTE" not in raw and "NASDAQ_PREV_CLOSE" not in raw:
-                                continue
-                            kv = dict(_KV_TOKEN_RE.findall(raw))
-                            if str(kv.get("symbol") or "").strip().upper() != nq_sym:
-                                continue
-                            if "NASDAQ_PREV_CLOSE" in raw:
-                                if not target_date or kv.get("date") == target_date:
-                                    pc = _opt_safe_float(kv.get("prev_close"), None)
-                                    if pc is not None and pc > 0:
-                                        prev_close = pc
-                                continue
-                            if "NASDAQ_MINUTE" in raw:
-                                mk = _minute_iso_key(kv.get("minute"))
-                                if not mk:
-                                    continue
-                                if target_date:
-                                    mk_day = _date_key_in_display_tz(mk)
-                                    if mk_day != target_date and kv.get("date") != target_date:
-                                        continue
-                                pc = _opt_safe_float(kv.get("prev_close"), None)
-                                cl = _opt_safe_float(kv.get("current"), None)
-                                diff = _opt_safe_float(kv.get("diff"), None)
-                                dpct_raw = str(kv.get("diff_pct") or "").rstrip("%")
-                                dpct = _opt_safe_float(dpct_raw, None)
-                                pos_s = str(kv.get("positive") or "").strip().lower()
-                                is_pos = True if pos_s == "true" else (False if pos_s == "false" else None)
-                                if pc is not None and pc > 0:
-                                    prev_close = pc
-                                if diff is None and cl is not None and pc is not None and pc > 0:
-                                    diff = cl - pc
-                                    if dpct is None:
-                                        dpct = (diff / pc) * 100.0
-                                if is_pos is None and diff is not None:
-                                    is_pos = diff > 0.0
-                                if diff is not None or is_pos is not None or cl is not None:
-                                    prev_entry = minute_map.get(mk) or {}
-                                    minute_map[mk] = {
-                                        "close": round(cl, 4) if cl is not None else prev_entry.get("close"),
-                                        "prev_close": round(pc, 4) if pc is not None else prev_entry.get("prev_close"),
-                                        "diff": round(diff, 4) if diff is not None else prev_entry.get("diff"),
-                                        "diff_pct": round(dpct, 3) if dpct is not None else prev_entry.get("diff_pct"),
-                                        "is_positive": is_pos if is_pos is not None else prev_entry.get("is_positive"),
-                                    }
                 except OSError:
                     continue
+                l_state = _load_nasdaq_log_state(p, nq_sym, tz_key)
+                if not l_state:
+                    continue
+                if target_date:
+                    pc = l_state["prev_close_by_date"].get(target_date)
+                    if pc is not None and pc > 0:
+                        prev_close = pc
+                    op = (l_state.get("open_by_date") or {}).get(target_date)
+                    if op is not None and op > 0:
+                        open_price = op
+                    d_entries = l_state["entries_by_date"].get(target_date)
+                    if d_entries:
+                        for mk, entry in d_entries.items():
+                            prev_entry = minute_map.get(mk) or {}
+                            minute_map[mk] = {
+                                "close": entry["close"] if entry.get("close") is not None else prev_entry.get("close"),
+                                "prev_close": entry["prev_close"] if entry.get("prev_close") is not None else prev_entry.get("prev_close"),
+                                "diff": entry["diff"] if entry.get("diff") is not None else prev_entry.get("diff"),
+                                "diff_pct": entry["diff_pct"] if entry.get("diff_pct") is not None else prev_entry.get("diff_pct"),
+                                "is_positive": entry["is_positive"] if entry.get("is_positive") is not None else prev_entry.get("is_positive"),
+                                "open_price": entry.get("open_price") if entry.get("open_price") is not None else prev_entry.get("open_price"),
+                                "open_diff": entry.get("open_diff") if entry.get("open_diff") is not None else prev_entry.get("open_diff"),
+                                "open_diff_pct": entry.get("open_diff_pct") if entry.get("open_diff_pct") is not None else prev_entry.get("open_diff_pct"),
+                                "is_above_open": entry.get("is_above_open") if entry.get("is_above_open") is not None else prev_entry.get("is_above_open"),
+                            }
+                else:
+                    if l_state["prev_close_any"] is not None:
+                        prev_close = l_state["prev_close_any"]
+                    if l_state.get("open_any") is not None:
+                        open_price = l_state.get("open_any")
+                    for d_entries in l_state["entries_by_date"].values():
+                        for mk, entry in d_entries.items():
+                            prev_entry = minute_map.get(mk) or {}
+                            minute_map[mk] = {
+                                "close": entry["close"] if entry.get("close") is not None else prev_entry.get("close"),
+                                "prev_close": entry["prev_close"] if entry.get("prev_close") is not None else prev_entry.get("prev_close"),
+                                "diff": entry["diff"] if entry.get("diff") is not None else prev_entry.get("diff"),
+                                "diff_pct": entry["diff_pct"] if entry.get("diff_pct") is not None else prev_entry.get("diff_pct"),
+                                "is_positive": entry["is_positive"] if entry.get("is_positive") is not None else prev_entry.get("is_positive"),
+                                "open_price": entry.get("open_price") if entry.get("open_price") is not None else prev_entry.get("open_price"),
+                                "open_diff": entry.get("open_diff") if entry.get("open_diff") is not None else prev_entry.get("open_diff"),
+                                "open_diff_pct": entry.get("open_diff_pct") if entry.get("open_diff_pct") is not None else prev_entry.get("open_diff_pct"),
+                                "is_above_open": entry.get("is_above_open") if entry.get("is_above_open") is not None else prev_entry.get("is_above_open"),
+                            }
 
     # 3. Live in-memory nasdaq_tracker (scoped to target_date when specified)
     nq_tracker = getattr(coordinator, "nasdaq_tracker", None) if coordinator is not None else None
@@ -415,23 +831,34 @@ def _build_nasdaq_minute_map(
                         )
                         if pc_live is not None and pc_live > 0:
                             prev_close = pc_live
+                    if open_price is None:
+                        op_live = _opt_safe_float(live_snap.get("open_price"), None)
+                        if op_live is not None and op_live > 0:
+                            open_price = op_live
                     mk_live = _minute_iso_key(live_snap.get("current_minute_utc"))
                     cl_live = _opt_safe_float(live_snap.get("current_price"), None)
                     diff_live = _opt_safe_float(live_snap.get("diff"), None)
                     dpct_live = _opt_safe_float(live_snap.get("diff_pct"), None)
                     pos_live = live_snap.get("is_positive") if isinstance(live_snap.get("is_positive"), bool) else None
-                    if mk_live and (diff_live is not None or pos_live is not None) and mk_live not in minute_map:
+                    odiff_live = _opt_safe_float(live_snap.get("open_diff"), None)
+                    odpct_live = _opt_safe_float(live_snap.get("open_diff_pct"), None)
+                    above_open_live = live_snap.get("is_above_open") if isinstance(live_snap.get("is_above_open"), bool) else None
+                    if mk_live and (diff_live is not None or pos_live is not None or odiff_live is not None) and mk_live not in minute_map:
                         minute_map[mk_live] = {
                             "close": round(cl_live, 4) if cl_live is not None else None,
                             "prev_close": round(prev_close, 4) if prev_close is not None else None,
                             "diff": round(diff_live, 4) if diff_live is not None else None,
                             "diff_pct": round(dpct_live, 3) if dpct_live is not None else None,
                             "is_positive": pos_live if pos_live is not None else (diff_live > 0.0 if diff_live is not None else None),
+                            "open_price": round(open_price, 4) if open_price is not None else None,
+                            "open_diff": round(odiff_live, 4) if odiff_live is not None else None,
+                            "open_diff_pct": round(odpct_live, 3) if odpct_live is not None else None,
+                            "is_above_open": above_open_live if above_open_live is not None else (odiff_live > 0.0 if odiff_live is not None else None),
                         }
         except Exception:
             pass
 
-    # Fallback: extract prev_close from matched OPTION_BUY_ANALYSIS logs if still missing
+    # Fallback: extract prev_close / open_price from matched OPTION_BUY_ANALYSIS logs if still missing
     if prev_close is None and date_logs:
         for rec in date_logs:
             m = _REASON_PREV_CLOSE_RE.search(str(rec.get("reason") or ""))
@@ -439,6 +866,14 @@ def _build_nasdaq_minute_map(
                 pc_r = _opt_safe_float(m.group(1), None)
                 if pc_r is not None and pc_r > 0:
                     prev_close = pc_r
+                    break
+    if open_price is None and date_logs:
+        for rec in date_logs:
+            m = _REASON_OPEN_PRICE_RE.search(str(rec.get("reason") or ""))
+            if m:
+                op_r = _opt_safe_float(m.group(1), None)
+                if op_r is not None and op_r > 0:
+                    open_price = op_r
                     break
 
     # 4. Fill remaining minutes from in-memory kinematics_history + summary QQQ closes
@@ -454,26 +889,68 @@ def _build_nasdaq_minute_map(
                 if len(filtered_hist) > len(best_hist):
                     best_hist = filtered_hist
         for h in best_hist:
-            mk = _minute_iso_key(h.get("timestamp"))
+            ts_h = h.get("timestamp")
+            mk = _minute_iso_key(ts_h)
             cl = _opt_safe_float(h.get("close"), None)
+            if open_price is None:
+                m_h = _ts_meta(ts_h)
+                if m_h is not None and 9 * 60 + 30 <= m_h[4] <= 9 * 60 + 32:
+                    op_h = _opt_safe_float(h.get("open"), None) or cl
+                    if op_h is not None and op_h > 0:
+                        open_price = op_h
             if mk and cl is not None and mk not in nq_close_by_min:
                 nq_close_by_min[mk] = cl
 
+    # Derive day open_price from earliest 09:30-09:35 ET bar if still unavailable
+    if open_price is None:
+        all_cand_mins = sorted(set(minute_map.keys()) | set(nq_close_by_min.keys()))
+        for mk in all_cand_mins:
+            m_mk = _ts_meta(mk)
+            if m_mk is not None and 9 * 60 + 30 <= m_mk[4] <= 9 * 60 + 35:
+                c_cand = (minute_map.get(mk) or {}).get("close") or nq_close_by_min.get(mk)
+                c_f = _opt_safe_float(c_cand, None)
+                if c_f is not None and c_f > 0:
+                    open_price = c_f
+                    break
+
     for mk, cl in nq_close_by_min.items():
-        if mk in minute_map and minute_map[mk].get("diff") is not None:
+        existing = minute_map.get(mk)
+        if existing and existing.get("diff") is not None and existing.get("open_diff") is not None:
             continue
         diff = (cl - prev_close) if (prev_close is not None and prev_close > 0) else None
         dpct = ((diff / prev_close) * 100.0) if (diff is not None and prev_close) else None
-        if diff is not None:
-            minute_map[mk] = {
-                "close": round(cl, 4),
-                "prev_close": round(prev_close, 4),
-                "diff": round(diff, 4),
-                "diff_pct": round(dpct, 3) if dpct is not None else None,
-                "is_positive": diff > 0.0,
-            }
+        odiff = (cl - open_price) if (open_price is not None and open_price > 0) else None
+        odpct = ((odiff / open_price) * 100.0) if (odiff is not None and open_price) else None
+        if diff is not None or odiff is not None:
+            base = dict(existing or {})
+            base.setdefault("close", round(cl, 4))
+            if prev_close is not None:
+                base.setdefault("prev_close", round(prev_close, 4))
+            if diff is not None and base.get("diff") is None:
+                base["diff"] = round(diff, 4)
+                base["diff_pct"] = round(dpct, 3) if dpct is not None else None
+                base["is_positive"] = diff > 0.0
+            if open_price is not None:
+                base.setdefault("open_price", round(open_price, 4))
+            if odiff is not None and base.get("open_diff") is None:
+                base["open_diff"] = round(odiff, 4)
+                base["open_diff_pct"] = round(odpct, 3) if odpct is not None else None
+                base["is_above_open"] = odiff > 0.0
+            minute_map[mk] = base
 
-    return prev_close, minute_map
+    # Backfill open_diff / open_diff_pct on existing entries that lacked open_price at log time
+    if open_price is not None and open_price > 0:
+        for mk, entry in minute_map.items():
+            if entry.get("open_price") is None:
+                entry["open_price"] = round(open_price, 4)
+            cl_e = _opt_safe_float(entry.get("close"), None)
+            if entry.get("open_diff") is None and cl_e is not None:
+                od = cl_e - open_price
+                entry["open_diff"] = round(od, 4)
+                entry["open_diff_pct"] = round((od / open_price) * 100.0, 3)
+                entry["is_above_open"] = od > 0.0
+
+    return prev_close, open_price, minute_map
 
 
 def _evaluate_bar_gates(
@@ -485,13 +962,15 @@ def _evaluate_bar_gates(
     nq_prev_close: Optional[float],
     nq_minute_map: dict[str, dict[str, Any]],
     nq_live_status: Optional[dict[str, Any]],
+    nq_open_price: Optional[float] = None,
     is_today: bool = True,
     portfolio_ctx: Optional[dict[str, Any]] = None,
     log_rec: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
-    """Evaluate all 8 buy-side gates for one minute bar and report PASS/CLOSE/FAIL/DISABLED/N/A."""
+    """Evaluate all 9 buy-side gates for one minute bar and report PASS/CLOSE/FAIL/DISABLED/N/A."""
     ts_raw = bar.get("timestamp")
-    min_key = _minute_iso_key(ts_raw)
+    ts_meta = _ts_meta(ts_raw)
+    min_key = ts_meta[1] if ts_meta is not None else None
     close_val = _opt_safe_float(bar.get("close"), None)
     rsi = _opt_safe_float(bar.get("rsi"), None)
     rsi_30d = _opt_safe_float(bar.get("rsi_30d"), None)
@@ -525,14 +1004,27 @@ def _evaluate_bar_gates(
             "detail": "Unrestricted (entry_window_start_et & end_et blank)",
         }
     else:
-        win_ok, win_reject = _is_within_entry_window_et(ts_raw, win_start, win_end)
-        et_clock = "--"
-        et_mod = None
-        dt = _opt_parse_utc(ts_raw)
-        if dt is not None:
-            et_dt = as_utc(dt).astimezone(MARKET_TZ)
-            et_clock = et_dt.strftime("%H:%M ET")
-            et_mod = et_dt.hour * 60 + et_dt.minute
+        start_m = _parse_hhmm_minutes(win_start)
+        end_m = _parse_hhmm_minutes(win_end)
+        if ts_meta is not None and (start_m is not None or end_m is not None):
+            et_label = ts_meta[3]
+            et_clock = f"{et_label} ET"
+            et_mod = ts_meta[4]
+            win_label = f"{win_start or '*'}-{win_end or '*'}"
+            if start_m is not None and end_m is not None and start_m > end_m:
+                win_ok = et_mod >= start_m or et_mod <= end_m
+            else:
+                win_ok = (start_m is None or et_mod >= start_m) and (end_m is None or et_mod <= end_m)
+            win_reject = None if win_ok else f"outside_entry_window_et(et={et_label},window={win_label})"
+        else:
+            win_ok, win_reject = _is_within_entry_window_et(ts_raw, win_start, win_end)
+            et_clock = "--"
+            et_mod = None
+            dt = _opt_parse_utc(ts_raw)
+            if dt is not None:
+                et_dt = as_utc(dt).astimezone(MARKET_TZ)
+                et_clock = et_dt.strftime("%H:%M ET")
+                et_mod = et_dt.hour * 60 + et_dt.minute
         if win_ok:
             gates["entry_window"] = {
                 "enabled": True,
@@ -543,7 +1035,6 @@ def _evaluate_bar_gates(
                 "detail": f"{et_clock} inside [{win_start or '*'}..{win_end or '*'}]",
             }
         else:
-            start_m = _parse_hhmm_minutes(win_start)
             close_to_win = bool(et_mod is not None and start_m is not None and 0 < (start_m - et_mod) <= 15)
             gates["entry_window"] = {
                 "enabled": True,
@@ -911,7 +1402,83 @@ def _evaluate_bar_gates(
             }
             reason_tokens.append(f"nasdaq_down({nq_sym}={nq_act_str})")
 
-    # 7. Portfolio Caps, Cooldown & Order Sizing (GATE 7)
+    # 7. NASDAQ Intraday Open / Gap-Fade Gate (QQQ vs today's 09:30 ET open)
+    nq_open_on = bool(cfg.get("nasdaq_must_be_above_open"))
+    nq_open_live_px = _opt_safe_float(nq_live_status.get("open_price"), None) if isinstance(nq_live_status, dict) else None
+    nq_open_px = _opt_safe_float(nq_bar.get("open_price"), None) if nq_bar else (nq_open_price or nq_open_live_px)
+    if nq_open_px is None:
+        nq_open_px = nq_open_price or nq_open_live_px
+    nq_odiff = _opt_safe_float(nq_bar.get("open_diff"), None) if nq_bar else None
+    nq_odpct = _opt_safe_float(nq_bar.get("open_diff_pct"), None) if nq_bar else None
+    if nq_odiff is None and is_today and idx == len(bars) - 1 and isinstance(nq_live_status, dict):
+        nq_odiff = _opt_safe_float(nq_live_status.get("open_diff"), None)
+        nq_odpct = _opt_safe_float(nq_live_status.get("open_diff_pct"), None)
+        if nq_cl_px is None:
+            nq_cl_px = _opt_safe_float(nq_live_status.get("current_price"), None)
+    if nq_odiff is None and nq_cl_px is not None and nq_open_px is not None and nq_open_px > 0:
+        nq_odiff = round(nq_cl_px - nq_open_px, 4)
+        nq_odpct = round((nq_odiff / nq_open_px) * 100.0, 3)
+    nq_above_open_flag = (
+        nq_bar.get("is_above_open")
+        if (nq_bar and isinstance(nq_bar.get("is_above_open"), bool))
+        else (
+            nq_odiff > 0.0
+            if nq_odiff is not None
+            else (nq_live_status.get("is_above_open") if (is_today and idx == len(bars) - 1 and isinstance(nq_live_status, dict) and isinstance(nq_live_status.get("is_above_open"), bool)) else None)
+        )
+    )
+    nq_o_act_str = (
+        f"{nq_odpct:+.2f}%"
+        if nq_odpct is not None
+        else (f"{nq_odiff:+.2f}" if nq_odiff is not None else ("ABOVE" if nq_above_open_flag is True else ("<=0" if nq_above_open_flag is False else "n/a")))
+    )
+    nq_o_px_ctx = (
+        f" (${nq_cl_px:.2f} vs Open ${nq_open_px:.2f})"
+        if (nq_cl_px is not None and nq_open_px is not None)
+        else ""
+    )
+
+    if not nq_open_on:
+        gates["nasdaq_open"] = {
+            "enabled": False,
+            "status": "DISABLED",
+            "proximity_pct": 100,
+            "actual": nq_o_act_str,
+            "target": f"{nq_sym} > 09:30 open (off)",
+            "detail": f"Disabled (nasdaq_must_be_above_open=false · {nq_sym} {nq_o_act_str}{nq_o_px_ctx})",
+        }
+    else:
+        if nq_above_open_flag is None:
+            gates["nasdaq_open"] = {
+                "enabled": True,
+                "status": "N/A",
+                "proximity_pct": 50,
+                "actual": "n/a",
+                "target": f"{nq_sym} > 09:30 open",
+                "detail": f"{nq_sym} 09:30 open delta unavailable (no {nq_sym} open/minute entry for bar)",
+            }
+        elif nq_above_open_flag is True:
+            gates["nasdaq_open"] = {
+                "enabled": True,
+                "status": "PASS",
+                "proximity_pct": 100,
+                "actual": nq_o_act_str,
+                "target": f"{nq_sym} > 09:30 open",
+                "detail": f"{nq_sym} above open ({nq_o_act_str}{nq_o_px_ctx})",
+            }
+        else:
+            close_nq_open = nq_odpct is not None and nq_odpct >= -0.25
+            gates["nasdaq_open"] = {
+                "enabled": True,
+                "status": "CLOSE" if close_nq_open else "FAIL",
+                "proximity_pct": max(0, min(99, int(round(100.0 - abs(nq_odpct or 1.0) * 60.0)))) if close_nq_open else 15,
+                "actual": nq_o_act_str,
+                "target": f"{nq_sym} > 09:30 open",
+                "detail": f"nasdaq_below_open({nq_sym}={nq_o_act_str}{nq_o_px_ctx})",
+            }
+            reason_tokens.append(f"nasdaq_below_open({nq_sym}={nq_o_act_str})")
+
+    # 8. Portfolio Caps, Cooldown & Order Sizing (GATE 8)
     p_ctx = portfolio_ctx or {}
     open_n = int(p_ctx.get("open_option_count") or 0)
     max_open = max(1, int(cfg.get("max_open_contracts") or 1))
@@ -966,7 +1533,7 @@ def _evaluate_bar_gates(
             "detail": f"open={open_n}/{max_open}, cooldown={cfg['cooldown_minutes']}m, qty={cfg['qty']}",
         }
 
-    # 8. Option Strike Selection, Spread & Liquidity (GATE 8)
+    # 9. Option Strike Selection, Spread & Liquidity (GATE 9)
     cc = p_ctx.get("cached_contract") if isinstance(p_ctx.get("cached_contract"), dict) else None
     spr_pct = _opt_safe_float(cc.get("spread_pct"), None) if cc else None
     max_spr = float(cfg.get("max_spread_pct") or 0.0)
@@ -1050,6 +1617,7 @@ def _evaluate_bar_gates(
         "overall_status": overall_status,
         "composite_reason": composite_reason,
         "nasdaq_diff_pct": nq_dpct,
+        "nasdaq_open_diff_pct": nq_odpct,
     }
 
 
@@ -1085,6 +1653,32 @@ def _normalize_trade_event(ev: Any, *, is_cancel: bool = False) -> Optional[dict
     return out
 
 
+def _fast_count_bar_dates_for_symbol(coordinator: Any, target_sym: str) -> dict[str, int]:
+    """Count bars per display-TZ date from coordinator.kinematics_history without copying bar dicts."""
+    if coordinator is None or not target_sym:
+        return {}
+    kh_map = getattr(coordinator, "kinematics_history", None) or {}
+    best_score = (-1, -1, "")
+    best_hist = None
+    for (prov, sym), hist in list(kh_map.items()):
+        if str(sym or "").strip().upper() != target_sym or not hist:
+            continue
+        tail_20 = hist[-20:]
+        rsi_count_tail = sum(1 for h in tail_20 if h.get("rsi") is not None)
+        last_ts = str(hist[-1].get("timestamp") or "")
+        score = (rsi_count_tail, len(hist), last_ts)
+        if score > best_score:
+            best_score = score
+            best_hist = hist
+    counts: dict[str, int] = {}
+    if best_hist:
+        for h in best_hist:
+            dk = _date_key_in_display_tz(h.get("timestamp"))
+            if dk:
+                counts[dk] = counts.get(dk, 0) + 1
+    return counts
+
+
 def build_visualize_buy_payload(
     coordinator: Any,
     symbol: Optional[str] = None,
@@ -1108,6 +1702,86 @@ def build_visualize_buy_payload(
     max_hist_cap = max(2, int(_cfg.KINEMATICS_HISTORY_MAX_BARS or 2400))
     cap = max(2, min(max_hist_cap, int(history_limit or 240)))
 
+    log_counts_by_date: dict[str, int] = {}
+    if target_sym:
+        try:
+            date_counts_fn = getattr(_option_logs_mod, "get_option_log_date_counts", None)
+            if callable(date_counts_fn):
+                log_counts_by_date = date_counts_fn(
+                    stream_filter="BUY",
+                    exact_symbol=target_sym,
+                    limit_per_file=50000,
+                )
+            else:
+                fallback_scan = read_option_analysis_logs(
+                    limit_per_file=50000,
+                    max_total_entries=5000,
+                    stream_filter="BUY",
+                    exact_symbol=target_sym,
+                )
+                for rec in fallback_scan.get("entries") or []:
+                    dk = _date_key_in_display_tz(rec.get("minute") or rec.get("timestamp"))
+                    if dk:
+                        log_counts_by_date[dk] = log_counts_by_date.get(dk, 0) + 1
+        except Exception:
+            log_counts_by_date = {}
+
+    nq_tracker = getattr(coordinator, "nasdaq_tracker", None) if coordinator is not None else None
+    nq_live_status = None
+    if nq_tracker is not None and hasattr(nq_tracker, "get_status"):
+        try:
+            nq_live_status = nq_tracker.get_status()
+        except Exception:
+            nq_live_status = None
+
+    if dates_only:
+        bar_counts_by_date = _fast_count_bar_dates_for_symbol(coordinator, target_sym)
+        buy_ev_counts_by_date: dict[str, int] = {}
+        if coordinator is not None and target_sym:
+            try:
+                fast_buys, _fast_sells, _fast_cancels = _gather_symbol_trade_events(
+                    coordinator, target_sym, include_cancels=True
+                )
+                for ev in fast_buys:
+                    dk = _date_key_in_display_tz(_trade_event_ts(ev))
+                    if dk:
+                        buy_ev_counts_by_date[dk] = buy_ev_counts_by_date.get(dk, 0) + 1
+            except Exception:
+                buy_ev_counts_by_date = {}
+
+        date_keys = set(bar_counts_by_date.keys()) | set(log_counts_by_date.keys()) | set(buy_ev_counts_by_date.keys())
+        date_keys.add(today_date)
+        available_dates = [
+            {
+                "date": dk,
+                "label": _format_date_label(dk, dk == today_date),
+                "bars_count": bar_counts_by_date.get(dk, 0),
+                "logs_count": log_counts_by_date.get(dk, 0),
+                "buy_events_count": buy_ev_counts_by_date.get(dk, 0),
+                "is_today": (dk == today_date),
+            }
+            for dk in sorted(date_keys, reverse=True)
+        ]
+        default_date = today_date
+        for d_info in available_dates:
+            if d_info["bars_count"] > 0 or d_info["logs_count"] > 0:
+                default_date = d_info["date"]
+                break
+        return {
+            "symbol": target_sym,
+            "available_symbols": symbols,
+            "today_date": today_date,
+            "default_date": default_date,
+            "selected_date": clean_target_date or default_date,
+            "available_dates": available_dates,
+            "buy_config": cfg,
+            "nasdaq_market": nq_live_status,
+        }
+
+    sel_date = clean_target_date or today_date
+    is_today = (sel_date == today_date)
+    day_start_ep, day_stop_ep = _date_bounds_utc_epoch(sel_date)
+
     # Fetch full in-memory history window first so date discovery & historical lookback
     # retain earlier sessions (e.g. Friday 12/11 viewed on Sunday 12/13).
     hist_payload = (
@@ -1115,7 +1789,7 @@ def build_visualize_buy_payload(
             coordinator,
             target_sym,
             history_limit=max_hist_cap,
-            include_live_ticks=bool(include_live_ticks and (clean_target_date is None or clean_target_date == today_date)),
+            include_live_ticks=bool(include_live_ticks and is_today),
         )
         if (coordinator is not None and target_sym)
         else {
@@ -1137,35 +1811,19 @@ def build_visualize_buy_payload(
     all_cancel_events = list(hist_payload.get("cancel_events") or [])
 
     bar_counts_by_date: dict[str, int] = {}
+    date_bars: list[dict[str, Any]] = []
     for pt in all_bars_raw:
         dk = _date_key_in_display_tz(pt.get("timestamp"))
         if dk:
             bar_counts_by_date[dk] = bar_counts_by_date.get(dk, 0) + 1
+            if dk == sel_date:
+                date_bars.append(pt)
 
     buy_ev_counts_by_date: dict[str, int] = {}
     for ev in all_buy_events:
         dk = _date_key_in_display_tz(_trade_event_ts(ev))
         if dk:
             buy_ev_counts_by_date[dk] = buy_ev_counts_by_date.get(dk, 0) + 1
-
-    all_symbol_logs: list[dict[str, Any]] = []
-    log_counts_by_date: dict[str, int] = {}
-    if target_sym:
-        try:
-            logs_scan = read_option_analysis_logs(
-                limit_per_file=50000,
-                max_total_entries=3000,
-                stream_filter="BUY",
-                exact_symbol=target_sym,
-            )
-            all_symbol_logs = list(logs_scan.get("entries") or [])
-            for rec in all_symbol_logs:
-                dk = _date_key_in_display_tz(rec.get("timestamp") or rec.get("minute"))
-                if dk:
-                    log_counts_by_date[dk] = log_counts_by_date.get(dk, 0) + 1
-        except Exception:
-            all_symbol_logs = []
-            log_counts_by_date = {}
 
     date_keys = set(bar_counts_by_date.keys()) | set(log_counts_by_date.keys()) | set(buy_ev_counts_by_date.keys())
     date_keys.add(today_date)
@@ -1187,38 +1845,21 @@ def build_visualize_buy_payload(
             default_date = d_info["date"]
             break
 
-    nq_tracker = getattr(coordinator, "nasdaq_tracker", None) if coordinator is not None else None
-    nq_live_status = None
-    if nq_tracker is not None and hasattr(nq_tracker, "get_status"):
+    # Fetch ONLY sel_date BUY logs using date-bounded start_epoch/stop_epoch
+    date_logs: list[dict[str, Any]] = []
+    if target_sym:
         try:
-            nq_live_status = nq_tracker.get_status()
+            logs_scan = read_option_analysis_logs(
+                limit_per_file=50000,
+                max_total_entries=3000,
+                stream_filter="BUY",
+                exact_symbol=target_sym,
+                start_epoch=day_start_ep,
+                stop_epoch=day_stop_ep,
+            )
+            date_logs = list(logs_scan.get("entries") or [])
         except Exception:
-            nq_live_status = None
-
-    if dates_only:
-        return {
-            "symbol": target_sym,
-            "available_symbols": symbols,
-            "today_date": today_date,
-            "default_date": default_date,
-            "selected_date": clean_target_date or default_date,
-            "available_dates": available_dates,
-            "buy_config": cfg,
-            "nasdaq_market": nq_live_status,
-        }
-
-    sel_date = clean_target_date or today_date
-    is_today = (sel_date == today_date)
-
-    # Filter bars, logs, and trade events strictly to selected_date
-    date_bars = [
-        pt for pt in all_bars_raw
-        if _date_key_in_display_tz(pt.get("timestamp")) == sel_date
-    ]
-    date_logs = [
-        rec for rec in all_symbol_logs
-        if _date_key_in_display_tz(rec.get("timestamp") or rec.get("minute")) == sel_date
-    ]
+            date_logs = []
     log_only_fallback = False
     if not date_bars and date_logs:
         date_bars = _synthesize_bars_from_logs(date_logs)
@@ -1337,7 +1978,7 @@ def build_visualize_buy_payload(
             elif (rec_cad not in {"15s", "15s_log_only"}) or ("QUALIFIED" in str(rec.get("decision") or "").upper()):
                 log_by_minute[mk] = rec
 
-    nq_prev_close, nq_minute_map = _build_nasdaq_minute_map(
+    nq_prev_close, nq_open_price, nq_minute_map = _build_nasdaq_minute_map(
         coordinator,
         cfg["nasdaq_symbol"],
         target_date=sel_date,
@@ -1351,13 +1992,18 @@ def build_visualize_buy_payload(
         effective_nq_market = {
             "symbol": cfg["nasdaq_symbol"],
             "gate_enabled": bool(cfg["nasdaq_must_be_positive"]),
+            "open_gate_enabled": bool(cfg["nasdaq_must_be_above_open"]),
             "trading_date": sel_date,
             "prev_close": latest_nq.get("prev_close") if latest_nq.get("prev_close") is not None else nq_prev_close,
+            "open_price": latest_nq.get("open_price") if latest_nq.get("open_price") is not None else nq_open_price,
             "current_price": latest_nq.get("close"),
             "current_minute_utc": latest_nq_mk,
             "diff": latest_nq.get("diff"),
             "diff_pct": latest_nq.get("diff_pct"),
             "is_positive": latest_nq.get("is_positive"),
+            "open_diff": latest_nq.get("open_diff"),
+            "open_diff_pct": latest_nq.get("open_diff_pct"),
+            "is_above_open": latest_nq.get("is_above_open"),
             "status": "lookback",
         }
 
@@ -1451,6 +2097,7 @@ def build_visualize_buy_payload(
             idx=idx,
             cfg=cfg,
             nq_prev_close=nq_prev_close,
+            nq_open_price=nq_open_price,
             nq_minute_map=nq_minute_map,
             nq_live_status=nq_live_status,
             is_today=is_today,
@@ -1470,6 +2117,7 @@ def build_visualize_buy_payload(
             "overall_status": eval_res["overall_status"],
             "composite_reason": eval_res["composite_reason"],
             "nasdaq_diff_pct": eval_res["nasdaq_diff_pct"],
+            "nasdaq_open_diff_pct": eval_res["nasdaq_open_diff_pct"],
             "logged_decision": log_rec.get("decision") if log_rec else None,
             "logged_reason": log_rec.get("reason") if log_rec else None,
             "logged_contract": log_rec.get("contract") if log_rec else None,
@@ -1517,6 +2165,8 @@ def build_visualize_buy_payload(
                 max_total_entries=1500,
                 stream_filter="SELL",
                 exact_symbol=target_sym,
+                start_epoch=day_start_ep,
+                stop_epoch=day_stop_ep,
             )
             seen_sell_mins: set[str] = set()
             for ev in date_sell_events:
