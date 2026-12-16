@@ -8,6 +8,7 @@ global runtime configuration state.
 from __future__ import annotations
 
 import configparser
+import errno
 import json
 import logging
 import os
@@ -35,6 +36,7 @@ _INI_FEATURE_SECTIONS = frozenset(
         "option_history",  # legacy fallback section (consolidated into [option_trading] in v0.1.30)
         "option_trading",
         "option_buyer",
+        "sqqq_buyer",
         "option_seller",
         "chart_capture",
         "dashboard",
@@ -442,27 +444,82 @@ def update_chart_capture_ini_file(enabled, cfg_path: Path, explicit_path: bool =
 
     new_text = "".join(out_lines)
     new_bytes = (b"\xef\xbb\xbf" if has_bom else b"") + new_text.encode("utf-8")
+    try:
+        orig_mode = cfg_path.stat().st_mode & 0o777
+    except OSError:
+        orig_mode = None
+    write_bytes_atomic_or_inplace(
+        cfg_path,
+        new_bytes,
+        temp_prefix=".parms_cc_",
+        mode=orig_mode or 0o644,
+    )
+
+    logging.info("CHART_CAPTURE_INI_UPDATED path=%s enabled=%s", cfg_path, target_val)
+    return True
+
+
+def write_bytes_atomic_or_inplace(
+    cfg_path: Path,
+    new_bytes: bytes,
+    *,
+    temp_prefix: str = ".parms_tmp_",
+    mode: int | None = None,
+) -> str:
+    """Atomically write ``new_bytes`` to ``cfg_path``, falling back to in-place write on bind-mount EBUSY.
+
+    Single-file container bind mounts (e.g. Docker Desktop / Podman on Windows mounting
+    ``parms.ini`` into Linux) cannot replace the mountpoint inode via ``os.replace()`` and
+    fail with ``errno.EBUSY`` (or ``EROFS``/``EACCES`` if the parent directory is read-only).
+    In those cases, overwrite the existing file descriptor in-place so the host file updates
+    cleanly without changing its inode/mountpoint.
+    """
+    cfg_path = Path(cfg_path)
     tmp_path = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            prefix=".parms_cc_",
-            suffix=".ini",
-            dir=str(cfg_path.parent),
-            delete=False,
-        ) as tmp_file:
-            tmp_file.write(new_bytes)
-            tmp_path = Path(tmp_file.name)
-        os.replace(tmp_path, cfg_path)
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                prefix=temp_prefix,
+                suffix=".ini",
+                dir=str(cfg_path.parent),
+                delete=False,
+            ) as tmp_file:
+                tmp_file.write(new_bytes)
+                tmp_file.flush()
+                try:
+                    os.fsync(tmp_file.fileno())
+                except OSError:
+                    pass
+                tmp_path = Path(tmp_file.name)
+            if mode:
+                try:
+                    os.chmod(tmp_path, mode)
+                except OSError:
+                    pass
+            os.replace(tmp_path, cfg_path)
+            return "atomic_replace"
+        except OSError as exc:
+            if exc.errno not in {errno.EBUSY, errno.EXDEV, errno.EPERM, errno.EACCES, errno.EROFS}:
+                raise
+            if not cfg_path.is_file():
+                raise
+            with open(cfg_path, "r+b") as fh:
+                fh.seek(0)
+                fh.write(new_bytes)
+                fh.truncate()
+                fh.flush()
+                try:
+                    os.fsync(fh.fileno())
+                except OSError:
+                    pass
+            return "in_place"
     finally:
         if tmp_path is not None and tmp_path.exists():
             try:
                 tmp_path.unlink()
             except OSError:
                 pass
-
-    logging.info("CHART_CAPTURE_INI_UPDATED path=%s enabled=%s", cfg_path, target_val)
-    return True
 
 
 __all__ = [
@@ -485,4 +542,5 @@ __all__ = [
     "_ini_float",
     "_parse_provider_priority",
     "update_chart_capture_ini_file",
+    "write_bytes_atomic_or_inplace",
 ]

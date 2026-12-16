@@ -14,6 +14,7 @@ from lib.multistream import config as _cfg
 
 _OPTION_LOG_FILE_CACHE_LOCK = threading.Lock()
 _OPTION_LOG_FILE_CACHE: "OrderedDict[tuple, tuple]" = OrderedDict()
+_OPTION_LOG_DATE_COUNTS_CACHE: "OrderedDict[tuple, tuple]" = OrderedDict()
 _OPTION_LOG_FILE_CACHE_MAX_ENTRIES = 512
 
 __all__ = [
@@ -29,6 +30,8 @@ __all__ = [
     "_parse_option_log_line",
     "_parse_option_log_timestamp",
     "_resolve_latest_option_log_file",
+    "display_today_start_epoch",
+    "get_option_log_date_counts",
     "read_latest_buy_decisions_by_symbol",
     "read_option_analysis_logs",
     "read_option_trade_log_details",
@@ -88,6 +91,22 @@ def _list_provider_option_log_files_with_mtime(subdir: str, prefix: str):
 def _list_provider_option_log_files(subdir: str, prefix: str):
     """Return all *.log files in LOG_ROOT/subdir matching prefix (newest first)."""
     return [p for p, _mtime in _list_provider_option_log_files_with_mtime(subdir, prefix)]
+
+
+def _list_all_buyer_log_files_with_mtime(tx_tag: str):
+    """Return ``[(Path, st_mtime), ...]`` across both option_buyer and sqqq_buyer (newest first)."""
+    combined = list(
+        _list_provider_option_log_files_with_mtime(
+            "option_buyer", f"{tx_tag}-OPTION_BUYER-"
+        )
+    )
+    combined.extend(
+        _list_provider_option_log_files_with_mtime(
+            "sqqq_buyer", f"{tx_tag}-SQQQ_BUYER-"
+        )
+    )
+    combined.sort(key=lambda item: (item[1], item[0].name), reverse=True)
+    return combined
 
 
 _OPTION_LOG_HEADER_RE = re.compile(
@@ -213,6 +232,9 @@ def _parse_option_log_line(raw_line: str, stream: str, seq: int = 0):
         "OPTION_BUYER_DISABLED",
         "OPTION_SELLER_DISABLED",
         "OPTION_BUY_CYCLE_CAP_REACHED",
+        "SQQQ_BUYER_START",
+        "SQQQ_BUYER_DISABLED",
+        "SQQQ_BUY_CYCLE_CAP_REACHED",
     }:
         return None
 
@@ -472,7 +494,11 @@ def _load_cached_option_log_file(path, stream: str, per_file_cap: int):
 
     with _OPTION_LOG_FILE_CACHE_LOCK:
         cached = _OPTION_LOG_FILE_CACHE.get(cache_key)
-        if cached is not None and cached[0] == sig:
+        if (
+            cached is not None
+            and cached[0] == sig
+            and not (st.st_size == 0 and len(cached[1]) == 0)
+        ):
             _OPTION_LOG_FILE_CACHE.move_to_end(cache_key)
             return cached[1]
 
@@ -523,6 +549,14 @@ def _load_cached_option_log_file(path, stream: str, per_file_cap: int):
                     # Paired raw OPTION_*_SKIPPED / OPTION_*_CHAIN_FAILED line immediately duplicates the
                     # structured OPTION_*_ANALYSIS REJECTED row (which already has RSI/30D/v/a).
                     continue
+            if stream == "BUY":
+                path_u = path.name.upper()
+                path_pos = path.as_posix().lower()
+                parsed["buyer_source"] = (
+                    "SQQQ_BUYER"
+                    if ("SQQQ_BUYER" in path_u or "/sqqq_buyer/" in path_pos)
+                    else "OPTION_BUYER"
+                )
             parsed["_epoch"] = row_epoch
             parsed["_line_seq"] = parsed["_seq"]
             parsed["_is_qualified"] = _option_log_is_qualified(parsed)
@@ -535,13 +569,133 @@ def _load_cached_option_log_file(path, stream: str, per_file_cap: int):
             normalized.append(parsed)
         records_tuple = tuple(normalized)
 
-    with _OPTION_LOG_FILE_CACHE_LOCK:
-        _OPTION_LOG_FILE_CACHE[cache_key] = (sig, records_tuple)
-        _OPTION_LOG_FILE_CACHE.move_to_end(cache_key)
-        while len(_OPTION_LOG_FILE_CACHE) > _OPTION_LOG_FILE_CACHE_MAX_ENTRIES:
-            _OPTION_LOG_FILE_CACHE.popitem(last=False)
+    if st.st_size > 0 or len(records_tuple) > 0:
+        with _OPTION_LOG_FILE_CACHE_LOCK:
+            _OPTION_LOG_FILE_CACHE[cache_key] = (sig, records_tuple)
+            _OPTION_LOG_FILE_CACHE.move_to_end(cache_key)
+            while len(_OPTION_LOG_FILE_CACHE) > _OPTION_LOG_FILE_CACHE_MAX_ENTRIES:
+                _OPTION_LOG_FILE_CACHE.popitem(last=False)
 
     return records_tuple
+
+
+def _record_match_symbol_keys(rec: dict) -> tuple[str, ...]:
+    """Return canonical symbol/underlying keys matching _matches_exact_symbol rules."""
+    keys = []
+    rec_sym = str(rec.get("symbol") or "").strip().upper()
+    rec_sym_compact = rec_sym.replace(" ", "")
+    if rec_sym_compact:
+        keys.append(rec_sym_compact)
+        for idx, ch in enumerate(rec_sym_compact):
+            if ch.isdigit():
+                if idx > 0:
+                    keys.append(rec_sym_compact[:idx])
+                break
+    if rec_sym in {"", "NONE", "N/A", "--"}:
+        rec_ct_compact = str(rec.get("contract") or "").strip().upper().replace(" ", "")
+        if rec_ct_compact:
+            keys.append(rec_ct_compact)
+            for idx, ch in enumerate(rec_ct_compact):
+                if ch.isdigit():
+                    if idx > 0:
+                        keys.append(rec_ct_compact[:idx])
+                    break
+    return tuple(dict.fromkeys(keys))
+
+
+def _get_cached_file_date_counts(path, stream: str, per_file_cap: int):
+    """Return stat-cached ``({sym_key: {date_str: count}}, {date_str: count})`` for one log file."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    disp_tz = getattr(_cfg, "DISPLAY_TZ", timezone.utc)
+    tz_key = str(disp_tz)
+    cache_key = (str(path), stream, int(per_file_cap), tz_key)
+    sig = (getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)), st.st_size)
+
+    with _OPTION_LOG_FILE_CACHE_LOCK:
+        cached = _OPTION_LOG_DATE_COUNTS_CACHE.get(cache_key)
+        if cached is not None and cached[0] == sig:
+            _OPTION_LOG_DATE_COUNTS_CACHE.move_to_end(cache_key)
+            return cached[1], cached[2]
+
+    records = _load_cached_option_log_file(path, stream, per_file_cap)
+    if records is None:
+        return None
+
+    sym_dates: dict[str, dict[str, int]] = {}
+    all_dates: dict[str, int] = {}
+    min_bucket_date: dict[int, str] = {}
+
+    for rec in records:
+        ep = float(rec.get("_epoch") or 0.0)
+        if ep > 0.0:
+            mb = int(ep // 60.0)
+            dk = min_bucket_date.get(mb)
+            if dk is None:
+                dk = datetime.fromtimestamp(ep, disp_tz).strftime("%Y-%m-%d")
+                min_bucket_date[mb] = dk
+        else:
+            ts_s = str(rec.get("timestamp") or "").strip()
+            dk = ts_s[:10] if len(ts_s) >= 10 and ts_s[4:5] == "-" and ts_s[7:8] == "-" else None
+        if not dk:
+            continue
+        all_dates[dk] = all_dates.get(dk, 0) + 1
+        for sk in _record_match_symbol_keys(rec):
+            bucket = sym_dates.get(sk)
+            if bucket is None:
+                sym_dates[sk] = {dk: 1}
+            else:
+                bucket[dk] = bucket.get(dk, 0) + 1
+
+    with _OPTION_LOG_FILE_CACHE_LOCK:
+        _OPTION_LOG_DATE_COUNTS_CACHE[cache_key] = (sig, sym_dates, all_dates)
+        _OPTION_LOG_DATE_COUNTS_CACHE.move_to_end(cache_key)
+        while len(_OPTION_LOG_DATE_COUNTS_CACHE) > _OPTION_LOG_FILE_CACHE_MAX_ENTRIES:
+            _OPTION_LOG_DATE_COUNTS_CACHE.popitem(last=False)
+
+    return sym_dates, all_dates
+
+
+def get_option_log_date_counts(
+    stream_filter: str = "BUY",
+    exact_symbol: str = "",
+    limit_per_file: int = 50000,
+) -> dict[str, int]:
+    """Return ``{YYYY-MM-DD: count}`` across matching option log files without copying records."""
+    tx_tag = str(_cfg.OPTION_TRANSACTION_PROVIDER or "alpaca").strip().upper() or "ALPACA"
+    norm_stream = str(stream_filter or "all").strip().upper()
+    if norm_stream not in {"BUY", "SELL", "SQQQ"}:
+        norm_stream = "ALL"
+    per_file_cap = max(1000, min(200000, int(limit_per_file or 50000)))
+    target_sym = str(exact_symbol or "").strip().upper().replace(" ", "")
+
+    streams = []
+    if norm_stream == "SQQQ":
+        streams.append(
+            ("BUY", _list_provider_option_log_files_with_mtime("sqqq_buyer", f"{tx_tag}-SQQQ_BUYER-"))
+        )
+    elif norm_stream in {"ALL", "BUY"}:
+        streams.append(
+            ("BUY", _list_all_buyer_log_files_with_mtime(tx_tag))
+        )
+    if norm_stream in {"ALL", "SELL"}:
+        streams.append(
+            ("SELL", _list_provider_option_log_files_with_mtime("option_seller", f"{tx_tag}-OPTION_SELLER-"))
+        )
+
+    totals: dict[str, int] = {}
+    for stream, candidates in streams:
+        for path, _mtime in candidates:
+            res = _get_cached_file_date_counts(path, stream, per_file_cap)
+            if not res:
+                continue
+            sym_dates, all_dates = res
+            src_counts = sym_dates.get(target_sym, {}) if target_sym else all_dates
+            for dk, cnt in src_counts.items():
+                totals[dk] = totals.get(dk, 0) + cnt
+    return totals
 
 
 def _export_option_log_record(rec: dict) -> dict:
@@ -569,9 +723,7 @@ def read_option_analysis_logs(
 ):
     """Read, filter, merge, and paginate Option Buyer & Option Seller log files (newest first)."""
     tx_tag = str(_cfg.OPTION_TRANSACTION_PROVIDER or "alpaca").strip().upper() or "ALPACA"
-    buyer_candidates = _list_provider_option_log_files_with_mtime(
-        "option_buyer", f"{tx_tag}-OPTION_BUYER-"
-    )
+    buyer_candidates = _list_all_buyer_log_files_with_mtime(tx_tag)
     seller_candidates = _list_provider_option_log_files_with_mtime(
         "option_seller", f"{tx_tag}-OPTION_SELLER-"
     )
@@ -589,7 +741,7 @@ def read_option_analysis_logs(
         safe_offset = 0
 
     norm_stream = str(stream_filter or "all").strip().upper()
-    if norm_stream not in {"BUY", "SELL"}:
+    if norm_stream not in {"BUY", "SELL", "SQQQ"}:
         norm_stream = "ALL"
 
     norm_decision = str(decision_filter or "all").strip().upper()
@@ -660,6 +812,7 @@ def read_option_analysis_logs(
 
     # Tallies across ALL matching files before paginating
     count_buy_side = 0
+    count_sqqq_side = 0
     count_sell_side = 0
     count_qualified = 0
     count_rejected = 0
@@ -667,12 +820,17 @@ def read_option_analysis_logs(
 
     for st_name in ("BUY", "SELL"):
         st_items = by_stream[st_name]
-        st_in_dec_pool = norm_stream in {"ALL", st_name}
         for item in st_items:
             rec = item[3]
+            is_sqqq_row = (st_name == "BUY" and rec.get("buyer_source") == "SQQQ_BUYER")
+            row_in_dec_pool = (
+                norm_stream == "ALL"
+                or norm_stream == st_name
+                or (norm_stream == "SQQQ" and is_sqqq_row)
+            )
             is_q = rec["_is_qualified"]
             is_r = rec["_is_rejected"]
-            if st_in_dec_pool:
+            if row_in_dec_pool:
                 if is_q:
                     count_qualified += 1
                 if is_r:
@@ -685,9 +843,11 @@ def read_option_analysis_logs(
             if matches_dec:
                 if st_name == "BUY":
                     count_buy_side += 1
+                    if is_sqqq_row:
+                        count_sqqq_side += 1
                 else:
                     count_sell_side += 1
-                if st_in_dec_pool:
+                if row_in_dec_pool:
                     matched_rows.append(item)
 
     count_all_side = count_buy_side + count_sell_side
@@ -698,16 +858,20 @@ def read_option_analysis_logs(
     selected = [_export_option_log_record(item[3]) for item in page_slice]
 
     buyer_files = active_files["BUY"]
+    sqqq_buyer_files = [p for p in buyer_files if "SQQQ_BUYER" in p.name.upper()]
     seller_files = active_files["SELL"]
     return {
         "provider": tx_tag,
         "buyer_log_file": buyer_files[0].name if buyer_files else None,
+        "sqqq_buyer_log_file": sqqq_buyer_files[0].name if sqqq_buyer_files else None,
         "seller_log_file": seller_files[0].name if seller_files else None,
         "buyer_log_files": [p.name for p in buyer_files],
+        "sqqq_buyer_log_files": [p.name for p in sqqq_buyer_files],
         "seller_log_files": [p.name for p in seller_files],
         "counts": {
             "total": count_all_side,
             "buy": count_buy_side,
+            "sqqq": count_sqqq_side,
             "sell": count_sell_side,
             "qualified": count_qualified,
             "rejected": count_rejected,
@@ -742,9 +906,9 @@ def read_option_trade_log_details(
     ctx = max(1, min(20, int(context if context is not None else 3)))
     per_file_cap = max(int(limit_per_file or 100000), 50000)
 
-    buyer_candidates = _list_provider_option_log_files(
-        "option_buyer", f"{tx_tag}-OPTION_BUYER-"
-    )
+    buyer_candidates = [
+        p for p, _mtime in _list_all_buyer_log_files_with_mtime(tx_tag)
+    ]
     seller_candidates = _list_provider_option_log_files(
         "option_seller", f"{tx_tag}-OPTION_SELLER-"
     )
@@ -909,24 +1073,37 @@ def _extract_buy_log_symbol(rec: dict) -> str:
     return ""
 
 
+def display_today_start_epoch() -> float:
+    """Return midnight today in DISPLAY_TZ as a UTC epoch float (seconds)."""
+    disp_tz = getattr(_cfg, "DISPLAY_TZ", timezone.utc)
+    now_disp = datetime.now(disp_tz)
+    return now_disp.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
 def read_latest_buy_decisions_by_symbol(
     symbols=None,
     limit_per_file: int = 50000,
     start_epoch: float = None,
 ):
     """Return the newest today/realtime cached option_buyer log record keyed by underlying symbol."""
+    today_start_ep = display_today_start_epoch()
+    today_start_ms = int(round(today_start_ep * 1000.0))
     if start_epoch is None:
-        disp_tz = getattr(_cfg, "DISPLAY_TZ", timezone.utc)
-        now_disp = datetime.now(disp_tz)
-        start_epoch = now_disp.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        start_epoch = today_start_ep
     else:
-        start_epoch = float(start_epoch)
+        try:
+            parsed_start = float(start_epoch)
+            start_epoch = (
+                min(parsed_start, today_start_ep)
+                if math.isfinite(parsed_start) and parsed_start > 0.0
+                else today_start_ep
+            )
+        except (TypeError, ValueError):
+            start_epoch = today_start_ep
     mtime_cutoff = start_epoch - 60.0
 
     tx_tag = str(_cfg.OPTION_TRANSACTION_PROVIDER or "alpaca").strip().upper() or "ALPACA"
-    buyer_candidates = _list_provider_option_log_files_with_mtime(
-        "option_buyer", f"{tx_tag}-OPTION_BUYER-"
-    )
+    buyer_candidates = _list_all_buyer_log_files_with_mtime(tx_tag)
     per_file_cap = max(1000, min(200000, int(limit_per_file or 50000)))
     target_syms = None
     if symbols is not None:
@@ -937,14 +1114,16 @@ def read_latest_buy_decisions_by_symbol(
         return {
             "provider": tx_tag,
             "start_epoch": start_epoch,
+            "today_start_ms": today_start_ms,
             "buyer_log_files": [p.name for p, _m in buyer_candidates],
             "entries": {},
         }
 
     latest_by_sym = {}
     active_files = []
+    newest_idx = len(buyer_candidates) - 1
     for file_idx, (path, file_mtime) in enumerate(reversed(buyer_candidates)):
-        if file_mtime < mtime_cutoff:
+        if file_idx != newest_idx and file_mtime < mtime_cutoff:
             continue
         records = _load_cached_option_log_file(path, "BUY", per_file_cap)
         if not records:
@@ -971,6 +1150,7 @@ def read_latest_buy_decisions_by_symbol(
     return {
         "provider": tx_tag,
         "start_epoch": start_epoch,
+        "today_start_ms": today_start_ms,
         "buyer_log_files": [p.name for p in reversed(active_files)],
         "entries": exported,
     }

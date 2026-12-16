@@ -37,6 +37,7 @@ from lib.multistream.ini_parser import (
     _strip_ini_value,
     load_tradier_token,
     parse_provider_enabled,
+    write_bytes_atomic_or_inplace,
 )
 from lib.multistream.parms_snapshots import _is_secret_ini_key
 from lib.multistream.time_utils import UTC, _TIMEZONE_ALIASES, _parse_et_clock_minutes
@@ -560,6 +561,14 @@ _KNOWN_SECTION_KEYS: dict[str, frozenset[str]] = {
             "limit_order_cancel_seconds",
             "buy_eval_cadence",
             "buy_eval_15s_confirm_ticks",
+        }
+    ),
+    "sqqq_buyer": frozenset(
+        {
+            "enabled",
+            "enable",
+            "tracking_symbol",
+            "purchase_symbol",
         }
     ),
     "option_seller": frozenset(
@@ -1480,6 +1489,24 @@ def validate_parms_ini_text(
     )
     check_int("option_buyer", "buy_eval_15s_confirm_ticks", 2, min_v=1)
 
+    # 7b. [sqqq_buyer]
+    if cfg.has_option("sqqq_buyer", "enabled"):
+        check_bool("sqqq_buyer", "enabled", True)
+    elif cfg.has_option("sqqq_buyer", "enable"):
+        check_bool("sqqq_buyer", "enable", True)
+    else:
+        check_bool("sqqq_buyer", "enabled", True)
+    sqqq_trk_sym = read_clean("sqqq_buyer", "tracking_symbol")
+    if sqqq_trk_sym is not None:
+        sqqq_trk_clean = str(sqqq_trk_sym).strip()
+        if not sqqq_trk_clean or not _TICKER_RE.match(sqqq_trk_clean):
+            add_error("sqqq_buyer", "tracking_symbol", f"Invalid ticker symbol {sqqq_trk_sym!r}.")
+    sqqq_pur_sym = read_clean("sqqq_buyer", "purchase_symbol")
+    if sqqq_pur_sym is not None:
+        sqqq_pur_clean = str(sqqq_pur_sym).strip()
+        if not sqqq_pur_clean or not _TICKER_RE.match(sqqq_pur_clean):
+            add_error("sqqq_buyer", "purchase_symbol", f"Invalid ticker symbol {sqqq_pur_sym!r}.")
+
     # 8. [option_seller]
     check_bool("option_seller", "enabled", True)
     check_bool("option_seller", "dry_run", True)
@@ -1789,28 +1816,12 @@ def save_parms_ini_with_secret_preservation(
         new_bytes = (b"\xef\xbb\xbf" if has_bom else b"") + merged_text.encode("utf-8")
         changed_on_disk = new_bytes != orig_bytes
         if changed_on_disk:
-            tmp_path = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="wb",
-                    prefix=".parms_edit_",
-                    suffix=".ini",
-                    dir=str(cfg_path.parent),
-                    delete=False,
-                ) as tmp_file:
-                    tmp_file.write(new_bytes)
-                    tmp_path = Path(tmp_file.name)
-                try:
-                    os.chmod(tmp_path, orig_mode or 0o644)
-                except OSError:
-                    pass
-                os.replace(tmp_path, cfg_path)
-            finally:
-                if tmp_path is not None and tmp_path.exists():
-                    try:
-                        tmp_path.unlink()
-                    except OSError:
-                        pass
+            write_bytes_atomic_or_inplace(
+                cfg_path,
+                new_bytes,
+                temp_prefix=".parms_edit_",
+                mode=orig_mode or 0o644,
+            )
 
         st = cfg_path.stat()
         redacted_text, sections, redacted_count = redact_parms_ini_text(merged_text)

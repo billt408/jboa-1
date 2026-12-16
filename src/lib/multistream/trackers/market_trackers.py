@@ -1407,6 +1407,36 @@ class NasdaqMarketTracker:
             snap,
         )
 
+    def evaluate_negative_buy_gate(self):
+        """Return (allowed: bool, reason: str, status: dict) requiring strictly negative diff vs prev_close.
+
+        Used unconditionally by SqqqBuyer regardless of [general] nasdaq_must_be_positive
+        and ignoring [general] nasdaq_must_be_above_open.
+        """
+        snap = self.get_status()
+        ref_px = snap.get("prev_close")
+        c_px = snap.get("current_price")
+        diff = snap.get("diff")
+        diff_pct = snap.get("diff_pct")
+        if ref_px is None or c_px is None or diff is None:
+            return (
+                False,
+                f"sqqq_tracking_not_negative({self.symbol}_price_unavailable:prev_close={ref_px},cur={c_px})",
+                snap,
+            )
+        pct_s = f"/{diff_pct:+.2f}%" if diff_pct is not None else ""
+        if diff < 0.0:
+            return (
+                True,
+                f"sqqq_tracking_negative({self.symbol}:{c_px:.2f}-prev_close:{ref_px:.2f}={diff:+.2f}{pct_s}<0)",
+                snap,
+            )
+        return (
+            False,
+            f"sqqq_tracking_not_negative({self.symbol}:{c_px:.2f}-prev_close:{ref_px:.2f}={diff:+.2f}{pct_s}>=0)",
+            snap,
+        )
+
     def evaluate_above_open_gate(self):
         """Return (allowed: bool, reason: str, status: dict) for OptionBuyer intraday open / gap-fade gate."""
         snap = self.get_status()

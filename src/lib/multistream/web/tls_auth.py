@@ -55,8 +55,128 @@ class AdminTlsAuthMixin:
     _AUTH_LOCKOUT_SECONDS = 60
 
     @staticmethod
-    def _is_auth_active():
-        return bool(_cfg.DASHBOARD_AUTH_ENABLED and _cfg.DASHBOARD_PASSWORD)
+    def _compute_password_fingerprint(password):
+        pwd = str(password or "")
+        if not pwd:
+            return ""
+        return hashlib.sha256(pwd.encode("utf-8")).hexdigest()[:16]
+
+    def _ensure_live_auth_state_locked(self):
+        if not hasattr(self, "_live_auth_enabled"):
+            self._live_auth_enabled = bool(_cfg.DASHBOARD_AUTH_ENABLED)
+        if not hasattr(self, "_live_auth_password"):
+            self._live_auth_password = str(_cfg.DASHBOARD_PASSWORD or "")
+        if not hasattr(self, "_live_auth_fingerprint"):
+            self._live_auth_fingerprint = self._compute_password_fingerprint(
+                self._live_auth_password
+            )
+        if not hasattr(self, "_live_auth_cache"):
+            self._live_auth_cache = None
+
+    def _refresh_live_auth_credentials(self, force_reload=False):
+        lock = getattr(self, "_auth_lock", None)
+        if lock is None:
+            import threading
+
+            lock = threading.Lock()
+            self._auth_lock = lock
+
+        with lock:
+            self._ensure_live_auth_state_locked()
+            cfg_path = _cfg.resolve_parms_ini_path()
+            cfg_path_str = str(cfg_path)
+            stat_key = None
+            try:
+                if cfg_path.is_file():
+                    st = cfg_path.stat()
+                    stat_key = (int(st.st_mtime_ns), int(st.st_size))
+            except OSError:
+                stat_key = None
+
+            now_mono = time.monotonic()
+            cached = self._live_auth_cache
+            if (
+                not force_reload
+                and cached is not None
+                and cached[0] == cfg_path_str
+                and cached[1] == stat_key
+                and (now_mono - cached[2]) < 2.0
+            ):
+                return bool(cached[3]), str(cached[4])
+
+            prev_enabled = bool(self._live_auth_enabled)
+            prev_pwd = str(self._live_auth_password or "")
+            prev_active = bool(prev_enabled and prev_pwd)
+            prev_fp = str(self._live_auth_fingerprint or "")
+
+            try:
+                new_enabled, new_pwd = _cfg._read_dashboard_auth_config_from_ini(
+                    ini_path=cfg_path, raise_on_error=True
+                )
+            except Exception as exc:
+                logging.warning(
+                    "DASHBOARD_AUTH_INI_RELOAD_FAILED path=%s error_type=%s detail=%s action=retain_previous",
+                    cfg_path,
+                    type(exc).__name__,
+                    exc,
+                )
+                self._live_auth_cache = (
+                    cfg_path_str,
+                    stat_key,
+                    now_mono,
+                    prev_enabled,
+                    prev_pwd,
+                )
+                return prev_enabled, prev_pwd
+
+            new_enabled = bool(new_enabled)
+            new_pwd = str(new_pwd or "")
+            new_active = bool(new_enabled and new_pwd)
+            new_fp = self._compute_password_fingerprint(new_pwd)
+
+            pwd_changed = new_fp != prev_fp
+            auth_disabled = prev_active and not new_active
+            if pwd_changed or auth_disabled:
+                sessions = getattr(self, "_active_sessions", None)
+                invalidated_count = len(sessions) if isinstance(sessions, dict) else 0
+                if isinstance(sessions, dict):
+                    sessions.clear()
+                failures = getattr(self, "_auth_failures", None)
+                if pwd_changed and hasattr(failures, "clear"):
+                    failures.clear()
+                logging.info(
+                    "DASHBOARD_AUTH_CREDENTIALS_RELOADED auth_active=%s password_changed=%s sessions_invalidated=%d",
+                    new_active,
+                    pwd_changed,
+                    invalidated_count,
+                )
+
+            self._live_auth_enabled = new_enabled
+            self._live_auth_password = new_pwd
+            self._live_auth_fingerprint = new_fp
+            self._live_auth_cache = (
+                cfg_path_str,
+                stat_key,
+                now_mono,
+                new_enabled,
+                new_pwd,
+            )
+
+            if (
+                _cfg.DASHBOARD_AUTH_ENABLED != new_enabled
+                or _cfg.DASHBOARD_PASSWORD != new_pwd
+            ):
+                _cfg.DASHBOARD_AUTH_ENABLED = new_enabled
+                _cfg.DASHBOARD_PASSWORD = new_pwd
+                _cfg.sync_config_mirrors()
+
+            return new_enabled, new_pwd
+
+    def _is_auth_active(self, force_reload=False):
+        auth_enabled, password = self._refresh_live_auth_credentials(
+            force_reload=force_reload
+        )
+        return bool(auth_enabled and password)
 
     @staticmethod
     def _inactivity_timeout_seconds():
@@ -66,9 +186,11 @@ class AdminTlsAuthMixin:
             mins = 0
         return max(0, mins) * 60
 
-    @staticmethod
-    def _password_fingerprint():
-        return hashlib.sha256(str(_cfg.DASHBOARD_PASSWORD).encode("utf-8")).hexdigest()[:16]
+    def _password_fingerprint(self, force_reload=False):
+        _auth_enabled, password = self._refresh_live_auth_credentials(
+            force_reload=force_reload
+        )
+        return self._compute_password_fingerprint(password)
 
     @staticmethod
     def _safe_next_url(raw_next):
@@ -84,12 +206,15 @@ class AdminTlsAuthMixin:
             return "/"
         return candidate
 
-    def _verify_password(self, candidate):
-        if not self._is_auth_active():
+    def _verify_password(self, candidate, force_reload=True):
+        auth_enabled, password = self._refresh_live_auth_credentials(
+            force_reload=force_reload
+        )
+        if not (auth_enabled and password):
             return True
         if not isinstance(candidate, str) or not candidate:
             return False
-        return hmac.compare_digest(candidate, str(_cfg.DASHBOARD_PASSWORD))
+        return hmac.compare_digest(candidate, str(password))
 
     def _prune_sessions_locked(self, now: float):
         max_ttl = max(3600, int(_cfg.DASHBOARD_SESSION_TTL_HOURS or 24) * 3600)

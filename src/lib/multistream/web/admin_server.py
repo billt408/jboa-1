@@ -39,6 +39,7 @@ from lib.multistream.analytics import (
     analyze_option_chain_strikes,
     build_kinematics_snapshot_data,
     build_symbol_kinematics_history,
+    display_today_start_epoch,
     read_latest_buy_decisions_by_symbol,
     read_option_analysis_logs,
     read_option_trade_log_details,
@@ -421,6 +422,12 @@ class AdminCliProvider(AdminTlsAuthMixin):
         self._auth_lock = threading.Lock()
         self._auth_failures = defaultdict(list)
         self._active_sessions = {}
+        self._live_auth_enabled = bool(_cfg.DASHBOARD_AUTH_ENABLED)
+        self._live_auth_password = str(_cfg.DASHBOARD_PASSWORD or "")
+        self._live_auth_fingerprint = self._compute_password_fingerprint(
+            self._live_auth_password
+        )
+        self._live_auth_cache = None
         self.app = self.create_app()
 
     def create_app(self):
@@ -524,7 +531,11 @@ class AdminCliProvider(AdminTlsAuthMixin):
                         message=(
                             "Session closed due to inactivity."
                             if reason == "inactivity_timeout"
-                            else "Authentication required"
+                            else (
+                                "Dashboard password changed in parms.ini. Please sign in with the new password."
+                                if reason == "password_changed"
+                                else "Authentication required"
+                            )
                         ),
                     ),
                     401,
@@ -540,6 +551,8 @@ class AdminCliProvider(AdminTlsAuthMixin):
             params = []
             if reason == "inactivity_timeout":
                 params.append("reason=idle")
+            elif reason == "password_changed":
+                params.append("reason=password_changed")
             if safe_next != "/":
                 params.append(f"next={urllib.parse.quote(safe_next, safe='/')}")
             target = f"/login?{'&'.join(params)}" if params else "/login"
@@ -550,17 +563,20 @@ class AdminCliProvider(AdminTlsAuthMixin):
         @app.get("/login")
         def login_page():
             safe_next = self._safe_next_url(request.args.get("next", "/"))
-            if not self._is_auth_active() or self._is_request_authenticated(
+            if not self._is_auth_active(force_reload=True) or self._is_request_authenticated(
                 request, touch_activity=False
             ):
                 return redirect(safe_next, code=302)
             notice_msg = ""
-            if str(request.args.get("reason") or "").strip().lower() == "idle":
+            login_reason = str(request.args.get("reason") or "").strip().lower()
+            if login_reason == "idle":
                 mins = int(_cfg.DASHBOARD_INACTIVITY_TIMEOUT_MINUTES or 0)
                 if mins > 0:
                     notice_msg = f"Session closed after {mins} minute{'s' if mins != 1 else ''} of inactivity. Enter your password to continue."
                 else:
                     notice_msg = "Session closed due to inactivity. Enter your password to continue."
+            elif login_reason == "password_changed":
+                notice_msg = "Dashboard password changed in parms.ini. Enter the new password to continue."
             return _render_login_html(next_url=safe_next, notice_msg=notice_msg)
 
         @app.post("/auth/login")
@@ -578,7 +594,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 raw_next = request.form.get("next") or request.args.get("next") or "/"
             safe_next = self._safe_next_url(raw_next)
 
-            if not self._is_auth_active():
+            if not self._is_auth_active(force_reload=True):
                 if wants_json:
                     return jsonify(status="ok", redirect=safe_next), 200
                 return redirect(safe_next, code=302)
@@ -593,7 +609,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     next_url=safe_next, error_msg=msg, status_code=429
                 )
 
-            if not self._verify_password(candidate):
+            if not self._verify_password(candidate, force_reload=True):
                 self._record_auth_failure(rate_key)
                 logging.warning("DASHBOARD_AUTH_FAILED client=%s", rate_key)
                 msg = "Invalid password. Check [dashboard] password in parms.ini."
@@ -717,6 +733,18 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     "__OPTION_BUY_RSI_LOW__",
                     f"{float(_cfg.OPTION_CHAIN_RSI_LOW):.2f}",
                 )
+                .replace(
+                    "__SQQQ_BUYER_ENABLED__",
+                    "true" if getattr(_cfg, "SQQQ_BUY_ENABLED", False) else "false",
+                )
+                .replace(
+                    "__SQQQ_BUYER_TRACKING_SYMBOL__",
+                    str(getattr(_cfg, "SQQQ_BUY_TRACKING_SYMBOL", "QQQ") or "QQQ"),
+                )
+                .replace(
+                    "__SQQQ_BUYER_PURCHASE_SYMBOL__",
+                    str(getattr(_cfg, "SQQQ_BUY_PURCHASE_SYMBOL", "SQQQ") or "SQQQ"),
+                )
             )
             for _k, _v in owner_vars.items():
                 html = html.replace(_k, _v)
@@ -759,6 +787,85 @@ class AdminCliProvider(AdminTlsAuthMixin):
             }
             return content, 200, headers
 
+        def _safe_cand_float(val):
+            if val is None or isinstance(val, bool):
+                return None
+            try:
+                f = float(val)
+                return f if math.isfinite(f) else None
+            except (TypeError, ValueError):
+                return None
+
+        def _pick_buy_router_for_symbol(sym: str):
+            reg = _get_provider_registry()
+            ob_router = (reg.get("OPTION_BUYER") or {}).get("router")
+            sq_router = (reg.get("SQQQ_BUYER") or {}).get("router")
+            sq_sym = (
+                str(getattr(_cfg, "SQQQ_BUY_PURCHASE_SYMBOL", "SQQQ") or "SQQQ")
+                .strip()
+                .upper()
+            )
+            if (
+                bool(getattr(_cfg, "SQQQ_BUY_ENABLED", False))
+                and sq_sym
+                and str(sym or "").strip().upper() == sq_sym
+            ):
+                return sq_router or ob_router
+            return ob_router or sq_router
+
+        def _read_merged_latest_buy_decisions(cand_syms=None, start_epoch=None):
+            today_start_ep = display_today_start_epoch()
+            today_start_ms = int(round(today_start_ep * 1000.0))
+            eff_start_ep = today_start_ep
+            if start_epoch is not None:
+                try:
+                    se = float(start_epoch)
+                    if math.isfinite(se) and se > 0.0:
+                        eff_start_ep = min(se, today_start_ep)
+                except (TypeError, ValueError):
+                    eff_start_ep = today_start_ep
+
+            payload = {
+                "provider": str(_cfg.OPTION_TRANSACTION_PROVIDER or "alpaca").strip().upper() or "ALPACA",
+                "start_epoch": eff_start_ep,
+                "today_start_ms": today_start_ms,
+                "buyer_log_files": [],
+                "entries": {},
+            }
+            try:
+                disk_res = read_latest_buy_decisions_by_symbol(
+                    symbols=cand_syms,
+                    start_epoch=eff_start_ep,
+                )
+                if isinstance(disk_res, dict):
+                    payload.update(disk_res)
+                    payload["entries"] = dict(disk_res.get("entries") or {})
+            except Exception as disk_exc:
+                logging.warning("CANDIDATE_BUY_LOG_DISK_READ_ERR err=%s", disk_exc)
+
+            try:
+                reg = _get_provider_registry()
+                merged = dict(payload.get("entries") or {})
+                for router_key in ("OPTION_BUYER", "SQQQ_BUYER"):
+                    ob = (reg.get(router_key) or {}).get("router")
+                    if ob is not None and hasattr(ob, "get_latest_buy_decisions_snapshot"):
+                        mem_entries = ob.get_latest_buy_decisions_snapshot(
+                            symbols=cand_syms,
+                            start_epoch=eff_start_ep,
+                        )
+                        for sym, mem_rec in (mem_entries or {}).items():
+                            cur = merged.get(sym)
+                            mem_ep = int(mem_rec.get("timestamp_epoch_ms") or 0)
+                            cur_ep = int(cur.get("timestamp_epoch_ms") or 0) if isinstance(cur, dict) else -1
+                            if cur is None or (mem_ep, 1) >= (cur_ep, 0):
+                                merged[sym] = mem_rec
+                payload["entries"] = merged
+            except Exception as mem_exc:
+                logging.warning("CANDIDATE_BUY_LOG_MEM_READ_ERR err=%s", mem_exc)
+
+            payload["today_start_ms"] = today_start_ms
+            return payload
+
         @app.get("/api/kinematics")
         def get_kinematics():
             try:
@@ -777,6 +884,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 history_limit=hist_limit,
                 include_live_ticks=inc_live,
             )
+            snap["today_start_ms"] = int(round(display_today_start_epoch() * 1000.0))
             if inc_cand_logs:
                 if not (snap.get("market_status") or {}).get("is_regular_open"):
                     snap["latest_buy_decisions"] = {}
@@ -784,12 +892,12 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     rsi_low = float(_cfg.OPTION_CHAIN_RSI_LOW)
                     cand_syms = set()
                     for row in (snap.get("consolidated_symbols") or []):
-                        r_val = row.get("rsi")
-                        if r_val is not None and float(r_val) <= rsi_low and row.get("symbol"):
+                        r_val = _safe_cand_float(row.get("rsi"))
+                        if r_val is not None and r_val <= rsi_low and row.get("symbol"):
                             cand_syms.add(str(row["symbol"]).strip().upper())
                     for row in (snap.get("instruments") or []):
-                        r_val = row.get("rsi")
-                        if r_val is not None and float(r_val) <= rsi_low and row.get("symbol"):
+                        r_val = _safe_cand_float(row.get("rsi"))
+                        if r_val is not None and r_val <= rsi_low and row.get("symbol"):
                             cand_syms.add(str(row["symbol"]).strip().upper())
                     try:
                         cand_start_epoch = _parse_option_log_bound_epoch(
@@ -797,12 +905,13 @@ class AdminCliProvider(AdminTlsAuthMixin):
                             raw_iso=request.args.get("cand_start"),
                             is_stop=False,
                         )
-                        buy_res = read_latest_buy_decisions_by_symbol(
-                            symbols=cand_syms,
+                        buy_res = _read_merged_latest_buy_decisions(
+                            cand_syms=cand_syms,
                             start_epoch=cand_start_epoch,
                         )
                         snap["latest_buy_decisions"] = buy_res.get("entries") or {}
-                    except Exception:
+                    except Exception as cand_exc:
+                        logging.warning("CANDIDATE_BUY_LOG_KINEMATICS_ERR err=%s", cand_exc)
                         snap["latest_buy_decisions"] = {}
             return jsonify(status="ok", run_id=_get_run_id(), **snap), 200
 
@@ -850,7 +959,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     "1", "true", "yes", "on"
                 }
                 reg = _get_provider_registry()
-                ob = (reg.get("OPTION_BUYER") or {}).get("router")
+                ob = _pick_buy_router_for_symbol(symbol)
                 pm = (reg.get("POSITIONS_MONITOR") or {}).get("router")
                 payload = build_visualize_buy_payload(
                     self.coordinator,
@@ -1009,8 +1118,8 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 is_stop=False,
             )
             try:
-                payload = read_latest_buy_decisions_by_symbol(
-                    symbols=syms,
+                payload = _read_merged_latest_buy_decisions(
+                    cand_syms=syms,
                     start_epoch=start_epoch,
                 )
             except Exception as exc:
@@ -1277,6 +1386,8 @@ class AdminCliProvider(AdminTlsAuthMixin):
 
             try:
                 saved = save_parms_ini_with_secret_preservation(payload["content"])
+                if saved.get("wrote_file"):
+                    self._refresh_live_auth_credentials(force_reload=True)
                 watcher_status = None
                 if pw is not None and hasattr(pw, "check_now"):
                     watcher_status = pw.check_now(source="dashboard_editor", force=True)
@@ -1398,15 +1509,20 @@ class AdminCliProvider(AdminTlsAuthMixin):
             pm = pm_entry.get("router")
             ob_entry = _get_provider_registry().get("OPTION_BUYER", {})
             ob = ob_entry.get("router")
+            sb_entry = _get_provider_registry().get("SQQQ_BUYER", {})
+            sb = sb_entry.get("router")
             os_entry = _get_provider_registry().get("OPTION_SELLER", {})
             osel = os_entry.get("router")
             t_client = (
                 (pm.client if pm and pm.client else None)
                 or (ob.client if ob and ob.client else None)
+                or (sb.client if sb and sb.client else None)
                 or (osel.client if osel and osel.client else None)
             )
-            o_client = (ob.option_data_client if ob else None) or (
-                osel.option_data_client if osel else None
+            o_client = (
+                (ob.option_data_client if ob else None)
+                or (sb.option_data_client if sb else None)
+                or (osel.option_data_client if osel else None)
             )
             s_client = osel.stock_data_client if osel else None
             future = asyncio.run_coroutine_threadsafe(
@@ -1544,8 +1660,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                         400,
                     )
 
-            ob_entry = _get_provider_registry().get("OPTION_BUYER", {})
-            ob = ob_entry.get("router")
+            ob = _pick_buy_router_for_symbol(symbol)
             if ob is None or not hasattr(ob, "preview_manual_buy_contract"):
                 return (
                     jsonify(status="error", message="OptionBuyer service is not available."),
@@ -1669,8 +1784,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                         400,
                     )
 
-            ob_entry = _get_provider_registry().get("OPTION_BUYER", {})
-            ob = ob_entry.get("router")
+            ob = _pick_buy_router_for_symbol(symbol)
             if ob is None or not hasattr(ob, "manual_buy_contract"):
                 return (
                     jsonify(status="error", message="OptionBuyer service is not available."),
@@ -1715,6 +1829,8 @@ class AdminCliProvider(AdminTlsAuthMixin):
             pm = pm_entry.get("router")
             ob_entry = _get_provider_registry().get("OPTION_BUYER", {})
             ob = ob_entry.get("router")
+            sb_entry = _get_provider_registry().get("SQQQ_BUYER", {})
+            sb = sb_entry.get("router")
             os_entry = _get_provider_registry().get("OPTION_SELLER", {})
             osel = os_entry.get("router")
 
@@ -1775,8 +1891,33 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     else None
                 ),
             }
+            sqqq_pur_sym = (
+                str(getattr(_cfg, "SQQQ_BUY_PURCHASE_SYMBOL", "SQQQ") or "SQQQ")
+                .strip()
+                .upper()
+                or "SQQQ"
+            )
+            sqqq_track_sym = (
+                str(getattr(_cfg, "SQQQ_BUY_TRACKING_SYMBOL", "QQQ") or "QQQ")
+                .strip()
+                .upper()
+                or "QQQ"
+            )
             buyer_hist_summary = (
-                self.coordinator.option_history.get_buyer_summary()
+                self.coordinator.option_history.get_buyer_summary(
+                    exclude_symbols=(
+                        {sqqq_pur_sym}
+                        if bool(getattr(_cfg, "SQQQ_BUY_ENABLED", False))
+                        else None
+                    )
+                )
+                if hasattr(self.coordinator, "option_history")
+                else {}
+            )
+            sqqq_hist_summary = (
+                self.coordinator.option_history.get_buyer_summary(
+                    include_symbols={sqqq_pur_sym}
+                )
                 if hasattr(self.coordinator, "option_history")
                 else {}
             )
@@ -1861,6 +2002,73 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 "rsi_30d_enabled": bool(_cfg.RSI_30D_ENABLED),
                 "rsi_30d_min": float(_cfg.RSI_30D_MIN),
                 "history_summary": buyer_hist_summary,
+            }
+            sb_last_utc = sb.last_order_utc if sb else None
+            sb_last_contract = sb.last_order_contract if sb else None
+            sb_last_reason = sb.last_order_reason if sb else None
+            s_hist_last_utc = sqqq_hist_summary.get("last_buy_utc")
+            s_hist_last_contract = sqqq_hist_summary.get("last_buy_contract")
+            s_hist_last_reason = sqqq_hist_summary.get("last_buy_reason")
+            eff_sb_utc = sb_last_utc
+            eff_sb_contract = sb_last_contract
+            eff_sb_reason = sb_last_reason
+            if s_hist_last_contract:
+                if not eff_sb_contract:
+                    eff_sb_utc = s_hist_last_utc
+                    eff_sb_contract = s_hist_last_contract
+                    eff_sb_reason = s_hist_last_reason or eff_sb_reason
+                elif s_hist_last_utc and eff_sb_utc:
+                    try:
+                        s_hist_dt = datetime.fromisoformat(
+                            str(s_hist_last_utc).strip().replace("Z", "+00:00")
+                        )
+                        sb_dt = datetime.fromisoformat(
+                            str(eff_sb_utc).strip().replace("Z", "+00:00")
+                        )
+                        if s_hist_dt.tzinfo is None:
+                            s_hist_dt = s_hist_dt.replace(tzinfo=UTC)
+                        if sb_dt.tzinfo is None:
+                            sb_dt = sb_dt.replace(tzinfo=UTC)
+                        if s_hist_dt >= sb_dt:
+                            eff_sb_utc = s_hist_last_utc
+                            eff_sb_contract = s_hist_last_contract
+                            eff_sb_reason = s_hist_last_reason or eff_sb_reason
+                    except Exception:
+                        pass
+
+            sqqq_trk = (
+                getattr(self.coordinator, "sqqq_tracker", None)
+                or getattr(self.coordinator, "nasdaq_tracker", None)
+            )
+            sqqq_tracking_market = (
+                sqqq_trk.get_status() if sqqq_trk is not None else None
+            )
+            sqqq_buyer_report = {
+                "enabled": bool(getattr(_cfg, "SQQQ_BUY_ENABLED", False)),
+                "status": sb.last_status if sb else "not_loaded",
+                "mode": sb.mode if sb else "disabled",
+                "dry_run": bool(_cfg.OPTION_BUY_DRY_RUN),
+                "tracking_symbol": sqqq_track_sym,
+                "purchase_symbol": sqqq_pur_sym,
+                "qty": int(_cfg.OPTION_BUY_QTY or 1),
+                "order_type": str(_cfg.OPTION_BUY_ORDER_TYPE or "limit").strip().lower(),
+                "buy_eval_cadence": str(_cfg.OPTION_BUY_EVAL_CADENCE or "15s_log_only"),
+                "max_open_contracts": int(_cfg.OPTION_BUY_MAX_OPEN_CONTRACTS or 0),
+                "orders_submitted": sb.orders_submitted if sb else 0,
+                "dry_run_orders": sb.dry_run_orders if sb else 0,
+                "last_order_utc": eff_sb_utc,
+                "last_order_contract": eff_sb_contract,
+                "last_order_reason": eff_sb_reason,
+                "last_error_detail": (
+                    getattr(sb, "last_error_detail", None) if sb else None
+                ),
+                "last_eval_minute_utc": (
+                    getattr(sb, "last_eval_minute_utc", None) if sb else None
+                ),
+                "nasdaq_gate_mode": "sqqq_inverse",
+                "ignore_above_open": True,
+                "tracking_market": sqqq_tracking_market,
+                "history_summary": sqqq_hist_summary,
             }
             seller_hist_summary = (
                 self.coordinator.option_history.get_seller_summary()
@@ -2205,16 +2413,19 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     not in {
                         "POSITIONS_MONITOR",
                         "OPTION_BUYER",
+                        "SQQQ_BUYER",
                         "OPTION_SELLER",
                         "CHART_CAPTURE",
                         "OPTION_CHAIN_COLLECTOR",
                         "NASDAQ_TRACKER",
+                        "SQQQ_NASDAQ_TRACKER",
                         "PARMS_WATCHER",
                     }
                 ],
                 "options_only": _cfg.OPTIONS_ONLY,
                 "position_monitor": position_monitor_report,
                 "option_buyer": option_buyer_report,
+                "sqqq_buyer": sqqq_buyer_report,
                 "option_seller": option_seller_report,
                 "chart_capture": chart_capture_report,
                 "tradingview_webhook": tv_report,
@@ -2224,6 +2435,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     if getattr(self.coordinator, "nasdaq_tracker", None) is not None
                     else None
                 ),
+                "sqqq_tracking_market": sqqq_tracking_market,
                 "rsi_30d": (
                     self.coordinator.daily_rsi30_tracker.get_status()
                     if getattr(self.coordinator, "daily_rsi30_tracker", None) is not None

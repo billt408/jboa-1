@@ -36,6 +36,7 @@
    - [Stage 12 — Dry-Run Simulation vs Live Submission & No-Quote Market Fallback](#stage-12--dry-run-simulation-vs-live-submission--no-quote-market-fallback)
    - [Stage 13 — Post-Buy Bookkeeping, History Backfill & Audit Telemetry](#stage-13--post-buy-bookkeeping-history-backfill--audit-telemetry)
 5. [Complete `[option_buyer]` Parameter Reference (All 33 Parameters + Cross-Section Gates)](#5-complete-option_buyer-parameter-reference-all-33-parameters--cross-section-gates)
+   - [5.3 Dedicated `[sqqq_buyer]` Task (`SqqqBuyer`) & Inverse Benchmark Exceptions](#53-dedicated-sqqq_buyer-task-sqqqbuyer--inverse-benchmark-exceptions)
 6. [Worked End-to-End Buying Scenarios](#6-worked-end-to-end-buying-scenarios)
 7. [Dashboard UI Mockups & Log Inspection Reference](#7-dashboard-ui-mockups--log-inspection-reference)
 
@@ -424,6 +425,22 @@ Upon broker acceptance of a live/paper/sandbox order:
 | `[option_trading] optionchainprovider` | `alpaca` | Broker queried for option chains & Greeks (`alpaca` or `tastytrade`). |
 | `[option_trading] transactionprovider` | `alpaca` | Broker queried for open positions, account balance, live quotes, and order submission. |
 | `[option_trading] chain_include_greeks` | `true` | Must be `true` for delta/theta-based `contract_selection_mode` (`delta_mid`, `delta_itm_low_spread`, `composite_score`). |
+
+### 5.3 Dedicated `[sqqq_buyer]` Task (`SqqqBuyer`) & Inverse Benchmark Exceptions
+
+`SqqqBuyer` (registered as `SQQQ_BUYER`, subclassing `OptionBuyer` in `lib/multistream/execution/buyer.py`) runs alongside regular `OptionBuyer` on the exact same `MinuteCoordinator` 1-minute finalization and `15s` intra-minute cadence, inheriting all `[option_buyer]` and `[general]` configuration rules (RSI thresholds, kinematics/forecast gates, 30-day RSI gate, sizing, strike selection, spread caps, `limit_order_cancel_seconds`, cooldowns, and `dry_run` / `paper`) with three explicit differences controlled by `[sqqq_buyer]`:
+
+1. **Minimal Configuration (`[sqqq_buyer]`):** Exposes three parameters in `lib/parms.ini`:
+   * `enabled` (`true` default): Enables the separate `SQQQ_BUYER` task.
+   * `tracking_symbol` (`QQQ` default): Benchmark equity/ETF monitored by `coordinator.sqqq_tracker` (`NasdaqMarketTracker`).
+   * `purchase_symbol` (`SQQQ` default): Single underlying evaluated and purchased by `SqqqBuyer` (`CALL` contracts on `SQQQ` when `SQQQ` itself meets the RSI/kinematic buy setup).
+2. **Automatic Symbol Merge & Clean Ownership Split:**
+   * When `[sqqq_buyer] enabled = true`, `config.load_settings()` automatically appends `purchase_symbol` (`SQQQ`) to tracked `symbols` if omitted from `[symbols] target_symbols` so feeds, warmup, and option-chain collection cover it automatically.
+   * `SqqqBuyer` evaluates **only `purchase_symbol`** (`SQQQ`); regular `OptionBuyer` automatically skips `purchase_symbol` when `SQQQ_BUY_ENABLED = True` while evaluating `tracking_symbol` (`QQQ`) and every other symbol in `target_symbols` untouched.
+   * Logs tag `buyer_source=SQQQ_BUYER` (`SQQQ_BUYER_*` audit lines in `logs/option_buyer/`) so `GET /api/option-logs?stream=sqqq` and dashboard panels isolate `SQQQ Buyer` decisions and open positions without altering `OptionSeller` exits.
+3. **Two Dedicated Macro Gate Exceptions:**
+   * **Inverse Direction Check (`evaluate_negative_buy_gate`):** Completely ignores `[general] nasdaq_must_be_positive` and unconditionally enforces `tracking_symbol` (`QQQ`) **strictly negative vs. previous trading day's close** (`diff < 0.0`, logging `sqqq_tracking_not_negative(QQQ=...)` when `diff >= 0.0`).
+   * **Ignore Intraday Open Gate:** Completely ignores `[general] nasdaq_must_be_above_open` so intraday opens above `09:30 ET` never block `SQQQ` entries when `QQQ < prev_close`.
 
 ---
 

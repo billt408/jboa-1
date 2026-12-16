@@ -232,9 +232,21 @@
         const p = state.payload;
         const cfg = (p && p.buy_config) ? p.buy_config : {};
 
+        const isSqqq = Boolean(cfg.is_sqqq_buyer);
         const modeBadge = document.getElementById('vizBuyModeBadge');
         if (modeBadge) {
-            if (cfg.enabled === false) {
+            if (isSqqq) {
+                if (cfg.enabled === false) {
+                    modeBadge.textContent = 'SQQQ DISABLED';
+                    modeBadge.className = 'inline-flex items-center px-2 py-0.5 rounded border text-[10px] mono font-semibold uppercase tracking-wide whitespace-nowrap bg-rose-500/15 text-rose-300 border-rose-500/40';
+                } else if (cfg.dry_run) {
+                    modeBadge.textContent = 'SQQQ DRY RUN';
+                    modeBadge.className = 'inline-flex items-center px-2 py-0.5 rounded border text-[10px] mono font-semibold uppercase tracking-wide whitespace-nowrap bg-amber-500/15 text-amber-200 border-amber-500/45';
+                } else {
+                    modeBadge.textContent = 'SQQQ BUYER';
+                    modeBadge.className = 'inline-flex items-center px-2 py-0.5 rounded border text-[10px] mono font-semibold uppercase tracking-wide whitespace-nowrap bg-violet-500/20 text-violet-200 border-violet-400/50';
+                }
+            } else if (cfg.enabled === false) {
                 modeBadge.textContent = 'BUYER DISABLED';
                 modeBadge.className = 'inline-flex items-center px-2 py-0.5 rounded border text-[10px] mono font-semibold uppercase tracking-wide whitespace-nowrap bg-rose-500/15 text-rose-300 border-rose-500/40';
             } else if (cfg.dry_run) {
@@ -245,25 +257,39 @@
                 modeBadge.className = 'inline-flex items-center px-2 py-0.5 rounded border text-[10px] mono font-semibold uppercase tracking-wide whitespace-nowrap bg-emerald-500/20 text-emerald-300 border-emerald-500/45';
             }
         }
+        const subEl = document.getElementById('vizBuySubtitle');
+        if (subEl) {
+            subEl.textContent = isSqqq
+                ? `Minute-by-minute [sqqq_buyer] (${cfg.sqqq_purchase_symbol || 'SQQQ'} via inverse ${cfg.sqqq_tracking_symbol || cfg.nasdaq_symbol || 'QQQ'} < 0) + [option_buyer] parms.ini map`
+                : 'Minute-by-minute [option_buyer] parms.ini map, enabled status, gate proximity & Inspect kinematics';
+        }
 
         const nqChip = document.getElementById('vizBuyNasdaqChip');
         const nqOpenChip = document.getElementById('vizBuyNasdaqOpenChip');
         const nq = (p && p.nasdaq_market) || (typeof latestStatus !== 'undefined' && latestStatus ? latestStatus.nasdaq_market : null);
         if (nqChip) {
-            const sym = (cfg.nasdaq_symbol || (nq && nq.symbol) || 'QQQ');
+            const sym = (cfg.sqqq_tracking_symbol || cfg.nasdaq_symbol || (nq && nq.symbol) || 'QQQ');
             const cur = nq ? _num(nq.current_price) : null;
             const dp = nq ? _num(nq.diff_pct) : null;
             const isUp = dp !== null ? dp > 0 : null;
-            const dotCls = isUp === true ? 'bg-emerald-400' : (isUp === false ? 'bg-rose-400' : 'bg-slate-400');
-            const boxCls = cfg.nasdaq_must_be_positive
+            const isNeg = dp !== null ? dp < 0 : null;
+            let dotCls = isUp === true ? 'bg-emerald-400' : (isUp === false ? 'bg-rose-400' : 'bg-slate-400');
+            let boxCls = cfg.nasdaq_must_be_positive
                 ? (isUp === true ? 'bg-emerald-500/15 text-emerald-200 border-emerald-500/40' : 'bg-rose-500/15 text-rose-200 border-rose-500/40')
                 : 'bg-slate-800/85 text-slate-300 border-slate-600/75';
-            const gateNote = cfg.nasdaq_must_be_positive ? ' · GATE' : '';
+            let gateNote = cfg.nasdaq_must_be_positive ? ' · GATE' : '';
+            if (isSqqq) {
+                dotCls = isNeg === true ? 'bg-emerald-400' : (isNeg === false ? 'bg-rose-400' : 'bg-slate-400');
+                boxCls = isNeg === true
+                    ? 'bg-emerald-500/15 text-emerald-200 border-emerald-500/40'
+                    : (isNeg === false ? 'bg-rose-500/15 text-rose-200 border-rose-500/40' : 'bg-violet-500/15 text-violet-200 border-violet-500/40');
+                gateNote = ' · INVERSE (< 0)';
+            }
             nqChip.className = `inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap ${boxCls}`;
             nqChip.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${dotCls} shrink-0"></span><span>${_esc(sym)} ${cur !== null ? _px(cur) : '--'}${dp !== null ? ` (${dp >= 0 ? '+' : ''}${dp.toFixed(2)}%)` : ''}${gateNote}</span>`;
         }
         if (nqOpenChip) {
-            const sym = (cfg.nasdaq_symbol || (nq && nq.symbol) || 'QQQ');
+            const sym = (cfg.sqqq_tracking_symbol || cfg.nasdaq_symbol || (nq && nq.symbol) || 'QQQ');
             const openPx = nq ? _num(nq.open_price) : null;
             const cur = nq ? _num(nq.current_price) : null;
             let odp = nq ? _num(nq.open_diff_pct) : null;
@@ -271,14 +297,20 @@
                 odp = ((cur - openPx) / openPx) * 100.0;
             }
             const isAboveOpen = odp !== null ? odp > 0 : (nq && typeof nq.is_above_open === 'boolean' ? nq.is_above_open : null);
-            const oDotCls = isAboveOpen === true ? 'bg-emerald-400' : (isAboveOpen === false ? 'bg-rose-400' : 'bg-slate-400');
-            const oBoxCls = cfg.nasdaq_must_be_above_open
-                ? (isAboveOpen === true ? 'bg-emerald-500/15 text-emerald-200 border-emerald-500/40' : 'bg-rose-500/15 text-rose-200 border-rose-500/40')
-                : 'bg-slate-800/85 text-slate-300 border-slate-600/75';
-            const oGateNote = cfg.nasdaq_must_be_above_open ? ' · OPEN GATE' : '';
+            const oDotCls = isSqqq
+                ? 'bg-slate-400'
+                : (isAboveOpen === true ? 'bg-emerald-400' : (isAboveOpen === false ? 'bg-rose-400' : 'bg-slate-400'));
+            const oBoxCls = isSqqq
+                ? 'bg-slate-800/85 text-slate-400 border-slate-700'
+                : (cfg.nasdaq_must_be_above_open
+                    ? (isAboveOpen === true ? 'bg-emerald-500/15 text-emerald-200 border-emerald-500/40' : 'bg-rose-500/15 text-rose-200 border-rose-500/40')
+                    : 'bg-slate-800/85 text-slate-300 border-slate-600/75');
+            const oGateNote = isSqqq ? ' · IGNORED (SQQQ)' : (cfg.nasdaq_must_be_above_open ? ' · OPEN GATE' : '');
             nqOpenChip.className = `inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap ${oBoxCls}`;
             nqOpenChip.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${oDotCls} shrink-0"></span><span>vs Open ${openPx !== null ? _px(openPx) : '--'}${odp !== null ? ` (${odp >= 0 ? '+' : ''}${odp.toFixed(2)}%)` : ''}${oGateNote}</span>`;
-            nqOpenChip.title = `NASDAQ Intraday Open / Gap-Fade (${sym}) | 09:30 Open: ${openPx !== null ? _px(openPx) : '--'} | Current: ${cur !== null ? _px(cur) : '--'} | nasdaq_must_be_above_open=${Boolean(cfg.nasdaq_must_be_above_open)}`;
+            nqOpenChip.title = isSqqq
+                ? `Ignored for SQQQ Buyer ([general] nasdaq_must_be_above_open=${Boolean(cfg.general_nasdaq_must_be_above_open)} does not block ${cfg.sqqq_purchase_symbol || 'SQQQ'})`
+                : `NASDAQ Intraday Open / Gap-Fade (${sym}) | 09:30 Open: ${openPx !== null ? _px(openPx) : '--'} | Current: ${cur !== null ? _px(cur) : '--'} | nasdaq_must_be_above_open=${Boolean(cfg.nasdaq_must_be_above_open)}`;
         }
 
         const sel = document.getElementById('vizBuySymbolSelect');
@@ -762,16 +794,17 @@
         const g = (activeBar && activeBar.gates) ? activeBar.gates : {};
         const cards = [];
 
-        // MASTER: Option Buyer Master Switch & Mode
+        const isSqqq = Boolean(cfg.is_sqqq_buyer);
+        // MASTER: Option Buyer / SQQQ Buyer Master Switch & Mode
         cards.push({
             id: 'master',
             code: 'MASTER',
-            title: 'Option Buyer Master Switch & Mode',
+            title: isSqqq ? 'SQQQ Buyer Master Switch & Mode' : 'Option Buyer Master Switch & Mode',
             enabled: cfg.enabled,
             status: cfg.enabled ? 'PASS' : 'FAIL',
             proximity: cfg.enabled ? 100 : 0,
             cadence: cfg.buy_eval_cadence || '1m',
-            detail: `${_pTag('enabled', cfg.enabled)} · ${_pTag('dry_run', cfg.dry_run)} · ${_pTag('entry_mode', cfg.entry_mode)} · ${_pTag('buy_eval_cadence', cfg.buy_eval_cadence)}${cfg.buy_eval_cadence === '15s' ? ` · ${_pTag('buy_eval_15s_confirm_ticks', cfg.buy_eval_15s_confirm_ticks)}` : ''} · ${_pTag('options_only', cfg.options_only)}`,
+            detail: `${isSqqq ? `${_pTag('sqqq_buyer.enabled', cfg.sqqq_buyer_enabled)} · ${_pTag('tracking_symbol', cfg.sqqq_tracking_symbol || 'QQQ')} &rarr; ${_pTag('purchase_symbol', cfg.sqqq_purchase_symbol || 'SQQQ')} · ` : `${_pTag('enabled', cfg.enabled)} · `}${_pTag('dry_run', cfg.dry_run)} · ${_pTag('entry_mode', cfg.entry_mode)} · ${_pTag('buy_eval_cadence', cfg.buy_eval_cadence)}${cfg.buy_eval_cadence === '15s' ? ` · ${_pTag('buy_eval_15s_confirm_ticks', cfg.buy_eval_15s_confirm_ticks)}` : ''} · ${_pTag('options_only', cfg.options_only)}`,
             actualSummary: cfg.dry_run ? 'DRY RUN (log only)' : 'LIVE ORDERS',
         });
 
@@ -846,31 +879,44 @@
             actualSummary: g30.actual ? `30D ${g30.actual}` : '--',
         });
 
-        // GATE 6: NASDAQ Direction Gate (vs Prev Close)
-        const gNq = g.nasdaq || { enabled: cfg.nasdaq_must_be_positive, status: cfg.nasdaq_must_be_positive ? 'N/A' : 'DISABLED', proximity_pct: 100, detail: '' };
+        // GATE 6: NASDAQ Direction Gate (vs Prev Close) — Inverse Negative Check for SQQQ Buyer
+        const nqGateSym = cfg.sqqq_tracking_symbol || cfg.nasdaq_symbol || 'QQQ';
+        const gNq = g.nasdaq || (isSqqq
+            ? { enabled: true, status: 'N/A', proximity_pct: 50, detail: '' }
+            : { enabled: cfg.nasdaq_must_be_positive, status: cfg.nasdaq_must_be_positive ? 'N/A' : 'DISABLED', proximity_pct: 100, detail: '' });
         cards.push({
             id: 'nasdaq',
             code: 'GATE 6',
-            title: `NASDAQ Direction (${cfg.nasdaq_symbol || 'QQQ'} > Prev Close)`,
+            title: isSqqq
+                ? `SQQQ Inverse Direction (${nqGateSym} < Prev Close)`
+                : `NASDAQ Direction (${cfg.nasdaq_symbol || 'QQQ'} > Prev Close)`,
             enabled: gNq.enabled,
             status: gNq.status,
             proximity: gNq.proximity_pct,
             cadence: gNq.enabled ? '15s + 1m' : 'OFF (tracked)',
-            detail: `${_pTag('nasdaq_must_be_positive', cfg.nasdaq_must_be_positive)} · ${_pTag('nasdaq_symbol', cfg.nasdaq_symbol)}<div class="text-[10px] text-slate-300 mt-0.5">${_esc(gNq.detail || '')}</div>`,
+            detail: isSqqq
+                ? `${_pTag('tracking_symbol', nqGateSym)} &lt; 0 (strict inverse) · ignores ${_pTag('nasdaq_must_be_positive', cfg.general_nasdaq_must_be_positive)}<div class="text-[10px] text-slate-300 mt-0.5">${_esc(gNq.detail || '')}</div>`
+                : `${_pTag('nasdaq_must_be_positive', cfg.nasdaq_must_be_positive)} · ${_pTag('nasdaq_symbol', cfg.nasdaq_symbol)}<div class="text-[10px] text-slate-300 mt-0.5">${_esc(gNq.detail || '')}</div>`,
             actualSummary: gNq.actual || (nqMarket && _num(nqMarket.diff_pct) !== null ? `${_num(nqMarket.diff_pct) >= 0 ? '+' : ''}${_num(nqMarket.diff_pct).toFixed(2)}%` : '--'),
         });
 
-        // GATE 7: NASDAQ Intraday Open / Gap-Fade Gate (vs 09:30 ET Open)
-        const gNqOpen = g.nasdaq_open || { enabled: cfg.nasdaq_must_be_above_open, status: cfg.nasdaq_must_be_above_open ? 'N/A' : 'DISABLED', proximity_pct: 100, detail: '' };
+        // GATE 7: NASDAQ Intraday Open / Gap-Fade Gate (Ignored for SQQQ Buyer)
+        const gNqOpen = g.nasdaq_open || (isSqqq
+            ? { enabled: false, status: 'DISABLED', proximity_pct: 100, detail: 'Ignored for SQQQ Buyer' }
+            : { enabled: cfg.nasdaq_must_be_above_open, status: cfg.nasdaq_must_be_above_open ? 'N/A' : 'DISABLED', proximity_pct: 100, detail: '' });
         cards.push({
             id: 'nasdaq_open',
             code: 'GATE 7',
-            title: `NASDAQ Intraday Open / Gap-Fade (${cfg.nasdaq_symbol || 'QQQ'} > 09:30 Open)`,
-            enabled: gNqOpen.enabled,
-            status: gNqOpen.status,
-            proximity: gNqOpen.proximity_pct,
-            cadence: gNqOpen.enabled ? '15s + 1m' : 'OFF (tracked)',
-            detail: `${_pTag('nasdaq_must_be_above_open', cfg.nasdaq_must_be_above_open)} · ${_pTag('nasdaq_symbol', cfg.nasdaq_symbol)}<div class="text-[10px] text-slate-300 mt-0.5">${_esc(gNqOpen.detail || '')}</div>`,
+            title: isSqqq
+                ? `NASDAQ Intraday Open (Ignored for SQQQ Buyer)`
+                : `NASDAQ Intraday Open / Gap-Fade (${cfg.nasdaq_symbol || 'QQQ'} > 09:30 Open)`,
+            enabled: isSqqq ? false : gNqOpen.enabled,
+            status: isSqqq ? 'DISABLED' : gNqOpen.status,
+            proximity: isSqqq ? 100 : gNqOpen.proximity_pct,
+            cadence: isSqqq ? 'IGNORED (SQQQ)' : (gNqOpen.enabled ? '15s + 1m' : 'OFF (tracked)'),
+            detail: isSqqq
+                ? `Ignored for [sqqq_buyer] (global ${_pTag('nasdaq_must_be_above_open', cfg.general_nasdaq_must_be_above_open)} does not block ${cfg.sqqq_purchase_symbol || 'SQQQ'})<div class="text-[10px] text-slate-300 mt-0.5">${_esc(gNqOpen.detail || '')}</div>`
+                : `${_pTag('nasdaq_must_be_above_open', cfg.nasdaq_must_be_above_open)} · ${_pTag('nasdaq_symbol', cfg.nasdaq_symbol)}<div class="text-[10px] text-slate-300 mt-0.5">${_esc(gNqOpen.detail || '')}</div>`,
             actualSummary: gNqOpen.actual || (nqMarket && _num(nqMarket.open_diff_pct) !== null ? `${_num(nqMarket.open_diff_pct) >= 0 ? '+' : ''}${_num(nqMarket.open_diff_pct).toFixed(2)}%` : '--'),
         });
 
@@ -1410,18 +1456,27 @@
 
     function _renderNotesWrapHtml(cfg) {
         const notes = [];
+        const isSqqq = Boolean(cfg.is_sqqq_buyer);
+        if (isSqqq) {
+            const trkSym = cfg.sqqq_tracking_symbol || cfg.nasdaq_symbol || 'QQQ';
+            const purSym = cfg.sqqq_purchase_symbol || state.symbol || 'SQQQ';
+            notes.push({
+                cls: 'border-violet-500/45 bg-violet-950/30 text-violet-100',
+                html: `<strong>SQQQ Buyer Inverse Mode (<code>[sqqq_buyer]</code>):</strong> Buys <code>${_esc(purSym)}</code> only when <code>${_esc(trkSym)} &lt; 0</code> vs previous close (inverse of <code>nasdaq_must_be_positive</code>) and ignores <code>nasdaq_must_be_above_open</code>. All other entry, sizing, and contract selection rules inherit from <code>[option_buyer]</code>.`,
+            });
+        }
         if (cfg.dry_run) {
             notes.push({ cls: 'border-amber-500/45 bg-amber-950/25 text-amber-200', html: `<strong>Dry-Run Active (<code>dry_run=true</code>):</strong> Qualifying setups log <code>QUALIFIED_DRY_RUN</code> in Buy/Sell Log without placing broker orders.` });
         }
         if ((cfg.oversold_lookback_minutes || 0) > 0) {
             notes.push({ cls: 'border-cyan-500/35 bg-cyan-950/20 text-cyan-100', html: `<strong>Bounce Lookback Active (<code>oversold_lookback_minutes=${cfg.oversold_lookback_minutes}</code>):</strong> Allows entry up to <code>bounce_rsi_max=${Number(cfg.bounce_rsi_max).toFixed(1)}</code> if a prior bar dipped &le; <code>rsi_low=${Number(cfg.rsi_low).toFixed(1)}</code> and velocity <code>v &gt; 0</code>.` });
         }
-        if (!cfg.rsi_30d_enabled || !cfg.nasdaq_must_be_positive || !cfg.nasdaq_must_be_above_open) {
-            const offList = [
-                !cfg.rsi_30d_enabled ? 'rsi_30d_enabled=false' : null,
-                !cfg.nasdaq_must_be_positive ? 'nasdaq_must_be_positive=false' : null,
-                !cfg.nasdaq_must_be_above_open ? 'nasdaq_must_be_above_open=false' : null,
-            ].filter(Boolean).join(', ');
+        const offList = [
+            !cfg.rsi_30d_enabled ? 'rsi_30d_enabled=false' : null,
+            (!isSqqq && !cfg.nasdaq_must_be_positive) ? 'nasdaq_must_be_positive=false' : null,
+            (!isSqqq && !cfg.nasdaq_must_be_above_open) ? 'nasdaq_must_be_above_open=false' : null,
+        ].filter(Boolean).join(', ');
+        if (offList) {
             notes.push({ cls: 'border-slate-700 bg-slate-900/60 text-slate-300', html: `<strong>Informational Filters OFF (<code>${_esc(offList)}</code>):</strong> Values are still tracked and displayed live above, but do not block buys.` });
         }
         if (!notes.length) return '';
@@ -1453,7 +1508,11 @@
         const dryTag = document.getElementById('btnVizBuyNowDryTag');
         if (!btn) return;
         const sym = String(state.symbol || '').trim().toUpperCase();
-        const ob = (typeof latestOptionBuyerStatus !== 'undefined' && latestOptionBuyerStatus) ? latestOptionBuyerStatus : {};
+        const isSqqq = Boolean(cfg && cfg.is_sqqq_buyer);
+        const secName = isSqqq ? '[sqqq_buyer]' : '[option_buyer]';
+        const ob = isSqqq
+            ? ((typeof latestSqqqBuyerStatus !== 'undefined' && latestSqqqBuyerStatus) ? latestSqqqBuyerStatus : {})
+            : ((typeof latestOptionBuyerStatus !== 'undefined' && latestOptionBuyerStatus) ? latestOptionBuyerStatus : {});
         const obMode = String((cfg && cfg.mode) || ob.mode || '').trim().toLowerCase();
         const isDry = Boolean((cfg && cfg.dry_run) || ob.dry_run || obMode === 'dry_run');
         const ot = String((cfg && cfg.order_type) || ob.order_type || 'limit').trim().toLowerCase() === 'market' ? 'MARKET' : 'LIMIT';
@@ -1462,8 +1521,8 @@
         btn.disabled = !sym || (typeof openBuyNowConfirmModal !== 'function');
         btn.title = sym
             ? (isDry
-                ? `Simulate ${ot}/MARKET option buy for ${sym} ([option_buyer] dry_run = true)`
-                : `Instant ${ot}/MARKET option buy for ${sym} via [option_buyer] chain rules`)
+                ? `Simulate ${ot}/MARKET option buy for ${sym} (${secName} dry_run = true)`
+                : `Instant ${ot}/MARKET option buy for ${sym} via ${secName} chain rules`)
             : 'Select a symbol to place an instant option buy';
     }
 

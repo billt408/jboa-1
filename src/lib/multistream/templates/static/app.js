@@ -14,6 +14,9 @@ const OPTION_BUY_RSI_LOW = Number(_DASH_CFG.optionBuyRsiLow) || 35.0;
 const NASDAQ_MUST_BE_POSITIVE = Boolean(_DASH_CFG.nasdaqMustBePositive);
 const NASDAQ_MUST_BE_ABOVE_OPEN = Boolean(_DASH_CFG.nasdaqMustBeAboveOpen);
 const NASDAQ_SYMBOL = _DASH_CFG.nasdaqSymbol || 'QQQ';
+const SQQQ_BUYER_ENABLED = Boolean(_DASH_CFG.sqqqBuyerEnabled);
+const SQQQ_BUYER_TRACKING_SYMBOL = String(_DASH_CFG.sqqqBuyerTrackingSymbol || 'QQQ').trim().toUpperCase() || 'QQQ';
+const SQQQ_BUYER_PURCHASE_SYMBOL = String(_DASH_CFG.sqqqBuyerPurchaseSymbol || 'SQQQ').trim().toUpperCase() || 'SQQQ';
 const _ACTIVITY_STORAGE_KEY = 'msi_dashboard_last_activity';
 let _lastUserActivityMs = Date.now();
 let _lastServerHeartbeatMs = Date.now();
@@ -400,19 +403,25 @@ window.fetch = async function(input, init) {
     const opts = init ? { ...init } : {};
     if (!opts.credentials) opts.credentials = 'same-origin';
     const res = await _nativeFetch(input, opts);
-    if (res && res.status === 401 && DASHBOARD_AUTH_ENABLED && !_idleRedirecting) {
-        _idleRedirecting = true;
-        _stopPollingTimers();
+    if (res && res.status === 401 && !_idleRedirecting) {
         let reason = '';
+        let authRequired = Boolean(DASHBOARD_AUTH_ENABLED);
         try {
             const body = await res.clone().json();
+            if (body && body.auth_required) authRequired = true;
             if (body && body.reason === 'inactivity_timeout') {
                 reason = 'idle';
+            } else if (body && body.reason === 'password_changed') {
+                reason = 'password_changed';
             }
         } catch (_) {
             // ignore JSON parse issues
         }
-        window.location.replace(_buildLoginRedirectUrl(reason));
+        if (authRequired) {
+            _idleRedirecting = true;
+            _stopPollingTimers();
+            window.location.replace(_buildLoginRedirectUrl(reason));
+        }
     }
     return res;
 };
@@ -461,7 +470,17 @@ function _sendActivityHeartbeat() {
     }).then(async (res) => {
         if (res && res.status === 401 && !_idleRedirecting) {
             _idleRedirecting = true;
-            window.location.replace(_buildLoginRedirectUrl('idle'));
+            _stopPollingTimers();
+            let reason = 'idle';
+            try {
+                const body = await res.clone().json();
+                if (body && body.reason === 'password_changed') {
+                    reason = 'password_changed';
+                }
+            } catch (_) {
+                // ignore JSON parse issues
+            }
+            window.location.replace(_buildLoginRedirectUrl(reason));
         }
     }).catch(() => {});
 }
@@ -518,9 +537,10 @@ let tableSortKey = 'rsi';
 let tableSortDir = 'asc'; // 'asc' | 'desc' | null (default shows RSI BUY candidates at top)
 let candidateBuyRowsEnabled = (() => {
     try {
-        return Boolean(window.localStorage && window.localStorage.getItem('jboa_tracker_candidate_rows') === '1');
+        if (!window.localStorage) return true;
+        return window.localStorage.getItem('jboa_tracker_candidate_rows') !== '0';
     } catch (_) {
-        return false;
+        return true;
     }
 })();
 let latestBuyDecisionsBySymbol = {};
@@ -531,6 +551,10 @@ let _candidateBuyDecisionSigBySymbol = {};
 let _candidateBuyFlashStateBySymbol = {};
 let _candidateBuyFlashCleanupTimer = null;
 const _CANDIDATE_BUY_FLASH_MS = 2900;
+let _serverTodayStartMs = null;
+let _nextKinReqSeq = 0;
+let _lastAppliedKinReqSeq = 0;
+let _lastMissingCandLogFetchMs = 0;
 let selectedSymbol = null;
 let userSelectedSymbol = false;
 let chartCaptureEnabledState = null;
@@ -546,6 +570,28 @@ window._trackerUpdateCadence = (() => {
 })();
 let _lastTracker5sKinFetchMs = 0;
 let latestOptionBuyerStatus = null;
+let latestSqqqBuyerStatus = null;
+let _latestSqqqTrackingState = {
+    gateOn: SQQQ_BUYER_ENABLED,
+    isBlocked: false,
+    isNegative: null,
+    trackingSym: SQQQ_BUYER_TRACKING_SYMBOL,
+    purchaseSym: SQQQ_BUYER_PURCHASE_SYMBOL,
+    diff: null,
+    diffPct: null,
+};
+
+function _isSqqqBuyerSymbol(sym) {
+    const s = String(sym || '').trim().toUpperCase();
+    return Boolean(SQQQ_BUYER_ENABLED && s && s === SQQQ_BUYER_PURCHASE_SYMBOL);
+}
+
+function _getBuyerStatusForSymbol(sym) {
+    if (_isSqqqBuyerSymbol(sym) && latestSqqqBuyerStatus) {
+        return latestSqqqBuyerStatus;
+    }
+    return latestOptionBuyerStatus || {};
+}
 let _buyNowTargetSymbol = null;
 let _buyNowSelectedSide = 'CALL';
 let _buyNowSelectedOrderType = 'limit';
@@ -1058,22 +1104,27 @@ function _isRsiBuyCandidate(item, explicitData = null) {
     return rsi !== null && rsi <= _getBuyRsiThreshold();
 }
 
-function _collectCurrentCandidateSymbols() {
-    if (!latestData || !_isMarketOpenForCandidates(latestData)) return [];
+function _extractCandidateSymbolsFromData(dataObj = null) {
+    const src = dataObj || latestData;
+    if (!src || !_isMarketOpenForCandidates(src)) return [];
     const seen = new Set();
     const out = [];
     const pools = [
-        ...(latestData.consolidated_symbols || []),
-        ...(latestData.instruments || []),
+        ...(src.consolidated_symbols || []),
+        ...(src.instruments || []),
     ];
     for (const row of pools) {
-        if (!_isRsiBuyCandidate(row, latestData)) continue;
+        if (!_isRsiBuyCandidate(row, src)) continue;
         const sym = String(row.symbol || '').trim().toUpperCase();
         if (!sym || seen.has(sym)) continue;
         seen.add(sym);
         out.push(sym);
     }
     return out;
+}
+
+function _collectCurrentCandidateSymbols() {
+    return _extractCandidateSymbolsFromData(latestData);
 }
 
 function _syncTrackerCandidatesIndicators(explicitData = null) {
@@ -1190,12 +1241,21 @@ function syncCandidateToggleButton(explicitCount = null) {
     const nqOpenDiffLabel = (nqGate.openDiff !== null && nqGate.openDiff !== undefined)
         ? `${nqGate.openDiff >= 0 ? '+' : ''}${nqGate.openDiff.toFixed(2)}`
         : '<= 0';
+    const sqqqActive = Boolean(
+        mktOpen
+        && SQQQ_BUYER_ENABLED
+        && _latestSqqqTrackingState
+        && _latestSqqqTrackingState.isNegative === true
+    );
+    const sqqqNote = sqqqActive
+        ? ` | ${SQQQ_BUYER_PURCHASE_SYMBOL} Active (${_latestSqqqTrackingState.trackingSym || SQQQ_BUYER_TRACKING_SYMBOL} < 0)`
+        : '';
     const blockReasons = [];
     if (posBlocked) blockReasons.push(`nasdaq_must_be_positive=true (${nqSym} ${nqDiffLabel} vs prev close)`);
     if (openBlocked) blockReasons.push(`nasdaq_must_be_above_open=true (${nqSym} ${nqOpenDiffLabel} vs 09:30 open)`);
     const blockNote = nqBlocked
-        ? ` | BLOCKED by ${blockReasons.join(' & ')}: auto-buys disabled`
-        : '';
+        ? ` | BLOCKED by ${blockReasons.join(' & ')}: auto-buys disabled${sqqqNote}`
+        : sqqqNote;
     if (!mktOpen) {
         btn.title = `US regular market is closed — 0 active buy candidates (prior session bars shown for reference)`;
         btn.className = 'h-[30px] px-2.5 py-0 rounded-lg border font-semibold transition bg-slate-800/80 text-slate-400 border-slate-700 hover:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer mr-1';
@@ -1310,13 +1370,93 @@ function _syncCandidateBuyFlashAnimations(rootEl) {
     });
 }
 
-function _applyCandidateBuyDecisionsPayload(entriesMap) {
-    const nextMap = (entriesMap && typeof entriesMap === 'object') ? entriesMap : {};
+function _syncServerTodayStartMs(rawMs) {
+    if (typeof rawMs === 'number' && Number.isFinite(rawMs) && rawMs > 0) {
+        _serverTodayStartMs = rawMs;
+    }
+}
+
+function _getTodayStartMs() {
+    const srvNowMs = Date.now() - (serverClockOffsetMs || 0);
+    if (
+        typeof _serverTodayStartMs === 'number'
+        && Number.isFinite(_serverTodayStartMs)
+        && _serverTodayStartMs > 0
+        && srvNowMs >= (_serverTodayStartMs - 3600000)
+        && srvNowMs < (_serverTodayStartMs + 90000000)
+    ) {
+        return _serverTodayStartMs;
+    }
+    try {
+        if (displayTzIana && typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
+            const parts = new Intl.DateTimeFormat('en-US', {
+                timeZone: displayTzIana,
+                hourCycle: 'h23',
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+            }).formatToParts(new Date(srvNowMs));
+            const partMap = {};
+            parts.forEach(p => { partMap[p.type] = Number(p.value); });
+            if (Number.isFinite(partMap.hour) && Number.isFinite(partMap.minute) && Number.isFinite(partMap.second)) {
+                const elapsedMs = (((partMap.hour % 24) * 3600) + (partMap.minute * 60) + partMap.second) * 1000;
+                return srvNowMs - elapsedMs;
+            }
+        }
+    } catch (_) {}
+    const d = new Date(srvNowMs);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+}
+
+function _isEpochFromToday(epochMs) {
+    if (typeof epochMs !== 'number' || !Number.isFinite(epochMs) || epochMs <= 0) return false;
+    return epochMs >= _getTodayStartMs();
+}
+
+function _applyCandidateBuyDecisionsPayload(entriesMap, opts = {}) {
+    const incoming = (entriesMap && typeof entriesMap === 'object') ? entriesMap : {};
+    const replaceMode = Boolean(opts && opts.replace);
+    const marketClosed = Boolean(opts && opts.marketClosed);
+    const activeSet = (opts && Array.isArray(opts.activeSymbols))
+        ? new Set(opts.activeSymbols.map(s => String(s || '').trim().toUpperCase()).filter(Boolean))
+        : null;
+    const todayStartMs = _getTodayStartMs();
     const nowMs = Date.now();
+    const nextMap = {};
+
+    if (!marketClosed) {
+        if (!replaceMode && latestBuyDecisionsBySymbol && typeof latestBuyDecisionsBySymbol === 'object') {
+            for (const [rawSym, prevRec] of Object.entries(latestBuyDecisionsBySymbol)) {
+                const sym = String(rawSym || '').trim().toUpperCase();
+                if (!sym || !prevRec || typeof prevRec !== 'object') continue;
+                if (activeSet && !activeSet.has(sym)) continue;
+                const prevEp = Number(prevRec.timestamp_epoch_ms);
+                if (Number.isFinite(prevEp) && prevEp > 0 && prevEp < todayStartMs) continue;
+                nextMap[sym] = prevRec;
+            }
+        }
+        for (const [rawSym, rawRec] of Object.entries(incoming)) {
+            const sym = String(rawSym || '').trim().toUpperCase();
+            if (!sym || !rawRec || typeof rawRec !== 'object') continue;
+            const prevRec = nextMap[sym];
+            const nextEp = Number(rawRec.timestamp_epoch_ms);
+            const prevEp = prevRec ? Number(prevRec.timestamp_epoch_ms) : NaN;
+            if (
+                prevRec
+                && Number.isFinite(prevEp)
+                && Number.isFinite(nextEp)
+                && nextEp < prevEp
+            ) {
+                continue;
+            }
+            nextMap[sym] = rawRec;
+        }
+    }
+
     let anyFlashed = false;
-    for (const [rawSym, rec] of Object.entries(nextMap)) {
-        const sym = String(rawSym || '').trim().toUpperCase();
-        if (!sym) continue;
+    const nextSigs = {};
+    for (const [sym, rec] of Object.entries(nextMap)) {
         const prevSig = _candidateBuyDecisionSigBySymbol[sym] || '';
         const nextSig = _candidateBuyDecisionSignature(rec);
         if (nextSig && prevSig !== nextSig) {
@@ -1326,8 +1466,9 @@ function _applyCandidateBuyDecisionsPayload(entriesMap) {
             };
             anyFlashed = true;
         }
-        _candidateBuyDecisionSigBySymbol[sym] = nextSig;
+        nextSigs[sym] = nextSig;
     }
+    _candidateBuyDecisionSigBySymbol = nextSigs;
     latestBuyDecisionsBySymbol = nextMap;
     _candidateBuyLogsLoaded = true;
     if (anyFlashed) {
@@ -1335,15 +1476,24 @@ function _applyCandidateBuyDecisionsPayload(entriesMap) {
     }
 }
 
-function _getTodayStartMs() {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return d.getTime();
-}
-
-function _isEpochFromToday(epochMs) {
-    if (typeof epochMs !== 'number' || !Number.isFinite(epochMs) || epochMs <= 0) return false;
-    return epochMs >= _getTodayStartMs();
+function _maybeFetchMissingCandidateLogs() {
+    if (_idleRedirecting || !candidateBuyRowsEnabled || _candidateBuyLogsInFlight) return;
+    if (!latestData || !_isMarketOpenForCandidates(latestData)) return;
+    const candSyms = _collectCurrentCandidateSymbols();
+    if (candSyms.length === 0) return;
+    const hasMissing = candSyms.some(sym => {
+        const rec = latestBuyDecisionsBySymbol ? latestBuyDecisionsBySymbol[sym] : null;
+        if (!rec) return true;
+        if (typeof rec.timestamp_epoch_ms === 'number' && !_isEpochFromToday(rec.timestamp_epoch_ms)) {
+            return true;
+        }
+        return false;
+    });
+    if (!hasMissing) return;
+    const nowMs = Date.now();
+    if (nowMs - _lastMissingCandLogFetchMs < 3000) return;
+    _lastMissingCandLogFetchMs = nowMs;
+    refreshCandidateBuyLogs(false);
 }
 
 async function refreshCandidateBuyLogs(force = false) {
@@ -1366,7 +1516,10 @@ async function refreshCandidateBuyLogs(force = false) {
         if (!res || !res.ok) return;
         const data = await res.json().catch(() => null);
         if (!data || data.status !== 'ok' || seq !== _candidateBuyLogsReqSeq) return;
-        _applyCandidateBuyDecisionsPayload(data.entries || {});
+        _syncServerTodayStartMs(data.today_start_ms);
+        _applyCandidateBuyDecisionsPayload(data.entries || {}, {
+            activeSymbols: _collectCurrentCandidateSymbols(),
+        });
         applyFilters();
     } catch (_) {
         // Ignore transient poll error; next poll tick will retry
@@ -1458,6 +1611,7 @@ async function _fetchTracker5sSnapshot(force = false) {
     }
     _kinematicsInFlight = true;
     _lastTracker5sKinFetchMs = Date.now();
+    const kinReqSeq = ++_nextKinReqSeq;
     try {
         const is5sCadence = window._trackerUpdateCadence === '5s';
         const kinParams = [];
@@ -1471,9 +1625,14 @@ async function _fetchTracker5sSnapshot(force = false) {
         const res = await _fetchWithTimeout(kinUrl, { cache: 'no-store' }, 10000);
         const kinRes = (res && res.ok) ? await res.json().catch(() => null) : null;
         if (_idleRedirecting) return;
-        if (kinRes && kinRes.status === 'ok') {
+        if (kinRes && kinRes.status === 'ok' && kinReqSeq >= _lastAppliedKinReqSeq) {
+            _lastAppliedKinReqSeq = kinReqSeq;
+            _syncServerTodayStartMs(kinRes.today_start_ms);
             if (candidateBuyRowsEnabled && kinRes.latest_buy_decisions !== undefined) {
-                _applyCandidateBuyDecisionsPayload(kinRes.latest_buy_decisions);
+                _applyCandidateBuyDecisionsPayload(kinRes.latest_buy_decisions, {
+                    activeSymbols: _extractCandidateSymbolsFromData(kinRes),
+                    marketClosed: !_isMarketOpenForCandidates(kinRes),
+                });
             }
             latestData = kinRes;
             renderKinematics(kinRes);
@@ -1794,6 +1953,7 @@ async function fetchAllData(manual = false) {
         // In 5s mode, the dedicated _tracker5sTimer drives /api/kinematics?include_live_ticks=1
         // independently so slow option-history/log polls cannot stall live ticks.
         const shouldFetchKin = !is5sCadence || manual || !latestData;
+        const kinReqSeq = shouldFetchKin ? ++_nextKinReqSeq : 0;
         const kinParams = [];
         if (is5sCadence) kinParams.push('include_live_ticks=1');
         if (candidateBuyRowsEnabled) {
@@ -1832,9 +1992,11 @@ async function fetchAllData(manual = false) {
         } else {
             jobs.push(Promise.resolve(null));
         }
+        let candLogSeq = 0;
         if (candLogRefreshNeeded) {
             const cSyms = _collectCurrentCandidateSymbols();
             if (cSyms.length > 0) {
+                candLogSeq = ++_candidateBuyLogsReqSeq;
                 jobs.push(_fetchWithTimeout(`/api/option-logs/latest-buy?symbols=${encodeURIComponent(cSyms.join(','))}&start_ms=${_getTodayStartMs()}&_ts=${Date.now()}`, { cache: 'no-store' }, 8000).then(_jsonIfOk).catch(() => null));
             } else {
                 jobs.push(Promise.resolve(null));
@@ -1861,18 +2023,26 @@ async function fetchAllData(manual = false) {
             }
         }
 
-        if (candLogsRes && candLogsRes.status === 'ok') {
-            _applyCandidateBuyDecisionsPayload(candLogsRes.entries || {});
+        if (candLogsRes && candLogsRes.status === 'ok' && candLogSeq === _candidateBuyLogsReqSeq) {
+            _syncServerTodayStartMs(candLogsRes.today_start_ms);
+            _applyCandidateBuyDecisionsPayload(candLogsRes.entries || {}, {
+                activeSymbols: _collectCurrentCandidateSymbols(),
+            });
             if (!kinRes && latestData) {
                 applyFilters();
             }
         }
 
-        if (kinRes && kinRes.status === 'ok') {
+        if (kinRes && kinRes.status === 'ok' && kinReqSeq >= _lastAppliedKinReqSeq) {
             try {
+                _lastAppliedKinReqSeq = kinReqSeq;
                 if (is5sCadence) _lastTracker5sKinFetchMs = Date.now();
+                _syncServerTodayStartMs(kinRes.today_start_ms);
                 if (candidateBuyRowsEnabled && kinRes.latest_buy_decisions !== undefined) {
-                    _applyCandidateBuyDecisionsPayload(kinRes.latest_buy_decisions);
+                    _applyCandidateBuyDecisionsPayload(kinRes.latest_buy_decisions, {
+                        activeSymbols: _extractCandidateSymbolsFromData(kinRes),
+                        marketClosed: !_isMarketOpenForCandidates(kinRes),
+                    });
                 }
                 latestData = kinRes;
                 renderKinematics(kinRes);
@@ -1956,6 +2126,10 @@ function renderStatusMetrics(m) {
         const syncTagText = fastPollActiveState ? `${activePollIntervalSec}s Live` : '1m Sync';
         const syncTagCls = fastPollActiveState ? 'text-emerald-400 font-semibold' : '';
         _getPairedEls('optionBuyerSyncTag').forEach(el => {
+            el.textContent = syncTagText;
+            el.className = syncTagCls;
+        });
+        _getPairedEls('sqqqBuyerSyncTag').forEach(el => {
             el.textContent = syncTagText;
             el.className = syncTagCls;
         });
@@ -2206,23 +2380,175 @@ function renderStatusMetrics(m) {
             el.className = openDeltaCls;
         });
 
+        const sqOpenCnt = (m.sqqq_buyer && m.sqqq_buyer.history_summary && m.sqqq_buyer.history_summary.open_count != null)
+            ? Number(m.sqqq_buyer.history_summary.open_count)
+            : 0;
+        const sqPnlD = (m.sqqq_buyer && m.sqqq_buyer.history_summary) ? safeNum(m.sqqq_buyer.history_summary.total_pnl_dollars) : null;
+        const sqCostB = (m.sqqq_buyer && m.sqqq_buyer.history_summary) ? safeNum(m.sqqq_buyer.history_summary.total_cost_basis) : null;
+        const obCostB = safeNum(obSum.total_cost_basis);
+        const totalOpenAll = cnt + sqOpenCnt;
+        const totalPnlAll = (hasOpenPnl || (sqOpenCnt > 0 && sqPnlD !== null))
+            ? ((pnlD || 0) + (sqPnlD || 0))
+            : null;
+        const totalCostAll = (obCostB || 0) + (sqCostB || 0);
+        const totalPctAll = (totalPnlAll !== null && totalCostAll > 0)
+            ? (totalPnlAll / totalCostAll) * 100.0
+            : (hasOpenPnl ? pnlP : null);
+        const totalOpenDeltaText = (totalOpenAll > 0 && totalPnlAll !== null)
+            ? `${totalPnlAll >= 0 ? '+' : '-'}$${Math.abs(totalPnlAll).toFixed(2)} (${(totalPctAll ?? 0) >= 0 ? '+' : ''}${(totalPctAll ?? 0).toFixed(2)}%)`
+            : 'Click to inspect';
+
         ['hubCardOpenCount', 'wsContractOpenCount'].forEach(id => {
             const el = document.getElementById(id);
-            if (el) el.textContent = String(cnt);
+            if (el) el.textContent = String(totalOpenAll);
         });
         ['hubCardOpenDelta', 'wsContractOpenDelta'].forEach(id => {
             const el = document.getElementById(id);
             if (!el) return;
             const clsSize = id === 'wsContractOpenDelta' ? 'text-xs' : 'text-sm mt-0.5';
-            if (hasOpenPnl) {
-                el.textContent = openDeltaText;
-                el.className = `mono font-semibold truncate tabular-nums ${clsSize} ${pnlD >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
+            if (totalOpenAll > 0 && totalPnlAll !== null) {
+                el.textContent = totalOpenDeltaText;
+                el.className = `mono font-semibold truncate tabular-nums ${clsSize} ${totalPnlAll >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
             } else {
                 el.textContent = '--';
                 el.className = `mono font-semibold truncate tabular-nums text-slate-400 ${clsSize}`;
             }
         });
         _syncInspectorBuyNowButton();
+    }
+
+    const sqTrackingMkt = m.sqqq_tracking_market || m.nasdaq_market || null;
+    if (sqTrackingMkt && typeof sqTrackingMkt === 'object') {
+        const sqDiff = safeNum(sqTrackingMkt.diff);
+        const sqDiffPct = safeNum(sqTrackingMkt.diff_pct);
+        const isNeg = sqDiff !== null && sqDiff < 0;
+        const isWait = sqDiff === null;
+        _latestSqqqTrackingState = {
+            gateOn: Boolean((m.sqqq_buyer && m.sqqq_buyer.enabled !== undefined) ? m.sqqq_buyer.enabled : SQQQ_BUYER_ENABLED),
+            isBlocked: !isNeg && !isWait,
+            isNegative: sqDiff !== null ? isNeg : null,
+            trackingSym: String((m.sqqq_buyer && m.sqqq_buyer.tracking_symbol) || sqTrackingMkt.symbol || SQQQ_BUYER_TRACKING_SYMBOL).toUpperCase(),
+            purchaseSym: String((m.sqqq_buyer && m.sqqq_buyer.purchase_symbol) || SQQQ_BUYER_PURCHASE_SYMBOL).toUpperCase(),
+            diff: sqDiff,
+            diffPct: sqDiffPct,
+        };
+    }
+
+    if (m.sqqq_buyer) {
+        const sb = m.sqqq_buyer;
+        latestSqqqBuyerStatus = sb;
+        const sbEnabled = sb.enabled !== false;
+        const sbTrackSym = String(sb.tracking_symbol || SQQQ_BUYER_TRACKING_SYMBOL).toUpperCase();
+        const sbStatusLabel = sb.status || (sbEnabled ? 'not_loaded' : 'disabled');
+        const sbRunBuys = sb.orders_submitted ?? 0;
+        const sbRunDry = sb.dry_run_orders ?? 0;
+        const sbSum = sb.history_summary || {};
+        const cnt = sbSum.open_count ?? 0;
+        const overallBuys = sbSum.overall_buy_orders ?? cnt;
+        const todayOpen = sbSum.today_open_count ?? 0;
+        const todayBuys = sbSum.today_buy_orders ?? todayOpen;
+        const runOpen = sbSum.run_open_count ?? 0;
+        const sbCadenceInfo = sb.buy_eval_cadence
+            ? ` · Cadence: ${sb.buy_eval_cadence}${sb.buy_eval_cadence === '15s' && sb.buy_eval_15s_confirm_ticks ? ` (${sb.buy_eval_15s_confirm_ticks} ticks)` : ''}`
+            : '';
+        const sbTitle = sb.last_error_detail
+            ? `${sbStatusLabel} — ${sb.last_error_detail}${sbCadenceInfo}`
+            : `${sbStatusLabel}${sbCadenceInfo} · Tracking ${sbTrackSym} < 0 -> Buying ${sb.purchase_symbol || SQQQ_BUYER_PURCHASE_SYMBOL} (ignores nasdaq_must_be_positive & nasdaq_must_be_above_open) · Overall: ${cnt} open, ${overallBuys} buys · Today: ${todayOpen} open, ${todayBuys} buys · This Run: ${runOpen} open, ${sbRunBuys} buys (${sbRunDry} dry)`;
+        const sbCls = `mono font-semibold truncate text-right min-w-0 ${
+            String(sb.status || '').includes('error')
+                ? 'text-rose-400'
+                : (sb.status === 'watching_live' ? 'text-emerald-300' : (sbEnabled ? 'text-slate-200' : 'text-slate-400'))
+        }`;
+
+        _getPairedEls('sqqqBuyerStatus').forEach(el => {
+            el.textContent = sbStatusLabel;
+            el.className = sbCls;
+            el.title = sbTitle;
+        });
+        _getPairedEls('sqqqBuyerTrackingBadge').forEach(badgeEl => {
+            const trkDiff = _latestSqqqTrackingState.diff;
+            const trkNeg = _latestSqqqTrackingState.isNegative;
+            const diffStr = trkDiff !== null ? ` (${trkDiff >= 0 ? '+' : ''}${trkDiff.toFixed(2)})` : '';
+            if (!sbEnabled) {
+                badgeEl.textContent = `${sbTrackSym} OFF`;
+                badgeEl.className = 'inline-flex items-center px-1.5 py-0.5 rounded bg-slate-900/90 text-slate-400 border border-dashed border-slate-600/75 text-[9px] mono font-semibold uppercase tracking-wide shrink-0';
+            } else if (trkNeg === true) {
+                badgeEl.textContent = `${sbTrackSym} < 0 PASS`;
+                badgeEl.className = 'inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 text-[9px] mono font-semibold uppercase tracking-wide shrink-0';
+            } else if (trkNeg === false) {
+                badgeEl.textContent = `${sbTrackSym} >= 0 WAIT`;
+                badgeEl.className = 'inline-flex items-center px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/40 text-[9px] mono font-semibold uppercase tracking-wide shrink-0';
+            } else {
+                badgeEl.textContent = `${sbTrackSym} < 0`;
+                badgeEl.className = 'inline-flex items-center px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/35 text-[9px] mono font-semibold uppercase tracking-wide shrink-0';
+            }
+            badgeEl.title = `SQQQ Buyer inverse rule: requires ${sbTrackSym} < 0 vs previous close${diffStr}; ignores nasdaq_must_be_positive and nasdaq_must_be_above_open`;
+        });
+        _getPairedEls('sqqqBuyerErrorRow').forEach(sbErrEl => {
+            if (sb.last_error_detail && String(sb.status || '').includes('error')) {
+                sbErrEl.textContent = sb.last_error_detail;
+                sbErrEl.classList.remove('hidden');
+            } else {
+                sbErrEl.textContent = '';
+                sbErrEl.classList.add('hidden');
+            }
+        });
+        const lastSbContract = sb.last_order_contract || sbSum.last_buy_contract || '--';
+        const lastSbReason = sb.last_order_reason || sbSum.last_buy_reason || '';
+        const lastSbUtc = sb.last_order_utc || sbSum.last_buy_utc || '';
+        const lastSbTitle = lastSbContract !== '--'
+            ? [
+                lastSbContract,
+                lastSbUtc ? fmtShortLocal(lastSbUtc) : '',
+                lastSbReason ? `Reason: ${lastSbReason}` : '',
+            ].filter(Boolean).join(' · ')
+            : 'No SQQQ buy orders recorded yet';
+        _getPairedEls('sqqqBuyerLast').forEach(el => {
+            el.textContent = lastSbContract;
+            el.title = lastSbTitle;
+        });
+        _getPairedEls('sqqqBuyerContractsCount').forEach(el => {
+            el.textContent = `${cnt} open contract${cnt === 1 ? '' : 's'}`;
+        });
+        _getPairedEls('sqqqBuyerOverallCounts').forEach(el => {
+            el.textContent = `${cnt} open · ${overallBuys} ${overallBuys === 1 ? 'buy' : 'buys'}`;
+            el.title = `Total open ${sb.purchase_symbol || SQQQ_BUYER_PURCHASE_SYMBOL} contracts and total filled buy orders across broker history + this run`;
+        });
+        const todayOpenPnl = safeNum(sbSum.today_open_pnl_dollars);
+        const todayOpenPct = safeNum(sbSum.today_open_pnl_pct);
+        const todayOpenCost = safeNum(sbSum.today_open_cost_basis);
+        const todayBuyLabel = `${todayOpen} open · ${todayBuys} ${todayBuys === 1 ? 'buy' : 'buys'}`;
+        const todayBuyTitle = `Today (${sbSum.today_market_date || 'ET'}): ${todayOpen} open ${sb.purchase_symbol || SQQQ_BUYER_PURCHASE_SYMBOL} purchased today, ${todayBuys} live ${todayBuys === 1 ? 'buy' : 'buys'}`
+            + (todayOpenCost ? ` · Open cost: $${todayOpenCost.toFixed(2)}` : '')
+            + (todayOpen > 0 && todayOpenPnl !== null ? ` · Open P/L: ${todayOpenPnl >= 0 ? '+' : '-'}$${Math.abs(todayOpenPnl).toFixed(2)} (${(todayOpenPct ?? 0) >= 0 ? '+' : ''}${(todayOpenPct ?? 0).toFixed(2)}%)` : '');
+        _getPairedEls('sqqqBuyerTodayCounts').forEach(el => {
+            if (todayOpen > 0 && todayOpenPnl !== null) {
+                const plCls = todayOpenPnl >= 0 ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold';
+                const plStr = `${todayOpenPnl >= 0 ? '+' : '-'}$${Math.abs(todayOpenPnl).toFixed(2)}`;
+                el.innerHTML = `${todayBuyLabel} · <span class="${plCls}">${plStr}</span>`;
+            } else {
+                el.textContent = todayBuyLabel;
+            }
+            el.title = todayBuyTitle;
+        });
+        _getPairedEls('sqqqBuyerRunCounts').forEach(el => {
+            el.textContent = `${runOpen} open · ${sbRunBuys} ${sbRunBuys === 1 ? 'buy' : 'buys'} · ${sbRunDry} dry`;
+            el.title = 'SQQQ open contracts purchased and buy orders (live / dry-run) executed since this server run started';
+        });
+
+        const pnlD = safeNum(sbSum.total_pnl_dollars);
+        const pnlP = safeNum(sbSum.total_pnl_pct);
+        const hasOpenPnl = cnt > 0 && pnlD !== null;
+        const openDeltaText = hasOpenPnl
+            ? `${pnlD >= 0 ? '+' : '-'}$${Math.abs(pnlD).toFixed(2)} (${(pnlP ?? 0) >= 0 ? '+' : ''}${(pnlP ?? 0).toFixed(2)}%)`
+            : 'Click to inspect';
+        const openDeltaCls = hasOpenPnl
+            ? (pnlD >= 0 ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold')
+            : 'text-slate-500';
+        _getPairedEls('sqqqBuyerValueDelta').forEach(el => {
+            el.textContent = openDeltaText;
+            el.className = openDeltaCls;
+        });
     }
 
     if (m.option_seller) {
@@ -2354,9 +2680,13 @@ function renderStatusMetrics(m) {
     }
 
     if (typeof fetchOptionHistory === 'function' && !(typeof _optHistoryInFlight !== 'undefined' && _optHistoryInFlight)) {
-        const expectedOpen = (m.option_buyer && m.option_buyer.history_summary && m.option_buyer.history_summary.open_count != null)
+        const expectedObOpen = (m.option_buyer && m.option_buyer.history_summary && m.option_buyer.history_summary.open_count != null)
             ? Number(m.option_buyer.history_summary.open_count)
             : null;
+        const expectedSqOpen = (m.sqqq_buyer && m.sqqq_buyer.history_summary && m.sqqq_buyer.history_summary.open_count != null)
+            ? Number(m.sqqq_buyer.history_summary.open_count)
+            : 0;
+        const expectedOpen = expectedObOpen !== null ? (expectedObOpen + expectedSqOpen) : null;
         const expectedClosed = (m.option_seller && m.option_seller.history_summary && m.option_seller.history_summary.closed_count != null)
             ? Number(m.option_seller.history_summary.closed_count)
             : null;
@@ -2609,6 +2939,7 @@ function renderKinematics(data) {
     // 6. Sync Candidate count & render Table
     syncCandidateToggleButton();
     applyFilters();
+    _maybeFetchMissingCandidateLogs();
 }
 
 async function toggleChartCapture() {
@@ -2892,23 +3223,36 @@ function _setTbodyHtmlPreservingScroll(tbody, html) {
     if (!tbody) return;
     if (tbody.dataset.lastHtml === html) {
         _syncKinematicsTableWindowHeight();
+        if (typeof syncOpenFloatingActionMenuAfterRender === 'function') {
+            syncOpenFloatingActionMenuAfterRender(tbody);
+        }
         return;
     }
     const scroller = tbody.closest('.overflow-y-auto, .overflow-x-auto, .overflow-auto');
     const prevLeft = scroller ? scroller.scrollLeft : 0;
     const prevTop = scroller ? scroller.scrollTop : 0;
+    if (typeof suppressActionMenuScrollClose === 'function') {
+        suppressActionMenuScrollClose(120);
+    }
     tbody.innerHTML = html;
     tbody.dataset.lastHtml = html;
     _syncCandidateBuyFlashAnimations(tbody);
     _syncKinematicsTableWindowHeight();
     if (typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(_syncKinematicsTableWindowHeight);
+        requestAnimationFrame(() => {
+            _syncKinematicsTableWindowHeight();
+            if (typeof _openActionMenuId === 'string' && _openActionMenuId && typeof syncOpenFloatingActionMenuAfterRender === 'function') {
+                syncOpenFloatingActionMenuAfterRender(tbody);
+            }
+        });
     }
-    if (scroller) {
+    if (scroller && (scroller.scrollLeft !== prevLeft || scroller.scrollTop !== prevTop)) {
         if (scroller.scrollLeft !== prevLeft) scroller.scrollLeft = prevLeft;
         if (scroller.scrollTop !== prevTop) scroller.scrollTop = prevTop;
     }
-    if (typeof _openActionMenuId === 'string' && _openActionMenuId && typeof _positionFloatingActionMenu === 'function') {
+    if (typeof syncOpenFloatingActionMenuAfterRender === 'function') {
+        syncOpenFloatingActionMenuAfterRender(tbody);
+    } else if (typeof _openActionMenuId === 'string' && _openActionMenuId && typeof _positionFloatingActionMenu === 'function') {
         const openMenu = document.getElementById(_openActionMenuId);
         if (openMenu && tbody.contains(openMenu)) {
             _positionFloatingActionMenu(openMenu);
@@ -2917,8 +3261,8 @@ function _setTbodyHtmlPreservingScroll(tbody, html) {
 }
 
 function _buildKinematicsRowActionDropdown(symbol, menuId) {
-    const safeSym = escSvg(symbol || '');
-    const safeId = escSvg(menuId || '');
+    const safeSym = escSvg(symbol || '').replace(/'/g, '&#39;');
+    const safeId = escSvg(menuId || '').replace(/'/g, '&#39;');
     const isOpen = (typeof _openActionMenuId === 'string' && _openActionMenuId === menuId);
     return `
         <div class="relative inline-block text-left shrink-0" data-action-menu-wrap="${safeId}" onclick="event.stopPropagation()">
@@ -2973,9 +3317,11 @@ function _buildCandidateBuyDecisionRow(item) {
         : null;
     const { tzAbbr: browserTzAbbr } = _getBrowserLocalTzInfo();
 
+    const isSqqqCand = _isSqqqBuyerSymbol(sym) || (logRec && String(logRec.buyer_source || '').toUpperCase() === 'SQQQ_BUYER');
+    const sourceLabel = isSqqqCand ? 'sqqq_buyer' : 'option_buyer';
     if (!logRec) {
         const msg = _candidateBuyLogsLoaded
-            ? `No realtime option_buyer decision log recorded today for ${sym} (RSI ${rsi !== null ? rsi.toFixed(1) : '--'} <= ${rsiLow.toFixed(1)} — awaiting live evaluation)`
+            ? `No realtime ${sourceLabel} decision log recorded today for ${sym} (RSI ${rsi !== null ? rsi.toFixed(1) : '--'} <= ${rsiLow.toFixed(1)} — awaiting live evaluation)`
             : `Loading today's BUY decision log for ${sym} (RSI ${rsi !== null ? rsi.toFixed(1) : '--'} <= ${rsiLow.toFixed(1)})...`;
         return `
             <tr data-cand-row="1" data-cand-log="1" onclick="event.stopPropagation(); openOptionLogsPanel('${safeSymAttr}')" class="bg-slate-950/95 hover:bg-slate-900/95 border-l-2 border-l-cyan-400/75 border-b-2 border-b-slate-700/80 text-[11px] cursor-pointer transition" title="Click to open full Buy/Sell Decision Log for ${safeSymAttr}">
@@ -2983,6 +3329,7 @@ function _buildCandidateBuyDecisionRow(item) {
                     <div class="flex flex-wrap items-center gap-2 mono rounded-lg px-3 py-1.5 bg-slate-900/85 border border-cyan-500/25 shadow-inner">
                         <span class="text-cyan-400 font-bold">&crarr;</span>
                         <span class="px-1.5 py-0.5 rounded border text-[9.5px] font-bold bg-cyan-500/15 text-cyan-300 border-cyan-500/35">CANDIDATE</span>
+                        ${isSqqqCand ? `<span class="px-1.5 py-0.5 rounded border text-[9.5px] font-bold bg-violet-500/20 text-violet-300 border-violet-500/40">SQQQ BUYER</span>` : ''}
                         <span class="${_candidateBuyLogsLoaded ? 'text-slate-300' : 'temp-info-blink'}">${escSvg(msg)}</span>
                     </div>
                 </td>
@@ -3024,6 +3371,9 @@ function _buildCandidateBuyDecisionRow(item) {
     const cadenceTag = String(logRec.cadence || '').trim().toLowerCase() === '15s'
         ? `<span class="px-1 py-0.5 rounded border text-[9px] font-bold bg-cyan-500/15 text-cyan-300 border-cyan-500/35 shrink-0" title="Intra-minute 15s candidate evaluation">15s</span>`
         : '';
+    const sqqqSourceBadge = isSqqqCand
+        ? `<span class="px-1.5 py-0.5 rounded border text-[9px] font-bold bg-violet-500/20 text-violet-300 border-violet-500/40 shrink-0" title="Evaluated by SQQQ Buyer (${escSvg(SQQQ_BUYER_TRACKING_SYMBOL)} &lt; 0)">SQQQ</span>`
+        : '';
 
     const timeFmt = (typeof _formatDetailMiniLogTime === 'function')
         ? _formatDetailMiniLogTime(logRec)
@@ -3055,6 +3405,7 @@ function _buildCandidateBuyDecisionRow(item) {
                 <div${activeFlashAttr} class="flex flex-wrap items-center gap-x-2 gap-y-1 mono leading-snug rounded-lg px-3 py-1.5 border ${innerBoxCls}${activeFlashCls} shadow-inner">
                     <span class="text-cyan-400 font-bold shrink-0">&crarr;</span>
                     <span class="px-1.5 py-0.5 rounded border text-[9.5px] font-bold bg-blue-500/15 text-blue-300 border-blue-500/30 shrink-0">BUY LOG</span>
+                    ${sqqqSourceBadge}
                     <span class="text-slate-200 shrink-0 tabular-nums">${escSvg(timeFmt.shortLabel)}</span>
                     ${cadenceTag}
                     <span class="px-1.5 py-0.5 rounded border text-[9.5px] font-semibold shrink-0 ${decCls}">${escSvg(dec)}</span>
@@ -3160,7 +3511,7 @@ function renderConsolidatedTableRows(tbody, symbolsList) {
                         <div class="text-[10px] text-slate-400">${rConf.icon} ${rConf.label}</div>
                     </div>
                 </td>
-                <td class="px-4 py-2.5 text-center">
+                <td class="px-4 py-2.5 text-center" onclick="event.stopPropagation()">
                     ${_buildKinematicsRowActionDropdown(item.symbol, `rowActionsMenu_cons_${String(item.symbol || '').replace(/[^A-Za-z0-9_-]/g, '_')}`)}
                 </td>
             </tr>
@@ -3199,6 +3550,7 @@ function renderConsolidatedTableRows(tbody, symbolsList) {
 }
 
 function renderStreamTableRows(tbody, streamList) {
+    const seenMenuIds = Object.create(null);
     const html = streamList.map((inst, idx) => {
         const fConf = FORECAST_CONFIG[inst.forecast_direction] || FORECAST_CONFIG.neutral;
         const pv = safeNum(inst.price_velocity);
@@ -3212,6 +3564,10 @@ function renderStreamTableRows(tbody, streamList) {
             : (hasCandRow
                 ? `${idx % 2 === 0 ? 'bg-slate-800/55' : 'bg-slate-800/35'} border-l-2 border-l-cyan-400/65`
                 : (idx % 2 === 0 ? 'bg-slate-900/15' : 'bg-slate-800/30'));
+        const baseMenuId = `rowActionsMenu_stream_${String(inst.provider || '').replace(/[^A-Za-z0-9_-]/g, '_')}_${String(inst.symbol || '').replace(/[^A-Za-z0-9_-]/g, '_')}`;
+        const dupCount = (seenMenuIds[baseMenuId] || 0) + 1;
+        seenMenuIds[baseMenuId] = dupCount;
+        const streamMenuId = dupCount > 1 ? `${baseMenuId}_${dupCount}` : baseMenuId;
 
         const candRowAttr = hasCandRow ? ' data-cand-row="1"' : '';
         return `
@@ -3230,8 +3586,8 @@ function renderStreamTableRows(tbody, streamList) {
                 <td class="px-4 py-2.5">
                     <span class="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold border ${fConf.cls}">${fConf.label}</span>
                 </td>
-                <td class="px-4 py-2.5 text-center">
-                    ${_buildKinematicsRowActionDropdown(inst.symbol, `rowActionsMenu_stream_${String(inst.provider || '').replace(/[^A-Za-z0-9_-]/g, '_')}_${String(inst.symbol || '').replace(/[^A-Za-z0-9_-]/g, '_')}`)}
+                <td class="px-4 py-2.5 text-center" onclick="event.stopPropagation()">
+                    ${_buildKinematicsRowActionDropdown(inst.symbol, streamMenuId)}
                 </td>
             </tr>
             ${_buildCandidateBuyDecisionRow(inst)}
@@ -3820,8 +4176,9 @@ function copySummaryJson(idx) {
 }
 
 
-function _isOptionBuyerDryRun() {
-    const ob = latestOptionBuyerStatus || {};
+function _isOptionBuyerDryRun(explicitSym = null) {
+    const sym = explicitSym !== null && explicitSym !== undefined ? explicitSym : _buyNowTargetSymbol;
+    const ob = _getBuyerStatusForSymbol(sym);
     const mode = String(ob.mode || '').trim().toLowerCase();
     return Boolean(ob.dry_run || mode === 'dry_run');
 }
@@ -3835,15 +4192,16 @@ function _getInspectedSymbolRecord(explicitSym = null) {
     return consolidated.find(s => String(s.symbol || '').trim().toUpperCase() === sym) || { symbol: sym };
 }
 
-function _defaultBuyNowOrderTypeFromParms() {
-    const ob = latestOptionBuyerStatus || {};
+function _defaultBuyNowOrderTypeFromParms(explicitSym = null) {
+    const sym = explicitSym !== null && explicitSym !== undefined ? explicitSym : _buyNowTargetSymbol;
+    const ob = _getBuyerStatusForSymbol(sym);
     const raw = String(ob.order_type || 'limit').trim().toLowerCase();
     return raw === 'market' ? 'market' : 'limit';
 }
 
 function _validBuyNowSelectionModes() {
     const pv = _buyNowPreviewData;
-    const ob = latestOptionBuyerStatus || {};
+    const ob = _getBuyerStatusForSymbol(_buyNowTargetSymbol);
     const raw = (pv && Array.isArray(pv.valid_contract_selection_modes) && pv.valid_contract_selection_modes.length > 0)
         ? pv.valid_contract_selection_modes
         : (Array.isArray(ob.valid_contract_selection_modes) && ob.valid_contract_selection_modes.length > 0
@@ -3861,8 +4219,9 @@ function _validBuyNowSelectionModes() {
     return out.length > 0 ? out : [..._DEFAULT_VALID_CONTRACT_SELECTION_MODES];
 }
 
-function _defaultBuyNowSelectionModeFromParms() {
-    const ob = latestOptionBuyerStatus || {};
+function _defaultBuyNowSelectionModeFromParms(explicitSym = null) {
+    const sym = explicitSym !== null && explicitSym !== undefined ? explicitSym : _buyNowTargetSymbol;
+    const ob = _getBuyerStatusForSymbol(sym);
     const pv = _buyNowPreviewData;
     const valid = _validBuyNowSelectionModes();
     const raw = String(
@@ -3912,15 +4271,17 @@ function _syncInspectorBuyNowButton(explicitSym = null, symbolData = null) {
     if (!btn) return;
     const rec = symbolData || _getInspectedSymbolRecord(explicitSym);
     const sym = rec && rec.symbol ? String(rec.symbol).trim().toUpperCase() : '';
-    const isDry = _isOptionBuyerDryRun();
-    const ot = _defaultBuyNowOrderTypeFromParms().toUpperCase();
+    const isDry = _isOptionBuyerDryRun(sym);
+    const isSqqq = _isSqqqBuyerSymbol(sym);
+    const secName = isSqqq ? '[sqqq_buyer]' : '[option_buyer]';
+    const ot = _defaultBuyNowOrderTypeFromParms(sym).toUpperCase();
     if (lbl) lbl.textContent = sym ? `Buy Now! · ${sym}` : 'Buy Now!';
     if (dryTag) dryTag.classList.toggle('hidden', !isDry);
     btn.disabled = !sym;
     btn.title = sym
         ? (isDry
-            ? `Simulate ${ot}/MARKET option buy for ${sym} ([option_buyer] dry_run = true)`
-            : `Instant ${ot}/MARKET option buy for ${sym} via [option_buyer] chain rules`)
+            ? `Simulate ${ot}/MARKET option buy for ${sym} (${secName} dry_run = true)`
+            : `Instant ${ot}/MARKET option buy for ${sym} via ${secName} chain rules`)
         : 'Select a symbol to place an instant option buy';
 }
 
@@ -3972,12 +4333,14 @@ function _fmtQuoteDollars(val) {
 }
 
 function _renderBuyNowModeAndCopy() {
-    const ob = latestOptionBuyerStatus || {};
+    const sym = _buyNowTargetSymbol || '--';
+    const isSqqq = _isSqqqBuyerSymbol(sym);
+    const secName = isSqqq ? '[sqqq_buyer]' : '[option_buyer]';
+    const ob = _getBuyerStatusForSymbol(sym);
     const obMode = String(ob.mode || '').trim().toLowerCase();
-    const isDry = _isOptionBuyerDryRun();
+    const isDry = _isOptionBuyerDryRun(sym);
     const isLimit = _buyNowSelectedOrderType === 'limit';
     const otUpper = isLimit ? 'LIMIT' : 'MARKET';
-    const sym = _buyNowTargetSymbol || '--';
     const cancelSec = Number(
         (_buyNowPreviewData && _buyNowPreviewData.limit_order_cancel_seconds != null)
             ? _buyNowPreviewData.limit_order_cancel_seconds
@@ -4002,8 +4365,8 @@ function _renderBuyNowModeAndCopy() {
     }
     if (subtitleEl) {
         subtitleEl.textContent = isLimit
-            ? `Places Day LIMIT buy (parms aggression ${aggr.toFixed(2)}${cancelSec > 0 ? `, auto-cancel ${cancelSec}s` : ''}) via [option_buyer] rules`
-            : 'Instant option contract purchase @ MARKET via [option_buyer] chain rules';
+            ? `Places Day LIMIT buy (parms aggression ${aggr.toFixed(2)}${cancelSec > 0 ? `, auto-cancel ${cancelSec}s` : ''}) via ${secName} rules`
+            : `Instant option contract purchase @ MARKET via ${secName} chain rules`;
     }
     if (modeBadge) {
         if (isDry) {
@@ -4034,12 +4397,12 @@ function _renderBuyNowModeAndCopy() {
     if (warnEl) {
         if (isDry) {
             warnEl.innerHTML = isLimit
-                ? `<code>[option_buyer] dry_run = true</code> is active. Confirming will run chain selection for <strong class="text-white">${escSvg(sym)}</strong> and log a simulated <strong class="text-amber-200">DRY-RUN LIMIT</strong> buy at your limit price while enforcing trade limits.`
-                : `<code>[option_buyer] dry_run = true</code> is active. Confirming will run chain selection for <strong class="text-white">${escSvg(sym)}</strong> and log a simulated <strong class="text-amber-200">DRY-RUN MARKET</strong> buy while enforcing trade limits.`;
+                ? `<code>${secName} dry_run = true</code> is active. Confirming will run chain selection for <strong class="text-white">${escSvg(sym)}</strong> and log a simulated <strong class="text-amber-200">DRY-RUN LIMIT</strong> buy at your limit price while enforcing trade limits.`
+                : `<code>${secName} dry_run = true</code> is active. Confirming will run chain selection for <strong class="text-white">${escSvg(sym)}</strong> and log a simulated <strong class="text-amber-200">DRY-RUN MARKET</strong> buy while enforcing trade limits.`;
         } else {
             warnEl.innerHTML = isLimit
                 ? `Submits a Day <strong class="text-white">LIMIT</strong> buy order for <strong class="text-white">${escSvg(sym)}</strong> using the selected quote${cancelSec > 0 ? ` (arms <code>limit_order_cancel_seconds=${cancelSec}s</code>)` : ''}, while enforcing <code>max_open_contracts</code> &amp; <code>max_single_trade_dollars</code>.`
-                : `Selects an option contract for <strong class="text-white">${escSvg(sym)}</strong> via <code>[option_buyer]</code> chain rules and immediately submits a <strong class="text-white">MARKET</strong> buy order while enforcing <code>max_open_contracts</code> &amp; <code>max_single_trade_dollars</code>.`;
+                : `Selects an option contract for <strong class="text-white">${escSvg(sym)}</strong> via <code>${secName}</code> chain rules and immediately submits a <strong class="text-white">MARKET</strong> buy order while enforcing <code>max_open_contracts</code> &amp; <code>max_single_trade_dollars</code>.`;
         }
     }
 }
@@ -4396,7 +4759,7 @@ function updateBuyNowSubmitLabel() {
     if (estValEl) {
         if (qtyVal !== null && refUnit !== null && refUnit > 0) {
             const total = qtyVal * refUnit * 100;
-            const maxSingle = safeNum(pv.max_single_trade_dollars ?? (latestOptionBuyerStatus && latestOptionBuyerStatus.max_single_trade_dollars));
+            const maxSingle = safeNum(pv.max_single_trade_dollars ?? (_getBuyerStatusForSymbol(_buyNowTargetSymbol).max_single_trade_dollars));
             const overCap = maxSingle !== null && maxSingle > 0 && total > (maxSingle + 0.01);
             estValEl.textContent = `$${total.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${overCap ? ' (EXCEEDS CAP)' : ''}`;
             estValEl.className = overCap ? 'font-extrabold text-rose-300' : 'font-extrabold text-white';
@@ -4447,10 +4810,10 @@ function openBuyNowConfirmModal(explicitSym = null, fallbackRec = null) {
     _buyNowPreviewLoading = false;
     _buyNowLimitPriceDirty = false;
     _buyNowSelectedSide = 'CALL';
-    _buyNowSelectedOrderType = _defaultBuyNowOrderTypeFromParms();
-    _buyNowSelectedContractMode = _defaultBuyNowSelectionModeFromParms();
+    _buyNowSelectedOrderType = _defaultBuyNowOrderTypeFromParms(sym);
+    _buyNowSelectedContractMode = _defaultBuyNowSelectionModeFromParms(sym);
 
-    const ob = latestOptionBuyerStatus || {};
+    const ob = _getBuyerStatusForSymbol(sym);
     const defaultQty = Math.max(1, Number(ob.qty) || 1);
     const openCnt = (ob.history_summary && ob.history_summary.open_count != null) ? ob.history_summary.open_count : 0;
     const maxOpen = ob.max_open_contracts != null ? Number(ob.max_open_contracts) : null;

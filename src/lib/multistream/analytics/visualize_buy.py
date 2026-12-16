@@ -187,12 +187,31 @@ def _synthesize_bars_from_logs(logs: list[dict[str, Any]]) -> list[dict[str, Any
     return out
 
 
-def _build_buy_config_payload() -> dict[str, Any]:
+def _is_sqqq_buyer_symbol(symbol: Optional[str]) -> bool:
+    sym_u = str(symbol or "").strip().upper()
+    if not sym_u or not bool(getattr(_cfg, "SQQQ_BUY_ENABLED", False)):
+        return False
+    sqqq_sym = str(getattr(_cfg, "SQQQ_BUY_PURCHASE_SYMBOL", "SQQQ") or "SQQQ").strip().upper()
+    return bool(sqqq_sym and sym_u == sqqq_sym)
+
+
+def _build_buy_config_payload(is_sqqq_buyer: bool = False) -> dict[str, Any]:
     """Snapshot active buy-related parms.ini values with zero schema additions."""
+    sqqq_enabled = bool(getattr(_cfg, "SQQQ_BUY_ENABLED", False))
+    sqqq_track_sym = str(getattr(_cfg, "SQQQ_BUY_TRACKING_SYMBOL", "QQQ") or "QQQ").strip().upper() or "QQQ"
+    sqqq_pur_sym = str(getattr(_cfg, "SQQQ_BUY_PURCHASE_SYMBOL", "SQQQ") or "SQQQ").strip().upper() or "SQQQ"
+    eff_nq_sym = sqqq_track_sym if is_sqqq_buyer else (str(_cfg.NASDAQ_SYMBOL or "QQQ").strip().upper() or "QQQ")
+    eff_nq_dir_on = True if is_sqqq_buyer else bool(_cfg.NASDAQ_MUST_BE_POSITIVE)
+    eff_nq_open_on = False if is_sqqq_buyer else bool(getattr(_cfg, "NASDAQ_MUST_BE_ABOVE_OPEN", False))
     return {
         "parms_snapshot_id": str(getattr(_cfg, "_ACTIVE_PARMS_SNAPSHOT_ID", "") or ""),
-        # [option_buyer]
-        "enabled": bool(_cfg.OPTION_BUY_ENABLED),
+        "is_sqqq_buyer": bool(is_sqqq_buyer),
+        "sqqq_buyer_enabled": sqqq_enabled,
+        "sqqq_tracking_symbol": sqqq_track_sym,
+        "sqqq_purchase_symbol": sqqq_pur_sym,
+        "nasdaq_gate_mode": "sqqq_inverse" if is_sqqq_buyer else "standard",
+        # [option_buyer] / [sqqq_buyer]
+        "enabled": bool(sqqq_enabled if is_sqqq_buyer else _cfg.OPTION_BUY_ENABLED),
         "dry_run": bool(_cfg.OPTION_BUY_DRY_RUN),
         "paper": bool(_cfg.ALPACA_PAPER),
         "entry_mode": str(_cfg.OPTION_BUY_ENTRY_MODE or "kinematics_forecast"),
@@ -231,10 +250,12 @@ def _build_buy_config_payload() -> dict[str, Any]:
         "contract_min_open_interest": int(_cfg.OPTION_BUY_CONTRACT_MIN_OPEN_INTEREST or 0),
         "contract_min_volume": int(_cfg.OPTION_BUY_CONTRACT_MIN_VOLUME or 0),
         "contract_budget_stepdown": bool(_cfg.OPTION_BUY_CONTRACT_BUDGET_STEPDOWN),
-        # [general] buy gates
-        "nasdaq_must_be_positive": bool(_cfg.NASDAQ_MUST_BE_POSITIVE),
-        "nasdaq_must_be_above_open": bool(getattr(_cfg, "NASDAQ_MUST_BE_ABOVE_OPEN", False)),
-        "nasdaq_symbol": str(_cfg.NASDAQ_SYMBOL or "QQQ"),
+        # [general] buy gates (with SQQQ Buyer inverse/bypass overrides when applicable)
+        "nasdaq_must_be_positive": eff_nq_dir_on,
+        "nasdaq_must_be_above_open": eff_nq_open_on,
+        "general_nasdaq_must_be_positive": bool(_cfg.NASDAQ_MUST_BE_POSITIVE),
+        "general_nasdaq_must_be_above_open": bool(getattr(_cfg, "NASDAQ_MUST_BE_ABOVE_OPEN", False)),
+        "nasdaq_symbol": eff_nq_sym,
         "rsi_30d_enabled": bool(_cfg.RSI_30D_ENABLED),
         "rsi_30d_min": round(float(_cfg.RSI_30D_MIN), 2),
         "options_only": bool(_cfg.OPTIONS_ONLY),
@@ -1362,6 +1383,7 @@ def _evaluate_bar_gates(
         else ""
     )
 
+    is_sqqq_mode = bool(cfg.get("is_sqqq_buyer"))
     if not nq_on:
         gates["nasdaq"] = {
             "enabled": False,
@@ -1371,6 +1393,45 @@ def _evaluate_bar_gates(
             "target": f"{nq_sym} > prev_close (off)",
             "detail": f"Disabled (nasdaq_must_be_positive=false · {nq_sym} {nq_act_str}{nq_px_ctx})",
         }
+    elif is_sqqq_mode:
+        nq_neg_flag = (
+            (nq_diff < 0.0)
+            if nq_diff is not None
+            else (
+                (nq_cl_px < nq_pc_px)
+                if (nq_cl_px is not None and nq_pc_px is not None)
+                else ((not nq_pos_flag) if nq_pos_flag is not None else None)
+            )
+        )
+        if nq_neg_flag is None:
+            gates["nasdaq"] = {
+                "enabled": True,
+                "status": "N/A",
+                "proximity_pct": 50,
+                "actual": "n/a",
+                "target": f"{nq_sym} < prev_close",
+                "detail": f"{nq_sym} prev_close delta unavailable (no {nq_sym} log entry for minute)",
+            }
+        elif nq_neg_flag is True:
+            gates["nasdaq"] = {
+                "enabled": True,
+                "status": "PASS",
+                "proximity_pct": 100,
+                "actual": nq_act_str,
+                "target": f"{nq_sym} < 0",
+                "detail": f"{nq_sym} negative ({nq_act_str}{nq_px_ctx}) · SQQQ inverse OK",
+            }
+        else:
+            close_nq = nq_dpct is not None and nq_dpct <= 0.25
+            gates["nasdaq"] = {
+                "enabled": True,
+                "status": "CLOSE" if close_nq else "FAIL",
+                "proximity_pct": max(0, min(99, int(round(100.0 - abs(nq_dpct or 1.0) * 60.0)))) if close_nq else 15,
+                "actual": nq_act_str,
+                "target": f"{nq_sym} < 0",
+                "detail": f"sqqq_tracking_not_negative({nq_sym}={nq_act_str}{nq_px_ctx})",
+            }
+            reason_tokens.append(f"sqqq_tracking_not_negative({nq_sym}={nq_act_str})")
     else:
         if nq_pos_flag is None:
             gates["nasdaq"] = {
@@ -1444,8 +1505,16 @@ def _evaluate_bar_gates(
             "status": "DISABLED",
             "proximity_pct": 100,
             "actual": nq_o_act_str,
-            "target": f"{nq_sym} > 09:30 open (off)",
-            "detail": f"Disabled (nasdaq_must_be_above_open=false · {nq_sym} {nq_o_act_str}{nq_o_px_ctx})",
+            "target": (
+                f"{nq_sym} vs 09:30 open (ignored)"
+                if is_sqqq_mode
+                else f"{nq_sym} > 09:30 open (off)"
+            ),
+            "detail": (
+                f"Ignored for SQQQ Buyer ([general] nasdaq_must_be_above_open is bypassed · {nq_sym} {nq_o_act_str}{nq_o_px_ctx})"
+                if is_sqqq_mode
+                else f"Disabled (nasdaq_must_be_above_open=false · {nq_sym} {nq_o_act_str}{nq_o_px_ctx})"
+            ),
         }
     else:
         if nq_above_open_flag is None:
@@ -1691,11 +1760,14 @@ def build_visualize_buy_payload(
     dates_only: bool = False,
 ) -> dict[str, Any]:
     """Assemble buy-gate config, available lookback dates, and date-scoped minute telemetry."""
-    cfg = _build_buy_config_payload()
     symbols = list(getattr(coordinator, "symbols", []) or []) if coordinator is not None else []
     target_sym = str(symbol or "").strip().upper()
     if not target_sym and symbols:
         target_sym = str(symbols[0]).strip().upper()
+
+    is_sqqq = _is_sqqq_buyer_symbol(target_sym)
+    cfg = _build_buy_config_payload(is_sqqq_buyer=is_sqqq)
+    log_stream_filter = "SQQQ" if is_sqqq else "BUY"
 
     today_date = datetime.now(_display_tz()).strftime("%Y-%m-%d")
     clean_target_date = _normalize_target_date(target_date)
@@ -1708,7 +1780,7 @@ def build_visualize_buy_payload(
             date_counts_fn = getattr(_option_logs_mod, "get_option_log_date_counts", None)
             if callable(date_counts_fn):
                 log_counts_by_date = date_counts_fn(
-                    stream_filter="BUY",
+                    stream_filter=log_stream_filter,
                     exact_symbol=target_sym,
                     limit_per_file=50000,
                 )
@@ -1716,7 +1788,7 @@ def build_visualize_buy_payload(
                 fallback_scan = read_option_analysis_logs(
                     limit_per_file=50000,
                     max_total_entries=5000,
-                    stream_filter="BUY",
+                    stream_filter=log_stream_filter,
                     exact_symbol=target_sym,
                 )
                 for rec in fallback_scan.get("entries") or []:
@@ -1726,7 +1798,11 @@ def build_visualize_buy_payload(
         except Exception:
             log_counts_by_date = {}
 
-    nq_tracker = getattr(coordinator, "nasdaq_tracker", None) if coordinator is not None else None
+    nq_tracker = (
+        (getattr(coordinator, "sqqq_tracker", None) or getattr(coordinator, "nasdaq_tracker", None))
+        if is_sqqq
+        else getattr(coordinator, "nasdaq_tracker", None)
+    ) if coordinator is not None else None
     nq_live_status = None
     if nq_tracker is not None and hasattr(nq_tracker, "get_status"):
         try:
@@ -1852,7 +1928,7 @@ def build_visualize_buy_payload(
             logs_scan = read_option_analysis_logs(
                 limit_per_file=50000,
                 max_total_entries=3000,
-                stream_filter="BUY",
+                stream_filter=log_stream_filter,
                 exact_symbol=target_sym,
                 start_epoch=day_start_ep,
                 stop_epoch=day_stop_ep,

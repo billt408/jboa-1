@@ -74,6 +74,7 @@ from lib.multistream.execution import (
     OptionSeller,
     PositionMonitor,
     RsiOptionChainCollector,
+    SqqqBuyer,
     set_execution_runtime,
 )
 from lib.multistream.http_pool import get_http_transport_name
@@ -102,7 +103,7 @@ from lib.multistream.web import (
 
 # Semantic version: major.minor.build — increment build on every multiStreamRSI.py edit;
 # change major/minor only when explicitly requested.
-APP_VERSION = "0.1.194"
+APP_VERSION = "0.1.199"
 RUN_ID = datetime.now().strftime("%Y%m%d-%H%M%S-%f") + "-" + uuid4().hex[:8]
 set_app_version(APP_VERSION)
 if not _is_compiled_binary():
@@ -261,6 +262,23 @@ async def main():
         )
         coordinator.nasdaq_tracker.set_credentials(keys)
 
+    sqqq_nq_tracker = None
+    sqqq_tracking_sym = (
+        str(getattr(_cfg, "SQQQ_BUY_TRACKING_SYMBOL", "QQQ") or "QQQ").strip().upper()
+        or "QQQ"
+    )
+    main_nq_sym = str(_cfg.NASDAQ_SYMBOL or "QQQ").strip().upper() or "QQQ"
+    if (
+        getattr(_cfg, "SQQQ_BUY_ENABLED", False)
+        and sqqq_tracking_sym != main_nq_sym
+    ):
+        sqqq_nq_tracker = NasdaqMarketTracker(
+            keys, coordinator=coordinator, symbol=sqqq_tracking_sym
+        )
+        coordinator.sqqq_tracker = sqqq_nq_tracker
+    else:
+        coordinator.sqqq_tracker = getattr(coordinator, "nasdaq_tracker", None)
+
     # 2. START THE ADMIN CLI SERVER FIRST
     # Binds to 0.0.0.0:5001 by default (override with DASHBOARD_HOST / DASHBOARD_PORT)
     # allowing access from both localhost and other machines on the same subnet
@@ -363,6 +381,17 @@ async def main():
     )
     tasks.append(ob_task)
 
+    sqqq_buyer = SqqqBuyer(
+        keys,
+        coordinator,
+        option_chain_client=shared_option_chain_client,
+    )
+    sb_task = asyncio.create_task(
+        run_provider_isolated(sqqq_buyer, coordinator),
+        name="SQQQ_BUYER",
+    )
+    tasks.append(sb_task)
+
     option_seller = OptionSeller(keys, coordinator)
     if shared_option_chain_client is not None:
         option_seller._exit_chain_client = shared_option_chain_client
@@ -385,7 +414,10 @@ async def main():
     tasks.append(occ_task)
 
     startup_t_client = (
-        position_monitor.client or option_buyer.client or option_seller.client
+        position_monitor.client
+        or option_buyer.client
+        or sqqq_buyer.client
+        or option_seller.client
     )
     coordinator.option_history.attach_clients(
         credentials=keys,
@@ -426,6 +458,14 @@ async def main():
         )
         tasks.append(nq_task)
 
+    sqqq_nq_task = None
+    if sqqq_nq_tracker is not None:
+        sqqq_nq_task = asyncio.create_task(
+            run_provider_isolated(sqqq_nq_tracker, coordinator),
+            name="SQQQ_NASDAQ_TRACKER",
+        )
+        tasks.append(sqqq_nq_task)
+
     parms_watcher = ParmsWatcher(coordinator=coordinator, poll_interval_seconds=2.0)
     pw_task = asyncio.create_task(
         run_provider_isolated(parms_watcher, coordinator),
@@ -448,6 +488,10 @@ async def main():
         "router": option_buyer,
         "task": ob_task,
     }
+    PROVIDER_REGISTRY["SQQQ_BUYER"] = {
+        "router": sqqq_buyer,
+        "task": sb_task,
+    }
     PROVIDER_REGISTRY["OPTION_SELLER"] = {
         "router": option_seller,
         "task": os_task,
@@ -468,6 +512,11 @@ async def main():
         PROVIDER_REGISTRY["NASDAQ_TRACKER"] = {
             "router": coordinator.nasdaq_tracker,
             "task": nq_task,
+        }
+    if sqqq_nq_task is not None:
+        PROVIDER_REGISTRY["SQQQ_NASDAQ_TRACKER"] = {
+            "router": sqqq_nq_tracker,
+            "task": sqqq_nq_task,
         }
 
     # 4c. Interactive TTY stdin CLI (strictly guarded by isatty so systemd/daemons never read EOF)

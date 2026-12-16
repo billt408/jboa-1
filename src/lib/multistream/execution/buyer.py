@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import re
+import threading
 import time
 from datetime import datetime, timedelta
 from uuid import uuid4
@@ -65,6 +66,7 @@ __all__ = [
     "AlpacaOptionBuyer",
     "OptionBuyer",
     "RsiOptionChainCollector",
+    "SqqqBuyer",
     "_compute_order_total",
     "_extract_analysis_metrics",
     "_extract_rsi_30d_metric",
@@ -212,8 +214,10 @@ class OptionBuyer:
         client=None,
         option_chain_client=None,
         option_data_client=None,
+        *,
+        provider="OPTION_BUYER",
     ):
-        self.provider = "OPTION_BUYER"
+        self.provider = str(provider or "OPTION_BUYER").strip().upper() or "OPTION_BUYER"
         self.credentials = dict(keys or {})
         self.coordinator = coordinator
         self.transaction_provider = (
@@ -222,7 +226,7 @@ class OptionBuyer:
         self.option_chain_provider = (
             str(_cfg.OPTION_CHAIN_PROVIDER or "alpaca").strip().lower()
         )
-        self.logger = _create_logger("OPTION_BUYER", self.transaction_provider.upper())
+        self.logger = _create_logger(self.provider, self.transaction_provider.upper())
         self.client = (
             client if client is not None else build_trading_client(self.credentials)
         )
@@ -255,6 +259,8 @@ class OptionBuyer:
         self.dry_run_orders = 0
         self.limit_order_cancels = 0
         self.last_buy_by_symbol = {}
+        self.latest_buy_decisions = {}
+        self._latest_buy_decisions_lock = threading.Lock()
         self.attempted_minutes = set()
         self.attempted_15s_slots = set()
         self._15s_confirm_streak = {}
@@ -263,6 +269,76 @@ class OptionBuyer:
         self._orphan_scan_running = False
         self._manual_buy_lock = asyncio.Lock()
         self._eval_lock = asyncio.Lock()
+
+    def _is_run_enabled(self) -> bool:
+        return bool(_cfg.OPTION_BUY_ENABLED)
+
+    def _get_eval_symbols(self) -> list[str]:
+        raw = list(getattr(self.coordinator, "symbols", ()) or ())
+        if getattr(_cfg, "SQQQ_BUY_ENABLED", False):
+            sqqq_sym = (
+                str(getattr(_cfg, "SQQQ_BUY_PURCHASE_SYMBOL", "SQQQ") or "SQQQ")
+                .strip()
+                .upper()
+            )
+            if sqqq_sym:
+                return [s for s in raw if str(s or "").strip().upper() != sqqq_sym]
+        return raw
+
+    def _get_tracking_tracker(self):
+        return getattr(self.coordinator, "nasdaq_tracker", None)
+
+    def _get_tracking_symbol(self) -> str:
+        return str(_cfg.NASDAQ_SYMBOL or "QQQ").strip().upper() or "QQQ"
+
+    def _should_refresh_tracking_sync(self) -> bool:
+        return bool(_cfg.NASDAQ_MUST_BE_POSITIVE or _cfg.NASDAQ_MUST_BE_ABOVE_OPEN)
+
+    def _evaluate_tracking_market_gates(self, nq_tracker):
+        """Return (ok, gate_tag, reason, snap) using regular [general] NASDAQ rules."""
+        trk_sym = self._get_tracking_symbol()
+        if _cfg.NASDAQ_MUST_BE_POSITIVE:
+            if nq_tracker is not None:
+                nq_ok, nq_reason, nq_snap = nq_tracker.evaluate_buy_gate()
+            else:
+                nq_ok, nq_reason, nq_snap = (
+                    False,
+                    f"nasdaq_down({trk_sym}_tracker_unavailable)",
+                    {"symbol": trk_sym},
+                )
+            if not nq_ok:
+                return False, "nasdaq_down", nq_reason, nq_snap
+
+        if _cfg.NASDAQ_MUST_BE_ABOVE_OPEN:
+            if nq_tracker is not None:
+                nq_open_ok, nq_open_reason, nq_open_snap = (
+                    nq_tracker.evaluate_above_open_gate()
+                )
+            else:
+                nq_open_ok, nq_open_reason, nq_open_snap = (
+                    False,
+                    f"nasdaq_below_open({trk_sym}_tracker_unavailable)",
+                    {"symbol": trk_sym},
+                )
+            if not nq_open_ok:
+                return False, "nasdaq_below_open", nq_open_reason, nq_open_snap
+
+        return True, None, None, None
+
+    def _owns_underlying_order(self, underlying: str) -> bool:
+        und_u = str(underlying or "").strip().upper()
+        if getattr(_cfg, "SQQQ_BUY_ENABLED", False):
+            sqqq_sym = (
+                str(getattr(_cfg, "SQQQ_BUY_PURCHASE_SYMBOL", "SQQQ") or "SQQQ")
+                .strip()
+                .upper()
+            )
+            if sqqq_sym and und_u == sqqq_sym:
+                return False
+        return True
+
+    def _run_start_extra_fields(self) -> str:
+        return ""
 
     @staticmethod
     def _infer_occ_right(contract_symbol):
@@ -869,6 +945,8 @@ class OptionBuyer:
         rsi_s, v_s, a_s, pdelta_s = _extract_analysis_metrics(entry)
         rsi_30d_s = _extract_rsi_30d_metric(entry)
         cad_val = str(cadence or "").strip().lower()
+        reason_clean = re.sub(r"[\r\n\t]+", " ", str(reason if reason is not None else "")).strip() or "n/a"
+        contract_clean = str(contract_symbol or "n/a").strip() or "n/a"
         if cad_val and cad_val != "1m":
             self.logger.info(
                 "OPTION_BUY_ANALYSIS minute=%s symbol=%s provider=%s rsi=%s rsi_30d=%s v=%s a=%s "
@@ -882,8 +960,8 @@ class OptionBuyer:
                 a_s,
                 pdelta_s,
                 decision,
-                reason,
-                contract_symbol or "n/a",
+                reason_clean,
+                contract_clean,
                 cad_val,
             )
         else:
@@ -899,9 +977,67 @@ class OptionBuyer:
                 a_s,
                 pdelta_s,
                 decision,
-                reason,
-                contract_symbol or "n/a",
+                reason_clean,
+                contract_clean,
             )
+
+        sym_u = str(symbol or "").strip().upper()
+        if sym_u and sym_u not in {"NONE", "N/A", "--"}:
+            now_utc = datetime.now(UTC)
+            now_disp = as_display_tz(now_utc)
+            rec = {
+                "timestamp": f"{now_disp.strftime('%Y-%m-%d %H:%M:%S')},{int(now_disp.microsecond // 1000):03d}",
+                "timestamp_short": now_disp.strftime("%m-%d %H:%M:%S"),
+                "timestamp_epoch_ms": int(round(now_utc.timestamp() * 1000.0)),
+                "level": "INFO",
+                "event": "OPTION_BUY_ANALYSIS",
+                "stream": "BUY",
+                "buyer_source": self.provider,
+                "minute": str(minute_key) if minute_key is not None else None,
+                "symbol": sym_u,
+                "contract": contract_clean,
+                "provider": str(provider or "none"),
+                "rsi": rsi_s,
+                "rsi_30d": rsi_30d_s,
+                "v": v_s,
+                "a": a_s,
+                "projected_delta": pdelta_s,
+                "pnl_pct": "n/a",
+                "decision": str(decision or "INFO"),
+                "reason": reason_clean,
+                "cadence": cad_val if cad_val else "1m",
+            }
+            with self._latest_buy_decisions_lock:
+                self.latest_buy_decisions[sym_u] = rec
+
+    def get_latest_buy_decisions_snapshot(self, symbols=None, start_epoch=None):
+        """Return shallow copies of latest in-memory BUY decision records filtered by symbols/start_epoch."""
+        target_syms = None
+        if symbols is not None:
+            target_syms = {str(s or "").strip().upper() for s in symbols if str(s or "").strip()}
+            if not target_syms:
+                return {}
+        cutoff_ms = None
+        if start_epoch is not None:
+            try:
+                se = float(start_epoch)
+                if math.isfinite(se) and se > 0.0:
+                    cutoff_ms = int(round(se * 1000.0))
+            except (TypeError, ValueError):
+                cutoff_ms = None
+
+        with self._latest_buy_decisions_lock:
+            items = list(self.latest_buy_decisions.items())
+
+        out = {}
+        for sym, rec in items:
+            if target_syms is not None and sym not in target_syms:
+                continue
+            ep_ms = rec.get("timestamp_epoch_ms")
+            if cutoff_ms is not None and (not isinstance(ep_ms, (int, float)) or ep_ms < cutoff_ms):
+                continue
+            out[sym] = dict(rec)
+        return out
 
     def _submit_option_order(
         self,
@@ -1028,6 +1164,9 @@ class OptionBuyer:
                     continue
                 if _cfg.OPTIONS_ONLY and not _is_option_contract_symbol(sym):
                     continue
+                und = self._infer_occ_underlying(sym) or sym
+                if not self._owns_underlying_order(und):
+                    continue
                 oid = getattr(ord_obj, "id", None)
                 if oid is None:
                     continue
@@ -1059,7 +1198,6 @@ class OptionBuyer:
                     if (orig_qty is not None and orig_qty > float(filled_qty))
                     else max(1, int(round(orig_qty or 1)))
                 )
-                und = self._infer_occ_underlying(sym) or sym
                 cancel_dt = datetime.now(UTC)
                 if float(filled_qty) <= 1e-9:
                     self.last_buy_by_symbol.pop(und, None)
@@ -1366,7 +1504,7 @@ class OptionBuyer:
         rsi_tag = f"{rsi:.2f}" if rsi is not None else "na"
         path = (
             directory
-            / f"optionchain-OPTION_BUYER-{self.option_chain_provider.upper()}-{safe}-{signal.upper()}-rsi{rsi_tag}-{stamp}-{uuid4().hex[:6]}.json"
+            / f"optionchain-{self.provider}-{self.option_chain_provider.upper()}-{safe}-{signal.upper()}-rsi{rsi_tag}-{stamp}-{uuid4().hex[:6]}.json"
         )
         path.write_text(
             json.dumps(clean_payload, indent=2, default=str), encoding="utf-8"
@@ -1464,18 +1602,18 @@ class OptionBuyer:
             self.last_eval_minute_utc = now.isoformat()
             self.last_status = "evaluating"
 
-        # Refresh NASDAQ market gate synchronously when either nasdaq_must_be_positive or
-        # nasdaq_must_be_above_open is enabled; otherwise refresh in the background so entries
-        # never wait on an unused QQQ quote.
-        nq_tracker = getattr(self.coordinator, "nasdaq_tracker", None)
+        # Refresh tracking symbol gate synchronously when needed; otherwise refresh in the
+        # background so entries never wait on an unused benchmark quote.
+        nq_tracker = self._get_tracking_tracker()
+        trk_sym_default = self._get_tracking_symbol()
         if nq_tracker is not None:
-            if _cfg.NASDAQ_MUST_BE_POSITIVE or _cfg.NASDAQ_MUST_BE_ABOVE_OPEN:
+            if self._should_refresh_tracking_sync():
                 try:
                     await nq_tracker.refresh_for_minute(target_minute)
                 except Exception as exc:
                     self.logger.warning(
                         "OPTION_BUY_NASDAQ_REFRESH_ERROR symbol=%s error_type=%s detail=%s",
-                        getattr(nq_tracker, "symbol", _cfg.NASDAQ_SYMBOL),
+                        getattr(nq_tracker, "symbol", trk_sym_default),
                         type(exc).__name__,
                         exc,
                     )
@@ -1486,7 +1624,7 @@ class OptionBuyer:
                     except Exception as exc:
                         self.logger.warning(
                             "OPTION_BUY_NASDAQ_REFRESH_ERROR symbol=%s error_type=%s detail=%s",
-                            getattr(_trk, "symbol", _cfg.NASDAQ_SYMBOL),
+                            getattr(_trk, "symbol", trk_sym_default),
                             type(exc).__name__,
                             exc,
                         )
@@ -1635,9 +1773,12 @@ class OptionBuyer:
 
         # In 15s mode, snapshot non-mutating live preview entries once so Phase 1 and Phase 3
         # inspect identical buy-zone symbols without extra work on symbols outside RSI zone.
+        eval_symbols = self._get_eval_symbols()
+        if not eval_symbols:
+            return
         preview_15s_entries = {}
         if is_15s:
-            for cand_sym in self.coordinator.symbols:
+            for cand_sym in eval_symbols:
                 if (cand_sym, minute_key) in self.attempted_15s_slots:
                     continue
                 cand_prov, cand_entry, cand_hist, cand_is_live = (
@@ -1665,23 +1806,13 @@ class OptionBuyer:
         # positions, account, and missing option chains can be prefetched concurrently.
         prefetched_chain_results = {}
         phase1_candidates = []
-        nq_gate_ok_global = True
-        if _cfg.NASDAQ_MUST_BE_POSITIVE:
-            if nq_tracker is not None:
-                nq_gate_ok_global, _, _ = nq_tracker.evaluate_buy_gate()
-            else:
-                nq_gate_ok_global = False
-        if nq_gate_ok_global and _cfg.NASDAQ_MUST_BE_ABOVE_OPEN:
-            if nq_tracker is not None:
-                nq_gate_ok_global, _, _ = nq_tracker.evaluate_above_open_gate()
-            else:
-                nq_gate_ok_global = False
+        nq_gate_ok_global, _, _, _ = self._evaluate_tracking_market_gates(nq_tracker)
 
         if nq_gate_ok_global:
             iter_syms = (
                 list(preview_15s_entries.keys())
                 if is_15s
-                else list(self.coordinator.symbols)
+                else list(eval_symbols)
             )
             for cand_sym in iter_syms:
                 if is_15s:
@@ -1808,7 +1939,7 @@ class OptionBuyer:
         symbols_to_eval = (
             list(preview_15s_entries.keys())
             if is_15s
-            else list(self.coordinator.symbols)
+            else list(eval_symbols)
         )
         for symbol in symbols_to_eval:
             if (
@@ -1915,75 +2046,48 @@ class OptionBuyer:
             else:
                 self.attempted_minutes.add(dedup_key)
 
-            # Ex-ante gate: NASDAQ must be positive vs. previous trading day's close
-            if _cfg.NASDAQ_MUST_BE_POSITIVE:
-                if nq_tracker is not None:
-                    nq_ok, nq_reason, nq_snap = nq_tracker.evaluate_buy_gate()
-                else:
-                    nq_ok, nq_reason, nq_snap = (
-                        False,
-                        f"nasdaq_down({_cfg.NASDAQ_SYMBOL}_tracker_unavailable)",
-                        {"symbol": _cfg.NASDAQ_SYMBOL},
-                    )
-                if not nq_ok:
-                    if is_15s:
-                        self._15s_confirm_streak.pop(symbol, None)
-                    self._log_buy_analysis(
-                        minute_key,
-                        symbol,
-                        provider,
-                        entry,
-                        "REJECTED",
-                        nq_reason,
-                        cadence=cadence,
-                    )
-                    self.logger.info(
-                        "OPTION_BUY_SKIPPED symbol=%s reason=nasdaq_down detail=%s "
-                        "nasdaq_symbol=%s prev_close=%s current=%s diff=%s minute=%s",
-                        symbol,
-                        nq_reason,
-                        nq_snap.get("symbol", _cfg.NASDAQ_SYMBOL),
-                        nq_snap.get("prev_close") if nq_snap.get("prev_close") is not None else nq_snap.get("open_price"),
-                        nq_snap.get("current_price"),
-                        nq_snap.get("diff"),
-                        minute_key,
-                    )
-                    continue
-
-            # Ex-ante gate: NASDAQ must remain strictly above today's 09:30 ET open (blocks gap-up fades)
-            if _cfg.NASDAQ_MUST_BE_ABOVE_OPEN:
-                if nq_tracker is not None:
-                    nq_open_ok, nq_open_reason, nq_open_snap = nq_tracker.evaluate_above_open_gate()
-                else:
-                    nq_open_ok, nq_open_reason, nq_open_snap = (
-                        False,
-                        f"nasdaq_below_open({_cfg.NASDAQ_SYMBOL}_tracker_unavailable)",
-                        {"symbol": _cfg.NASDAQ_SYMBOL},
-                    )
-                if not nq_open_ok:
-                    if is_15s:
-                        self._15s_confirm_streak.pop(symbol, None)
-                    self._log_buy_analysis(
-                        minute_key,
-                        symbol,
-                        provider,
-                        entry,
-                        "REJECTED",
-                        nq_open_reason,
-                        cadence=cadence,
-                    )
+            # Ex-ante market direction gate (OptionBuyer: QQQ >= prev_close & > open;
+            # SqqqBuyer: inverse tracking_symbol < prev_close, ignoring nasdaq_must_be_above_open).
+            nq_ok, nq_tag, nq_reason, nq_snap = self._evaluate_tracking_market_gates(nq_tracker)
+            if not nq_ok:
+                if is_15s:
+                    self._15s_confirm_streak.pop(symbol, None)
+                self._log_buy_analysis(
+                    minute_key,
+                    symbol,
+                    provider,
+                    entry,
+                    "REJECTED",
+                    nq_reason,
+                    cadence=cadence,
+                )
+                snap_d = nq_snap if isinstance(nq_snap, dict) else {}
+                if nq_tag == "nasdaq_below_open":
                     self.logger.info(
                         "OPTION_BUY_SKIPPED symbol=%s reason=nasdaq_below_open detail=%s "
                         "nasdaq_symbol=%s open_price=%s current=%s open_diff=%s minute=%s",
                         symbol,
-                        nq_open_reason,
-                        nq_open_snap.get("symbol", _cfg.NASDAQ_SYMBOL),
-                        nq_open_snap.get("open_price"),
-                        nq_open_snap.get("current_price"),
-                        nq_open_snap.get("open_diff"),
+                        nq_reason,
+                        snap_d.get("symbol", trk_sym_default),
+                        snap_d.get("open_price"),
+                        snap_d.get("current_price"),
+                        snap_d.get("open_diff"),
                         minute_key,
                     )
-                    continue
+                else:
+                    self.logger.info(
+                        "OPTION_BUY_SKIPPED symbol=%s reason=%s detail=%s "
+                        "nasdaq_symbol=%s prev_close=%s current=%s diff=%s minute=%s",
+                        symbol,
+                        nq_tag or "nasdaq_down",
+                        nq_reason,
+                        snap_d.get("symbol", trk_sym_default),
+                        snap_d.get("prev_close") if snap_d.get("prev_close") is not None else snap_d.get("open_price"),
+                        snap_d.get("current_price"),
+                        snap_d.get("diff"),
+                        minute_key,
+                    )
+                continue
 
             # Ex-ante gate: 30-day daily RSI must strictly exceed rsi_30d_min
             if _cfg.RSI_30D_ENABLED:
@@ -2196,7 +2300,7 @@ class OptionBuyer:
                     parsed_sym, _, _ = self._extract_contract_details(
                         contract, clean_payload, desired_right=desired_right
                     )
-                    src_tag = f"{chain_prov.upper()}_OPTION_BUYER"
+                    src_tag = f"{chain_prov.upper()}_{self.provider}"
                     if contract is not None and parsed_sym:
                         self.coordinator.record_option_contract(
                             symbol=symbol,
@@ -4167,6 +4271,7 @@ class OptionBuyer:
                 px_desc = (
                     f" @ ${eff_limit_price:.2f}" if req_order_type == "limit" else ""
                 )
+                cfg_sec_lbl = "[sqqq_buyer] + [option_buyer]" if self.provider == "SQQQ_BUYER" else "[option_buyer]"
                 return True, 200, {
                     "status": "ok",
                     "dry_run": True,
@@ -4185,7 +4290,7 @@ class OptionBuyer:
                     "message": (
                         f"DRY RUN: Simulated {req_order_type.upper()} buy for "
                         f"{qty_int}x {contract_symbol}{px_desc}{total_txt}{ttl_txt} "
-                        f"([option_buyer] dry_run = true)."
+                        f"({cfg_sec_lbl} dry_run = true)."
                     ),
                 }
 
@@ -4378,23 +4483,31 @@ class OptionBuyer:
 
     async def run(self):
         self.coordinator.attach_event_loop(asyncio.get_running_loop())
-        if not _cfg.OPTION_BUY_ENABLED:
+        if not self._is_run_enabled():
             self.last_status = "disabled"
-            self.logger.info("OPTION_BUYER_DISABLED reason=OPTION_BUY_ENABLED=false")
+            self.logger.info(
+                "%s_DISABLED reason=%s_ENABLED=false",
+                self.provider,
+                self.provider,
+            )
             return
         if self.client is None:
             self.last_status = "disabled"
             self.logger.warning(
-                "OPTION_BUYER_DISABLED provider=%s reason=missing_credentials",
+                "%s_DISABLED provider=%s reason=missing_credentials",
+                self.provider,
                 self.transaction_provider,
             )
             return
 
         self.last_status = "watching_dry_run" if _cfg.OPTION_BUY_DRY_RUN else "watching_live"
+        extra_start = self._run_start_extra_fields()
         self.logger.info(
-            "OPTION_BUYER_START mode=%s buy_eval_cadence=%s(confirm=%d) options_only=%s entry_mode=%s sel_mode=%s win_et=%s..%s rsi_low<=%.2f lookback=%dm bounce_rsi<=%.2f qty=%d order_type=%s aggr=%.2f "
+            "%s_START mode=%s%s buy_eval_cadence=%s(confirm=%d) options_only=%s entry_mode=%s sel_mode=%s win_et=%s..%s rsi_low<=%.2f lookback=%dm bounce_rsi<=%.2f qty=%d order_type=%s aggr=%.2f "
             "limit_cancel=%ds max_spread=%.2f%% pos_vel=%s max_per_min=%d cooldown_min=%d max_open=%d allowed=%s",
+            self.provider,
             self.mode,
+            extra_start,
             _cfg.OPTION_BUY_EVAL_CADENCE,
             _cfg.OPTION_BUY_EVAL_15S_CONFIRM_TICKS,
             _cfg.OPTIONS_ONLY,
@@ -4467,7 +4580,8 @@ class OptionBuyer:
                 except Exception as exc:
                     self.last_status = f"error: {type(exc).__name__}"
                     self.logger.warning(
-                        "OPTION_BUYER_ERROR error_type=%s detail=%s",
+                        "%s_ERROR error_type=%s detail=%s",
+                        self.provider,
                         type(exc).__name__,
                         exc,
                     )
@@ -4477,6 +4591,94 @@ class OptionBuyer:
                 if not mon_task.done():
                     mon_task.cancel()
             self._active_limit_monitors.clear()
+
+
+class SqqqBuyer(OptionBuyer):
+    """Automated SQQQ option buyer inheriting [option_buyer] rules with two exceptions:
+
+    1. Evaluates & purchases only [sqqq_buyer] purchase_symbol (default SQQQ).
+    2. Unconditionally enforces [sqqq_buyer] tracking_symbol (default QQQ) strictly
+       negative vs. previous close (inverse of nasdaq_must_be_positive), and ignores
+       [general] nasdaq_must_be_above_open.
+    """
+
+    def __init__(
+        self,
+        keys,
+        coordinator,
+        client=None,
+        option_chain_client=None,
+        option_data_client=None,
+        *,
+        provider="SQQQ_BUYER",
+    ):
+        super().__init__(
+            keys,
+            coordinator,
+            client=client,
+            option_chain_client=option_chain_client,
+            option_data_client=option_data_client,
+            provider=provider,
+        )
+
+    def _is_run_enabled(self) -> bool:
+        return bool(getattr(_cfg, "SQQQ_BUY_ENABLED", True))
+
+    def _get_eval_symbols(self) -> list[str]:
+        if not self._is_run_enabled():
+            return []
+        sym = (
+            str(getattr(_cfg, "SQQQ_BUY_PURCHASE_SYMBOL", "SQQQ") or "SQQQ")
+            .strip()
+            .upper()
+        )
+        return [sym] if sym else []
+
+    def _get_tracking_tracker(self):
+        return getattr(self.coordinator, "sqqq_tracker", None) or getattr(
+            self.coordinator, "nasdaq_tracker", None
+        )
+
+    def _get_tracking_symbol(self) -> str:
+        return (
+            str(
+                getattr(_cfg, "SQQQ_BUY_TRACKING_SYMBOL", "QQQ")
+                or _cfg.NASDAQ_SYMBOL
+                or "QQQ"
+            )
+            .strip()
+            .upper()
+            or "QQQ"
+        )
+
+    def _should_refresh_tracking_sync(self) -> bool:
+        return True
+
+    def _evaluate_tracking_market_gates(self, nq_tracker):
+        """Enforce tracking_symbol < prev_close unconditionally; ignore nasdaq_must_be_above_open."""
+        trk_sym = self._get_tracking_symbol()
+        if nq_tracker is None:
+            return (
+                False,
+                "sqqq_tracking_not_negative",
+                f"sqqq_tracking_not_negative({trk_sym}_tracker_unavailable)",
+                {"symbol": trk_sym},
+            )
+        ok, reason, snap = nq_tracker.evaluate_negative_buy_gate()
+        if not ok:
+            return False, "sqqq_tracking_not_negative", reason, snap
+        return True, None, None, None
+
+    def _owns_underlying_order(self, underlying: str) -> bool:
+        sqqq_sym = (
+            str(getattr(_cfg, "SQQQ_BUY_PURCHASE_SYMBOL", "SQQQ") or "SQQQ")
+            .strip()
+            .upper()
+        )
+        return bool(sqqq_sym and str(underlying or "").strip().upper() == sqqq_sym)
+
+    def _run_start_extra_fields(self) -> str:
+        return f" tracking_symbol={self._get_tracking_symbol()} purchase_symbol={','.join(self._get_eval_symbols()) or 'SQQQ'}"
 
 
 # RsiOptionChainCollector lives in lib/multistream/execution/chain_collector.py

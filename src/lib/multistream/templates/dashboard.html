@@ -452,7 +452,39 @@
                                 </div>
                             </div>
 
-                            <div onclick="openOptionDrilldown('seller')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('seller');}" class="group cursor-pointer p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 hover:border-amber-300 hover:bg-slate-900/80 transition space-y-1">
+                            <div onclick="openOptionDrilldown('buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ');}" class="group cursor-pointer p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 hover:border-violet-400 hover:bg-slate-900/80 transition space-y-1">
+                                <div class="flex justify-between items-center gap-2">
+                                    <span class="text-slate-300 group-hover:text-white shrink-0 font-medium flex items-center gap-1.5">
+                                        <span>SQQQ Buyer (<span id="hubSqqqBuyerSyncTag">1m Sync</span>)</span>
+                                        <span id="hubSqqqBuyerTrackingBadge" class="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 text-[9px] mono font-semibold uppercase tracking-wide">__SQQQ_BUYER_TRACKING_SYMBOL__ &lt; 0</span>
+                                    </span>
+                                    <span id="hubSqqqBuyerStatus" class="mono font-semibold text-slate-200 truncate text-right min-w-0">not_loaded</span>
+                                </div>
+                                <div class="flex justify-between items-center text-[10px] mono">
+                                    <span id="hubSqqqBuyerContractsCount" class="text-slate-400">0 open contracts</span>
+                                    <span id="hubSqqqBuyerValueDelta" class="text-slate-400">--</span>
+                                </div>
+                                <div class="pt-1 border-t border-slate-800/70 space-y-0.5 text-[10px] mono">
+                                    <div class="flex justify-between items-center gap-2">
+                                        <span class="text-slate-500">Overall</span>
+                                        <span id="hubSqqqBuyerOverallCounts" class="text-slate-300">0 open &middot; 0 buys</span>
+                                    </div>
+                                    <div class="flex justify-between items-center gap-2">
+                                        <span class="text-slate-500">Today</span>
+                                        <span id="hubSqqqBuyerTodayCounts" class="text-slate-300">0 open &middot; 0 buys</span>
+                                    </div>
+                                    <div class="flex justify-between items-center gap-2">
+                                        <span class="text-slate-500">This Run</span>
+                                        <span id="hubSqqqBuyerRunCounts" class="text-violet-300/90">0 open &middot; 0 buys &middot; 0 dry</span>
+                                    </div>
+                                    <div class="flex justify-between items-center gap-2">
+                                        <span class="text-slate-500">Last Order</span>
+                                        <span id="hubSqqqBuyerLast" class="text-violet-300 truncate max-w-[140px] text-right">--</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div onclick="openOptionDrilldown('seller')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('seller');}" class="sm:col-span-2 group cursor-pointer p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 hover:border-amber-300 hover:bg-slate-900/80 transition space-y-1">
                                 <div class="flex justify-between items-center gap-2">
                                     <span class="text-slate-300 group-hover:text-white shrink-0 font-medium">Option Seller (1m Sync)</span>
                                     <span id="hubOptionSellerStatus" class="mono font-semibold text-slate-200 truncate text-right min-w-0">not_loaded</span>
@@ -483,6 +515,7 @@
                         </div>
 
                         <div id="hubOptionBuyerErrorRow" class="hidden px-2.5 py-1.5 rounded-lg bg-rose-950/40 border border-rose-800/60 text-[10px] font-mono text-rose-300 break-words"></div>
+                        <div id="hubSqqqBuyerErrorRow" class="hidden px-2.5 py-1.5 rounded-lg bg-rose-950/40 border border-rose-800/60 text-[10px] font-mono text-rose-300 break-words"></div>
                         <div id="hubOptionSellerErrorRow" class="hidden px-2.5 py-1.5 rounded-lg bg-rose-950/40 border border-rose-800/60 text-[10px] font-mono text-rose-300 break-words"></div>
 
                         <div class="flex justify-between items-center px-2.5 py-1 rounded-lg bg-slate-800/70 border border-slate-700/60 text-xs gap-2">
@@ -606,6 +639,10 @@
                                     <span>Inspect Open Contracts</span>
                                     <span class="text-[10px] mono text-slate-500 shrink-0">Option Buyer</span>
                                 </button>
+                                <button type="button" role="menuitem" onclick="closeAllActionMenus(); openOptionDrilldown('buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ')" class="w-full text-left px-3.5 py-2 text-violet-300 hover:bg-violet-600/20 hover:text-white flex items-center justify-between gap-2 transition">
+                                    <span>Inspect SQQQ Contracts</span>
+                                    <span class="text-[10px] mono text-slate-500 shrink-0">SQQQ Buyer</span>
+                                </button>
                                 <button type="button" role="menuitem" onclick="closeAllActionMenus(); openOptionDrilldown('seller')" class="w-full text-left px-3.5 py-2 text-amber-300 hover:bg-amber-600/20 hover:text-white flex items-center justify-between gap-2 transition">
                                     <span>Inspect Closed Contracts</span>
                                     <span class="text-[10px] mono text-slate-500 shrink-0">Option Seller</span>
@@ -656,8 +693,8 @@
                 </div>
                 <div id="wsContractPosMonitorErrorRow" class="hidden px-5 py-2 bg-rose-950/40 border-b border-rose-800/60 text-[11px] font-mono text-rose-300 break-words"></div>
 
-                <!-- Zone 2: Option Buyer & Option Seller Side-by-Side Execution Blocks -->
-                <div class="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-800/80 border-b border-slate-800/80">
+                <!-- Zone 2: Option Buyer, SQQQ Buyer & Option Seller Execution Blocks -->
+                <div class="grid grid-cols-1 lg:grid-cols-3 divide-y lg:divide-y-0 lg:divide-x divide-slate-800/80 border-b border-slate-800/80">
                     <!-- Option Buyer -->
                     <div onclick="openOptionDrilldown('buyer')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer');}" class="ws-exec-block ws-exec-block-cyan group cursor-pointer p-5 hover:bg-slate-800/35 transition space-y-3">
                         <div class="flex items-center justify-between gap-3">
@@ -689,6 +726,40 @@
                             </div>
                         </div>
                         <div id="wsContractOptionBuyerErrorRow" class="hidden px-3 py-2 rounded-lg bg-rose-950/40 border border-rose-800/60 text-[11px] font-mono text-rose-300 break-words"></div>
+                    </div>
+
+                    <!-- SQQQ Buyer -->
+                    <div onclick="openOptionDrilldown('buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ');}" class="ws-exec-block group cursor-pointer p-5 hover:bg-slate-800/35 transition space-y-3">
+                        <div class="flex items-center justify-between gap-3">
+                            <div class="text-sm font-bold text-white group-hover:text-violet-200 transition flex items-center gap-2 min-w-0">
+                                <span class="truncate">SQQQ Buyer (<span id="wsContractSqqqBuyerSyncTag">1m Sync</span>)</span>
+                                <span id="wsContractSqqqBuyerTrackingBadge" class="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 text-[9.5px] mono font-semibold uppercase tracking-wide shrink-0">__SQQQ_BUYER_TRACKING_SYMBOL__ &lt; 0</span>
+                            </div>
+                            <span id="wsContractSqqqBuyerStatus" class="mono text-xs font-semibold text-slate-200 truncate text-right min-w-0">not_loaded</span>
+                        </div>
+                        <div class="flex items-center justify-between gap-3 text-xs mono">
+                            <span id="wsContractSqqqBuyerContractsCount" class="text-slate-300">0 open contracts</span>
+                            <span class="text-right"><span id="wsContractSqqqBuyerValueDelta" class="text-slate-400">Click to inspect</span></span>
+                        </div>
+                        <div class="divide-y divide-slate-800/60 border-t border-slate-800/70 text-xs mono">
+                            <div class="py-2 flex items-center justify-between gap-3">
+                                <span class="text-slate-400">Overall</span>
+                                <span id="wsContractSqqqBuyerOverallCounts" class="text-slate-200 tabular-nums">0 open &middot; 0 buys</span>
+                            </div>
+                            <div class="py-2 flex items-center justify-between gap-3">
+                                <span class="text-slate-400">Today</span>
+                                <span id="wsContractSqqqBuyerTodayCounts" class="text-slate-200 tabular-nums">0 open &middot; 0 buys</span>
+                            </div>
+                            <div class="py-2 flex items-center justify-between gap-3">
+                                <span class="text-slate-400">This Run</span>
+                                <span id="wsContractSqqqBuyerRunCounts" class="text-violet-300 tabular-nums">0 open &middot; 0 buys &middot; 0 dry</span>
+                            </div>
+                            <div class="py-2 flex items-center justify-between gap-3">
+                                <span class="text-slate-400">Last Order</span>
+                                <span id="wsContractSqqqBuyerLast" class="text-violet-300 truncate max-w-[240px] text-right">--</span>
+                            </div>
+                        </div>
+                        <div id="wsContractSqqqBuyerErrorRow" class="hidden px-3 py-2 rounded-lg bg-rose-950/40 border border-rose-800/60 text-[11px] font-mono text-rose-300 break-words"></div>
                     </div>
 
                     <!-- Option Seller -->
@@ -926,7 +997,7 @@
 
             <!-- Candidate Buy-Log Toggle + Regime Filter Buttons -->
             <div class="flex flex-wrap items-center gap-1 text-xs shrink-0">
-                <button id="btnCandidateToggle" type="button" onclick="toggleCandidateBuyRows()" aria-pressed="false" class="h-[30px] px-2.5 py-0 rounded-lg border font-semibold transition bg-slate-800 text-slate-300 border-slate-700 hover:text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer mr-1" title="Show latest BUY decision log row beneath each symbol meeting RSI &le; __OPTION_BUY_RSI_LOW__">
+                <button id="btnCandidateToggle" type="button" onclick="toggleCandidateBuyRows()" aria-pressed="true" class="h-[30px] px-2.5 py-0 rounded-lg border font-semibold transition bg-slate-800 text-slate-300 border-slate-700 hover:text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer mr-1" title="Show latest BUY decision log row beneath each symbol meeting RSI &le; __OPTION_BUY_RSI_LOW__">
                     <span id="candidateToggleDot" class="w-1.5 h-1.5 rounded-full bg-slate-500 shrink-0"></span>
                     <span>Candidate</span>
                     <span id="candidateToggleCount" class="mono text-[10px] leading-none px-1 py-0.5 rounded bg-slate-900/90 text-slate-400 tabular-nums">0</span>
@@ -1402,6 +1473,41 @@
                         <div class="flex justify-between items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-800/70 border border-slate-700/60 text-xs">
                             <span class="text-slate-400 shrink-0">Last Option Order</span>
                             <span id="optionBuyerLast" class="mono font-semibold text-slate-200 truncate max-w-[160px] text-right">--</span>
+                        </div>
+
+                        <div onclick="openOptionDrilldown('buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ');}" class="group cursor-pointer p-2 rounded-xl bg-slate-950/50 border border-slate-800/80 hover:border-violet-400 hover:bg-slate-900/80 transition space-y-1">
+                            <div class="flex justify-between items-center gap-2">
+                                <span class="text-slate-300 group-hover:text-white shrink-0 flex items-center gap-1.5 font-medium">
+                                    SQQQ Buyer (<span id="sqqqBuyerSyncTag">1m Sync</span>)
+                                    <span id="sqqqBuyerTrackingBadge" class="text-[9px] px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/35 font-semibold uppercase tracking-wide">__SQQQ_BUYER_TRACKING_SYMBOL__ &lt; 0</span>
+                                </span>
+                                <span id="sqqqBuyerStatus" class="mono font-semibold text-slate-200 truncate text-right min-w-0">not_loaded</span>
+                            </div>
+                            <div class="flex justify-between items-center text-[10px] mono">
+                                <span id="sqqqBuyerContractsCount" class="text-slate-400">0 open contracts</span>
+                                <span id="sqqqBuyerValueDelta" class="text-slate-400">--</span>
+                            </div>
+                            <div class="pt-1 mt-0.5 border-t border-slate-800/70 space-y-0.5 text-[10px] mono">
+                                <div class="flex justify-between items-center gap-2">
+                                    <span class="text-slate-500">Overall</span>
+                                    <span id="sqqqBuyerOverallCounts" class="text-slate-300">0 open &middot; 0 buys</span>
+                                </div>
+                                <div class="flex justify-between items-center gap-2">
+                                    <span class="text-slate-500">Today</span>
+                                    <span id="sqqqBuyerTodayCounts" class="text-slate-300">0 open &middot; 0 buys</span>
+                                </div>
+                                <div class="flex justify-between items-center gap-2">
+                                    <span class="text-slate-500">This Run</span>
+                                    <span id="sqqqBuyerRunCounts" class="text-violet-300/90">0 open &middot; 0 buys &middot; 0 dry</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div id="sqqqBuyerErrorRow" class="hidden px-2.5 py-1.5 rounded-lg bg-rose-950/40 border border-rose-800/60 text-[10px] font-mono text-rose-300 break-words"></div>
+
+                        <div class="flex justify-between items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-800/70 border border-slate-700/60 text-xs">
+                            <span class="text-slate-400 shrink-0">Last SQQQ Order</span>
+                            <span id="sqqqBuyerLast" class="mono font-semibold text-violet-300 truncate max-w-[160px] text-right">--</span>
                         </div>
 
                         <div onclick="openOptionDrilldown('seller')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('seller');}" class="group cursor-pointer p-2 rounded-xl bg-slate-950/50 border border-slate-800/80 hover:border-amber-300 hover:bg-slate-900/80 transition space-y-1">
@@ -2503,6 +2609,9 @@
             nasdaqMustBePositive: ('__NASDAQ_MUST_BE_POSITIVE__' === 'true'),
             nasdaqMustBeAboveOpen: ('__NASDAQ_MUST_BE_ABOVE_OPEN__' === 'true'),
             nasdaqSymbol: '__NASDAQ_SYMBOL__' || 'QQQ',
+            sqqqBuyerEnabled: ('__SQQQ_BUYER_ENABLED__' === 'true'),
+            sqqqBuyerTrackingSymbol: '__SQQQ_BUYER_TRACKING_SYMBOL__' || 'QQQ',
+            sqqqBuyerPurchaseSymbol: '__SQQQ_BUYER_PURCHASE_SYMBOL__' || 'SQQQ',
             displayTzIana: '__DISPLAY_TZ_IANA__',
             displayTzLabel: '__DISPLAY_TZ_LABEL__',
             runId: '__RUN_ID__'

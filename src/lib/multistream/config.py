@@ -425,6 +425,17 @@ OPTION_BUY_EVAL_CADENCE = (
 OPTION_BUY_EVAL_15S_CONFIRM_TICKS = max(
     1, int(os.getenv("OPTION_BUY_EVAL_15S_CONFIRM_TICKS", "2"))
 )
+SQQQ_BUY_ENABLED = os.getenv("SQQQ_BUY_ENABLED", "true").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+}
+SQQQ_BUY_TRACKING_SYMBOL = (
+    os.getenv("SQQQ_BUY_TRACKING_SYMBOL", "QQQ").strip().upper() or "QQQ"
+)
+SQQQ_BUY_PURCHASE_SYMBOL = (
+    os.getenv("SQQQ_BUY_PURCHASE_SYMBOL", "SQQQ").strip().upper() or "SQQQ"
+)
 OPTION_SELL_PAPER = os.getenv(
     "OPTION_SELL_PAPER", "true" if ALPACA_PAPER else "false"
 ).strip().lower() not in {"0", "false", "no"}
@@ -955,6 +966,7 @@ def _apply_ini_feature_settings(cfg):
     global OPTION_BUY_ENTRY_WINDOW_START_ET, OPTION_BUY_ENTRY_WINDOW_END_ET
     global OPTION_BUY_LIMIT_ORDER_CANCEL_SECONDS
     global OPTION_BUY_EVAL_CADENCE, OPTION_BUY_EVAL_15S_CONFIRM_TICKS
+    global SQQQ_BUY_ENABLED, SQQQ_BUY_TRACKING_SYMBOL, SQQQ_BUY_PURCHASE_SYMBOL
     global OPTION_SELL_ENABLED, OPTION_SELL_DRY_RUN, OPTION_SELL_PAPER
     global OPTION_SELL_QTY, OPTION_SELL_CLOSE_FULL_POSITION
     global OPTION_SELL_ORDER_TYPE, OPTION_SELL_COOLDOWN_MINUTES
@@ -1859,6 +1871,34 @@ def _apply_ini_feature_settings(cfg):
         minimum=1,
     )
 
+    if cfg.has_section("sqqq_buyer") and (
+        cfg.has_option("sqqq_buyer", "enabled")
+        or not cfg.has_option("sqqq_buyer", "enable")
+    ):
+        SQQQ_BUY_ENABLED = _ini_bool(
+            cfg, "sqqq_buyer", "enabled", "SQQQ_BUY_ENABLED", True
+        )
+    elif cfg.has_section("sqqq_buyer") and cfg.has_option("sqqq_buyer", "enable"):
+        SQQQ_BUY_ENABLED = _ini_bool(
+            cfg, "sqqq_buyer", "enable", "SQQQ_BUY_ENABLED", True
+        )
+    else:
+        SQQQ_BUY_ENABLED = _ini_bool(
+            cfg, "sqqq_buyer", "enabled", "SQQQ_BUY_ENABLED", True
+        )
+    SQQQ_BUY_TRACKING_SYMBOL = (
+        _ini_str(cfg, "sqqq_buyer", "tracking_symbol", "SQQQ_BUY_TRACKING_SYMBOL", "QQQ")
+        .strip()
+        .upper()
+        or "QQQ"
+    )
+    SQQQ_BUY_PURCHASE_SYMBOL = (
+        _ini_str(cfg, "sqqq_buyer", "purchase_symbol", "SQQQ_BUY_PURCHASE_SYMBOL", "SQQQ")
+        .strip()
+        .upper()
+        or "SQQQ"
+    )
+
     OPTION_SELL_PAPER = _ini_bool(
         cfg, "option_seller", "paper", "OPTION_SELL_PAPER", ALPACA_PAPER
     )
@@ -2420,7 +2460,7 @@ def _apply_ini_feature_settings(cfg):
         "opt_chain=%s opt_tx=%s tt_tx_env=%s chain_cd=%ds chain_pace=%.2fs chain_greeks=%s chain_max_strikes=%d "
         "dashboard=%s:%d webhook=%s:%d "
         "smooth=%s(%d) rsi_ob=%.1f rsi_os=%.1f history_max_bars=%d summary_delay=%.1fs early_finalize=%s(min=%.1fs,quorum=%.0f%%,primary_only=%s) opt_hist_bars=%d opt_pre_min=%d opt_poll_s=%ds(open=%ds) "
-        "buy_enabled=%s buy_dry_run=%s sell_enabled=%s sell_dry_run=%s "
+        "buy_enabled=%s buy_dry_run=%s sqqq_buyer=%s(%s->%s) sell_enabled=%s sell_dry_run=%s "
         "paper=%s sell_paper=%s rsi_low=%.1f rsi_high=%.1f buy_lookback=%dm bounce_rsi<=%.1f buy_qty=%d "
         "max_single_trade=$%.2f invest_buf=%.1f%% buy_entry_mode=%s buy_sel_mode=%s buy_delta=%.2f[%.2f..%.2f] "
         "buy_min_oi=%d buy_min_vol=%d buy_stepdown=%s buy_win_et=%s..%s buy_lmt_cancel=%ds buy_cadence=%s(confirm=%d) sell_full=%s "
@@ -2468,6 +2508,9 @@ def _apply_ini_feature_settings(cfg):
         OPTION_OPEN_POSITION_POLL_SECONDS,
         OPTION_BUY_ENABLED,
         OPTION_BUY_DRY_RUN,
+        SQQQ_BUY_ENABLED,
+        SQQQ_BUY_TRACKING_SYMBOL,
+        SQQQ_BUY_PURCHASE_SYMBOL,
         OPTION_SELL_ENABLED,
         OPTION_SELL_DRY_RUN,
         ALPACA_PAPER,
@@ -2654,6 +2697,14 @@ def load_settings(ini_path=None):
             raise ValueError("target_symbols must be a string, list, or tuple")
 
         symbols = list(dict.fromkeys(symbols))
+        if SQQQ_BUY_ENABLED and SQQQ_BUY_PURCHASE_SYMBOL and SQQQ_BUY_PURCHASE_SYMBOL not in symbols:
+            symbols.append(SQQQ_BUY_PURCHASE_SYMBOL)
+            logging.info(
+                "SQQQ_BUYER_SYMBOL_MERGED purchase_symbol=%s tracking_symbol=%s total_symbols=%d",
+                SQQQ_BUY_PURCHASE_SYMBOL,
+                SQQQ_BUY_TRACKING_SYMBOL,
+                len(symbols),
+            )
         if not symbols:
             raise ValueError("No symbols configured")
 
@@ -2825,23 +2876,42 @@ def load_settings(ini_path=None):
 # CLI Dashboard INI Readers
 # ---------------------------------------------------------------------------
 
-def _read_dashboard_password_from_ini(ini_path=None):
+def _read_dashboard_auth_config_from_ini(ini_path=None, raise_on_error=False):
+    """Read ``([dashboard] auth_enabled, password)`` from ``parms.ini`` on disk.
+
+    When ``raise_on_error=True``, read/parse errors (including truncated empty writes)
+    propagate so live authentication callers fail closed and retain prior credentials.
+    """
     cfg_path = Path(ini_path) if ini_path else get_default_parms_ini_path()
     if cfg_path.is_file():
         try:
             raw_text = cfg_path.read_text(encoding="utf-8-sig")
+            if raise_on_error and not raw_text.strip():
+                raise ValueError(f"Empty parms.ini read during live auth check: {cfg_path}")
             cfg = _parse_ini_text_tolerant(raw_text, source_label=str(cfg_path))
             auth_on = _ini_bool(
                 cfg, "dashboard", "auth_enabled", "DASHBOARD_AUTH_ENABLED", True
             )
-            if not auth_on:
-                return ""
-            return _ini_str(cfg, "dashboard", "password", "DASHBOARD_PASSWORD", "")
+            password = (
+                _ini_str(cfg, "dashboard", "password", "DASHBOARD_PASSWORD", "")
+                if auth_on
+                else ""
+            )
+            return bool(auth_on), str(password or "")
         except Exception:
-            pass
-    if not DASHBOARD_AUTH_ENABLED:
-        return ""
-    return os.getenv("DASHBOARD_PASSWORD", DASHBOARD_PASSWORD or "")
+            if raise_on_error:
+                raise
+    auth_on = bool(DASHBOARD_AUTH_ENABLED)
+    if not auth_on:
+        return False, ""
+    return True, str(os.getenv("DASHBOARD_PASSWORD", DASHBOARD_PASSWORD or "") or "")
+
+
+def _read_dashboard_password_from_ini(ini_path=None):
+    _auth_on, password = _read_dashboard_auth_config_from_ini(
+        ini_path=ini_path, raise_on_error=False
+    )
+    return password
 
 
 def _read_dashboard_port_from_ini(ini_path=None):
@@ -3002,6 +3072,9 @@ _SYNCED_CONFIG_NAMES: tuple[str, ...] = (
     "RSI_30D_MIN",
     "RSI_SESSION_MODE",
     "RSI_WARMUP_SESSIONS",
+    "SQQQ_BUY_ENABLED",
+    "SQQQ_BUY_PURCHASE_SYMBOL",
+    "SQQQ_BUY_TRACKING_SYMBOL",
     "STRIKE_ANALYZER_ENABLED",
     "SUMMARY_DELAY_SECONDS",
     "TASTYTRADE_ACCOUNT_NUMBER",

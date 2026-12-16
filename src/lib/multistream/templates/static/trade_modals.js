@@ -380,28 +380,169 @@ async function openOptionDrilldown(mode = 'buyer', focusContract = null) {
 }
 
 let _openActionMenuId = null;
+let _actionMenuScrollSuppressUntil = 0;
+
+function suppressActionMenuScrollClose(durationMs = 100) {
+    const until = Date.now() + Math.max(0, Number(durationMs) || 0);
+    if (until > _actionMenuScrollSuppressUntil) {
+        _actionMenuScrollSuppressUntil = until;
+    }
+}
+
+function _findActionMenuWrapById(menuId) {
+    if (!menuId || typeof document === 'undefined' || !document.querySelectorAll) return null;
+    const wraps = document.querySelectorAll('[data-action-menu-wrap]');
+    for (let i = 0; i < wraps.length; i++) {
+        if (wraps[i].getAttribute('data-action-menu-wrap') === menuId) {
+            return wraps[i];
+        }
+    }
+    return null;
+}
+
+function _findActionMenuById(menuId) {
+    if (!menuId || typeof document === 'undefined') return null;
+    if (document.querySelectorAll) {
+        const menus = document.querySelectorAll('[data-action-menu]');
+        for (let i = 0; i < menus.length; i++) {
+            const el = menus[i];
+            if (el.id === menuId && el.parentElement === document.body) {
+                return el;
+            }
+        }
+        const wrap = _findActionMenuWrapById(menuId);
+        if (wrap) {
+            const wrappedMenu = wrap.querySelector('[data-action-menu]');
+            if (wrappedMenu) return wrappedMenu;
+        }
+        for (let i = 0; i < menus.length; i++) {
+            if (menus[i].id === menuId) return menus[i];
+        }
+    }
+    return typeof document.getElementById === 'function' ? document.getElementById(menuId) : null;
+}
+
+function _findActionMenuTrigger(menuId, menu) {
+    const wrap = _findActionMenuWrapById(menuId)
+        || (menu && menu.parentElement && menu.parentElement.hasAttribute && menu.parentElement.hasAttribute('data-action-menu-wrap')
+            ? menu.parentElement
+            : null);
+    return wrap && typeof wrap.querySelector === 'function' ? wrap.querySelector('[aria-haspopup="menu"]') : null;
+}
+
+function _portalFloatingActionMenuToBody(menu) {
+    if (!menu || menu.getAttribute('data-action-menu-float') !== 'true') return;
+    if (typeof document === 'undefined' || !document.body) return;
+    if (menu.parentElement !== document.body && typeof document.body.appendChild === 'function') {
+        document.body.appendChild(menu);
+    }
+    menu.setAttribute('data-action-menu-portaled', 'true');
+}
+
+function _clearFloatingActionMenuStyles(el) {
+    if (!el || !el.style) return;
+    el.style.position = '';
+    el.style.display = '';
+    el.style.zIndex = '';
+    el.style.top = '';
+    el.style.bottom = '';
+    el.style.left = '';
+    el.style.right = '';
+    el.style.marginTop = '';
+    el.style.width = '';
+    el.style.minWidth = '';
+    el.style.visibility = '';
+    el.style.opacity = '';
+    el.style.pointerEvents = '';
+}
+
+function _restoreFloatingActionMenuFromBody(el) {
+    if (!el) return;
+    _clearFloatingActionMenuStyles(el);
+    const wasPortaled = (typeof document !== 'undefined' && el.parentElement === document.body)
+        || el.getAttribute('data-action-menu-portaled') === 'true';
+    el.removeAttribute('data-action-menu-portaled');
+    if (!wasPortaled || typeof document === 'undefined' || el.parentElement !== document.body) return;
+    const wrap = el.id ? _findActionMenuWrapById(el.id) : null;
+    if (wrap && typeof wrap.appendChild === 'function') {
+        const existing = wrap.querySelector('[data-action-menu]');
+        if (!existing) {
+            wrap.appendChild(el);
+            return;
+        }
+    }
+    if (typeof el.remove === 'function') el.remove();
+}
 
 function _positionFloatingActionMenu(menu) {
     if (!menu || menu.classList.contains('hidden')) return;
     if (menu.getAttribute('data-action-menu-float') !== 'true') return;
-    const wrap = menu.parentElement;
-    const trigger = wrap ? wrap.querySelector('[aria-haspopup="menu"]') : null;
-    if (!trigger || typeof trigger.getBoundingClientRect !== 'function') return;
+    const trigger = _findActionMenuTrigger(menu.id, menu);
+    if (!trigger || trigger.isConnected === false || typeof trigger.getBoundingClientRect !== 'function') {
+        closeAllActionMenus();
+        return;
+    }
     const rect = trigger.getBoundingClientRect();
+    if (typeof trigger.getClientRects === 'function' && trigger.getClientRects().length === 0 && rect.width === 0 && rect.height === 0) {
+        closeAllActionMenus();
+        return;
+    }
+    _portalFloatingActionMenuToBody(menu);
     menu.style.position = 'fixed';
+    menu.style.display = 'block';
     menu.style.zIndex = '120';
     menu.style.marginTop = '0px';
-    const menuH = menu.offsetHeight || 132;
-    const spaceBelow = window.innerHeight - rect.bottom;
+    menu.style.width = '13rem';
+    menu.style.minWidth = '13rem';
+    menu.style.visibility = 'visible';
+    menu.style.opacity = '1';
+    menu.style.pointerEvents = 'auto';
+    const vw = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 1280;
+    const vh = window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 800;
+    const menuH = menu.offsetHeight || 168;
+    const menuW = menu.offsetWidth || 208;
+    const spaceBelow = vh - rect.bottom;
     const openUp = spaceBelow < (menuH + 12) && rect.top > (menuH + 12);
-    menu.style.right = Math.max(8, window.innerWidth - rect.right) + 'px';
+    const rightPx = Math.max(8, Math.min(vw - menuW - 8, vw - rect.right));
+    menu.style.right = rightPx + 'px';
     menu.style.left = 'auto';
     if (openUp) {
         menu.style.top = 'auto';
-        menu.style.bottom = Math.max(8, window.innerHeight - rect.top + 6) + 'px';
+        menu.style.bottom = Math.max(8, vh - rect.top + 6) + 'px';
     } else {
-        menu.style.top = Math.max(8, Math.min(window.innerHeight - menuH - 8, rect.bottom + 6)) + 'px';
+        menu.style.top = Math.max(8, Math.min(vh - menuH - 8, rect.bottom + 6)) + 'px';
         menu.style.bottom = 'auto';
+    }
+}
+
+function syncOpenFloatingActionMenuAfterRender(containerEl) {
+    if (!_openActionMenuId || typeof document === 'undefined') return;
+    const menuId = _openActionMenuId;
+    const activeBodyMenu = (document.querySelectorAll && Array.from(document.querySelectorAll('[data-action-menu]')).find(
+        (el) => el.id === menuId && el.parentElement === document.body
+    )) || null;
+    if (containerEl && typeof containerEl.querySelectorAll === 'function') {
+        containerEl.querySelectorAll('[data-action-menu]').forEach((inlineEl) => {
+            if (inlineEl.id !== menuId) return;
+            if (activeBodyMenu && inlineEl !== activeBodyMenu) {
+                if (typeof inlineEl.remove === 'function') inlineEl.remove();
+            }
+        });
+    }
+    const trigger = _findActionMenuTrigger(menuId, activeBodyMenu);
+    if (!trigger || trigger.isConnected === false) {
+        closeAllActionMenus();
+        return;
+    }
+    const menu = activeBodyMenu || _findActionMenuById(menuId);
+    if (!menu) {
+        closeAllActionMenus();
+        return;
+    }
+    menu.classList.remove('hidden');
+    trigger.setAttribute('aria-expanded', 'true');
+    if (menu.getAttribute('data-action-menu-float') === 'true') {
+        _positionFloatingActionMenu(menu);
     }
 }
 
@@ -410,14 +551,8 @@ function closeAllActionMenus() {
     if (typeof document === 'undefined' || !document.querySelectorAll) return;
     document.querySelectorAll('[data-action-menu]').forEach((el) => {
         el.classList.add('hidden');
-        if (el.getAttribute('data-action-menu-float') === 'true') {
-            el.style.position = '';
-            el.style.zIndex = '';
-            el.style.top = '';
-            el.style.bottom = '';
-            el.style.left = '';
-            el.style.right = '';
-            el.style.marginTop = '';
+        if (el.getAttribute('data-action-menu-float') === 'true' || el.getAttribute('data-action-menu-portaled') === 'true') {
+            _restoreFloatingActionMenuFromBody(el);
         }
     });
     document.querySelectorAll('[aria-haspopup="menu"]').forEach((btn) => {
@@ -426,16 +561,28 @@ function closeAllActionMenus() {
 }
 
 function toggleActionMenu(menuId, evt) {
+    if (evt && typeof evt.preventDefault === 'function') evt.preventDefault();
     if (evt && typeof evt.stopPropagation === 'function') evt.stopPropagation();
-    const menu = document.getElementById(menuId);
+    let menu = null;
+    const evtBtn = evt && evt.currentTarget;
+    if (evtBtn && typeof evtBtn.closest === 'function') {
+        const localWrap = evtBtn.closest('[data-action-menu-wrap]');
+        if (localWrap) {
+            menu = localWrap.querySelector('[data-action-menu]');
+        }
+    }
+    if (!menu) menu = _findActionMenuById(menuId);
     if (!menu) return;
-    const willOpen = menu.classList.contains('hidden');
+    const willOpen = (_openActionMenuId !== menuId) || menu.classList.contains('hidden');
     closeAllActionMenus();
     if (willOpen) {
+        if (menu.isConnected === false) {
+            menu = _findActionMenuById(menuId);
+            if (!menu) return;
+        }
         menu.classList.remove('hidden');
         _openActionMenuId = menuId;
-        const wrap = menu.parentElement;
-        const trigger = wrap ? wrap.querySelector('[aria-haspopup="menu"]') : null;
+        const trigger = _findActionMenuTrigger(menuId, menu);
         if (trigger) trigger.setAttribute('aria-expanded', 'true');
         _positionFloatingActionMenu(menu);
     }
@@ -446,7 +593,7 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
     document.addEventListener('click', (evt) => {
         if (!_openActionMenuId) return;
         const target = evt && evt.target;
-        if (target && typeof target.closest === 'function' && target.closest('[data-action-menu-wrap]')) {
+        if (target && typeof target.closest === 'function' && (target.closest('[data-action-menu-wrap]') || target.closest('[data-action-menu]'))) {
             return;
         }
         closeAllActionMenus();
@@ -458,17 +605,25 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
     });
     window.addEventListener('resize', () => {
         if (!_openActionMenuId) return;
-        const openEl = document.getElementById(_openActionMenuId);
+        const openEl = _findActionMenuById(_openActionMenuId);
         if (openEl && openEl.getAttribute('data-action-menu-float') === 'true') {
             _positionFloatingActionMenu(openEl);
         }
     });
     window.addEventListener('scroll', (evt) => {
         if (!_openActionMenuId) return;
-        const openEl = document.getElementById(_openActionMenuId);
+        if (Date.now() < _actionMenuScrollSuppressUntil) return;
+        const openEl = _findActionMenuById(_openActionMenuId);
         if (!openEl || openEl.getAttribute('data-action-menu-float') !== 'true') return;
         const scroller = evt && evt.target;
-        if (scroller === document || scroller === window || (scroller && typeof scroller.contains === 'function' && scroller.contains(openEl))) {
+        const anchor = _findActionMenuWrapById(_openActionMenuId) || openEl;
+        if (
+            scroller === document
+            || scroller === window
+            || scroller === document.documentElement
+            || scroller === document.body
+            || (scroller && typeof scroller.contains === 'function' && scroller.contains(anchor))
+        ) {
             closeAllActionMenus();
         }
     }, true);
@@ -755,11 +910,15 @@ async function fetchOptionLogDetails() {
 
 function _renderOptionLogDetailRow(e) {
     const isBuy = e.stream === 'BUY';
+    const isSqqqBuy = isBuy && String(e.buyer_source || '').toUpperCase() === 'SQQQ_BUYER';
     const isTrigger = !!e.is_trigger;
     const offset = Number(e.offset || 0);
     const streamBadge = (isBuy
         ? `<span class="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30 text-[10px] font-bold">BUY</span>`
         : `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">SELL</span>`)
+        + (isSqqqBuy
+            ? `<span class="ml-1 px-1 py-0.5 rounded bg-violet-500/20 text-violet-300 border border-violet-500/40 text-[9px] font-bold" title="Evaluated by SQQQ Buyer">SQQQ</span>`
+            : '')
         + (String(e.cadence || '').trim().toLowerCase() === '15s'
             ? `<span class="ml-1 px-1 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/35 text-[9px] font-bold" title="Intra-minute 15s evaluation">15s</span>`
             : '');
@@ -1349,12 +1508,19 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
         return true;
     });
 
+    const isSqqqEntry = (e) => e && e.stream === 'BUY' && String(e.buyer_source || '').toUpperCase() === 'SQQQ_BUYER';
+    const matchesStreamFilter = (e, filterVal) => {
+        if (!filterVal || filterVal === 'all') return true;
+        if (filterVal === 'SQQQ') return isSqqqEntry(e);
+        return e.stream === filterVal;
+    };
+
     const sidePool = optionLogDecisionFilter === 'all'
         ? searchMatched
         : searchMatched.filter(e => matchesDecisionFilter(e, optionLogDecisionFilter));
     const decPool = optionLogStreamFilter === 'all'
         ? searchMatched
-        : searchMatched.filter(e => e.stream === optionLogStreamFilter);
+        : searchMatched.filter(e => matchesStreamFilter(e, optionLogStreamFilter));
 
     const srvFilters = payload.filters || {};
     const srvCounts = payload.counts || {};
@@ -1369,12 +1535,13 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
 
     const countAllSide = hasServerCounts ? Number(srvCounts.total || 0) : sidePool.length;
     const countBuySide = hasServerCounts ? Number(srvCounts.buy || 0) : sidePool.filter(e => e.stream === 'BUY').length;
+    const countSqqqSide = hasServerCounts ? Number(srvCounts.sqqq || 0) : sidePool.filter(isSqqqEntry).length;
     const countSellSide = hasServerCounts ? Number(srvCounts.sell || 0) : sidePool.filter(e => e.stream === 'SELL').length;
     const countQualified = hasServerCounts ? Number(srvCounts.qualified || 0) : decPool.filter(isEntryQualified).length;
     const countRejected = hasServerCounts ? Number(srvCounts.rejected || 0) : decPool.filter(isEntryRejected).length;
 
     const filtered = searchMatched.filter(e => {
-        if (optionLogStreamFilter !== 'all' && e.stream !== optionLogStreamFilter) return false;
+        if (!matchesStreamFilter(e, optionLogStreamFilter)) return false;
         if (!matchesDecisionFilter(e, optionLogDecisionFilter)) return false;
         return true;
     });
@@ -1410,10 +1577,14 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
 
     const rowsHtml = filtered.map((e, rowIdx) => {
         const isBuy = e.stream === 'BUY';
+        const isSqqqBuy = isSqqqEntry(e);
         const isFocusRow = rowIdx === focusRowIdx;
         const streamBadge = (isBuy
             ? `<span class="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30 text-[10px] font-bold">BUY</span>`
             : `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">SELL</span>`)
+            + (isSqqqBuy
+                ? `<span class="ml-1 px-1 py-0.5 rounded bg-violet-500/20 text-violet-300 border border-violet-500/40 text-[9px] font-bold" title="Evaluated by SQQQ Buyer">SQQQ</span>`
+                : '')
             + (String(e.cadence || '').trim().toLowerCase() === '15s'
                 ? `<span class="ml-1 px-1 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/35 text-[9px] font-bold" title="Intra-minute 15s evaluation">15s</span>`
                 : '');
@@ -1480,6 +1651,9 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
     const buyerFiles = Array.isArray(payload.buyer_log_files)
         ? payload.buyer_log_files
         : (payload.buyer_log_file ? [payload.buyer_log_file] : []);
+    const sqqqFiles = Array.isArray(payload.sqqq_buyer_log_files)
+        ? payload.sqqq_buyer_log_files
+        : (payload.sqqq_buyer_log_file ? [payload.sqqq_buyer_log_file] : []);
     const sellerFiles = Array.isArray(payload.seller_log_files)
         ? payload.seller_log_files
         : (payload.seller_log_file ? [payload.seller_log_file] : []);
@@ -1492,6 +1666,13 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
     } else if (buyerFiles.length === 1) {
         fileInfoParts.push(`Buyer: ${buyerFiles[0]}`);
         titleInfoParts.push(`Buyer: ${buyerFiles[0]}`);
+    }
+    if (sqqqFiles.length > 1) {
+        fileInfoParts.push(`SQQQ: ${sqqqFiles.length} files (latest: ${sqqqFiles[0]})`);
+        titleInfoParts.push(`SQQQ Buyer (${sqqqFiles.length}):\n${sqqqFiles.join('\n')}`);
+    } else if (sqqqFiles.length === 1) {
+        fileInfoParts.push(`SQQQ: ${sqqqFiles[0]}`);
+        titleInfoParts.push(`SQQQ Buyer: ${sqqqFiles[0]}`);
     }
     if (sellerFiles.length > 1) {
         fileInfoParts.push(`Seller: ${sellerFiles.length} files (latest: ${sellerFiles[0]})`);
@@ -1522,6 +1703,7 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
             total_matched: totalMatched,
             all: countAllSide,
             buy: countBuySide,
+            sqqq: countSqqqSide,
             sell: countSellSide,
             qualified: countQualified,
             rejected: countRejected,
@@ -1529,6 +1711,7 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
         },
         source_files: {
             buyer_log_files: buyerFiles,
+            sqqq_buyer_log_files: sqqqFiles,
             seller_log_files: sellerFiles,
         },
     };
@@ -1545,10 +1728,16 @@ function renderOptionLogsPanel(preserveInputFocus = false, resetScroll = false) 
         fileSubtitle.title = titleInfoParts.join('\n\n') || subTxt;
     }
 
+    const sqqqStreamBtnCls = optionLogStreamFilter === 'SQQQ'
+        ? 'px-2.5 py-1 rounded-md bg-violet-600 text-white font-semibold'
+        : 'px-2.5 py-1 rounded-md text-slate-400 hover:text-white';
     const filterPillsHtml = `
         <div class="inline-flex rounded-lg bg-slate-950 p-0.5 border border-slate-800">
             <button type="button" onclick="setOptionLogStreamFilter('all')" class="${streamBtnCls('all')}">All (${countAllSide.toLocaleString()})</button>
             <button type="button" onclick="setOptionLogStreamFilter('BUY')" class="${streamBtnCls('BUY')}">Buy (${countBuySide.toLocaleString()})</button>
+            ${(typeof SQQQ_BUYER_ENABLED !== 'undefined' && SQQQ_BUYER_ENABLED) || countSqqqSide > 0
+                ? `<button type="button" onclick="setOptionLogStreamFilter('SQQQ')" class="${sqqqStreamBtnCls}" title="Filter evaluations logged by SQQQ Buyer">SQQQ Buyer (${countSqqqSide.toLocaleString()})</button>`
+                : ''}
             <button type="button" onclick="setOptionLogStreamFilter('SELL')" class="${streamBtnCls('SELL')}">Sell (${countSellSide.toLocaleString()})</button>
         </div>
         <div class="inline-flex rounded-lg bg-slate-950 p-0.5 border border-slate-800">
@@ -1992,16 +2181,12 @@ function renderContractWorkspaceLedger() {
     if (body.dataset.lastHtml !== tableHtml) {
         const prevLeft = body.scrollLeft || 0;
         const prevTop = body.scrollTop || 0;
+        suppressActionMenuScrollClose(120);
         body.innerHTML = tableHtml;
         body.dataset.lastHtml = tableHtml;
         if (body.scrollLeft !== prevLeft) body.scrollLeft = prevLeft;
         if (body.scrollTop !== prevTop) body.scrollTop = prevTop;
-        if (typeof _openActionMenuId === 'string' && _openActionMenuId && typeof _positionFloatingActionMenu === 'function') {
-            const openMenu = document.getElementById(_openActionMenuId);
-            if (openMenu && body.contains(openMenu)) {
-                _positionFloatingActionMenu(openMenu);
-            }
-        }
+        syncOpenFloatingActionMenuAfterRender(body);
     }
 }
 
@@ -2194,7 +2379,12 @@ function renderOptionDrilldown() {
 
     const getKey = (c) => isBuyer ? c.contract : c.trade_id;
     let activeKey = isBuyer ? selectedBuyerContract : selectedSellerTradeId;
-    let selectedItem = items.find(c => getKey(c) === activeKey) || items[0];
+    const activeKeyNorm = String(activeKey || '').trim().toUpperCase();
+    let selectedItem = items.find(c => getKey(c) === activeKey)
+        || (isBuyer && activeKeyNorm
+            ? items.find(c => String(c.underlying || '').trim().toUpperCase() === activeKeyNorm)
+            : null)
+        || items[0];
     activeKey = getKey(selectedItem);
     if (isBuyer) selectedBuyerContract = activeKey;
     else selectedSellerTradeId = activeKey;
@@ -2242,13 +2432,19 @@ function renderOptionDrilldown() {
             ? (isBuyer ? 'border-cyan-300 bg-cyan-950/35 shadow-[0_0_0_1px_rgba(103,232,249,0.7),0_0_18px_rgba(34,211,238,0.28)]' : 'border-amber-300 bg-amber-950/35 shadow-[0_0_0_1px_rgba(252,211,77,0.7),0_0_18px_rgba(245,158,11,0.28)]')
             : 'border-slate-700/80 bg-slate-950/60 hover:border-slate-600';
         const spec = c.strike ? `${c.underlying} $${Number(c.strike).toFixed(c.strike % 1 === 0 ? 0 : 2)} ${c.right}` : (c.underlying || '');
+        const isSqqqCt = typeof SQQQ_BUYER_ENABLED !== 'undefined'
+            && SQQQ_BUYER_ENABLED
+            && String(c.underlying || '').trim().toUpperCase() === (typeof SQQQ_BUYER_PURCHASE_SYMBOL !== 'undefined' ? SQQQ_BUYER_PURCHASE_SYMBOL : 'SQQQ');
+        const sqqqBadge = isSqqqCt
+            ? `<span class="ml-1.5 px-1 py-0.2 rounded bg-violet-500/20 text-violet-300 border border-violet-500/40 text-[8.5px] font-bold">SQQQ</span>`
+            : '';
         const pts = c.history || [];
 
         return `
             <div role="button" tabindex="0" onclick="selectOptionContractItem('${escSvg(k)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectOptionContractItem('${escSvg(k)}');}" class="w-full text-left p-2.5 rounded-xl border transition cursor-pointer ${borderCls} space-y-1.5">
                 <div class="flex items-start justify-between gap-2">
                     <div class="min-w-0">
-                        <div class="mono text-[11px] font-bold text-white truncate">${escSvg(c.contract)}</div>
+                        <div class="mono text-[11px] font-bold text-white truncate flex items-center">${escSvg(c.contract)}${sqqqBadge}</div>
                         <div class="text-[10px] text-slate-400 mono truncate">${escSvg(spec)} · x${c.qty} ${c.expiry ? '· ' + escSvg(c.expiry) : ''}</div>
                     </div>
                     ${buildMiniSparklineSvg(pts, pos)}

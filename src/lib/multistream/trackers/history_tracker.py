@@ -2537,11 +2537,21 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                 if trade_id_override
                 else (str(order_id) if order_id else f"{sym}@{sold_dt.isoformat()}")
             )
-            if not base_fast_history and trade_id in self._closed_ids:
+            if not base_fast_history and self.closed_contracts:
                 for prev_rec in self.closed_contracts:
-                    if prev_rec.get("trade_id") == trade_id and prev_rec.get("fast_history"):
-                        base_fast_history = list(prev_rec.get("fast_history") or [])
-                        break
+                    if prev_rec.get("fast_history"):
+                        same_tid = (
+                            trade_id in self._closed_ids
+                            and prev_rec.get("trade_id") == trade_id
+                        )
+                        same_close = False
+                        if not same_tid and str(prev_rec.get("contract") or "").upper() == sym:
+                            prev_sdt = _opt_parse_utc(prev_rec.get("sold_at_utc"))
+                            if prev_sdt is not None and abs((prev_sdt - sold_dt).total_seconds()) <= 90.0:
+                                same_close = True
+                        if same_tid or same_close:
+                            base_fast_history = list(prev_rec.get("fast_history") or [])
+                            break
 
             live_stk = self._lookup_live_stock_price(eff_und, sold_dt)
             stk_by_min = {minute_utc(sold_dt): live_stk} if live_stk is not None else {}
@@ -3075,7 +3085,52 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
         started = getattr(coord, "started_at", None) if coord is not None else None
         return as_utc(started or getattr(self, "_started_at", None) or datetime.now(UTC))
 
-    def _compute_order_counts(self, target_date_et=None):
+    @staticmethod
+    def _extract_underlying(contract=None, underlying=None):
+        und_u = str(underlying or "").strip().upper()
+        if und_u:
+            return und_u
+        con_u = str(contract or "").strip().upper()
+        if not con_u:
+            return None
+        parsed = _parse_occ_contract(con_u)
+        if parsed and parsed[0]:
+            return str(parsed[0]).strip().upper()
+        m = re.match(r"^([A-Z]{1,6})\d{6}[CP]\d{8}$", con_u)
+        return m.group(1) if m else None
+
+    @classmethod
+    def _matches_symbol_filter(
+        cls,
+        contract=None,
+        underlying=None,
+        include_symbols=None,
+        exclude_symbols=None,
+    ):
+        if include_symbols is None and exclude_symbols is None:
+            return True
+        und = cls._extract_underlying(contract=contract, underlying=underlying)
+        if include_symbols is not None:
+            inc = {
+                str(s or "").strip().upper()
+                for s in include_symbols
+                if str(s or "").strip()
+            }
+            if not und or und not in inc:
+                return False
+        if exclude_symbols is not None:
+            exc = {
+                str(s or "").strip().upper()
+                for s in exclude_symbols
+                if str(s or "").strip()
+            }
+            if und and und in exc:
+                return False
+        return True
+
+    def _compute_order_counts(
+        self, target_date_et=None, include_symbols=None, exclude_symbols=None
+    ):
         """Return deduplicated executed buy/sell order counts (all-time or filtered to one US/Eastern date)."""
         buy_keys, buy_cm = set(), set()
         sell_keys, sell_cm = set(), set()
@@ -3107,6 +3162,13 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
         for fo in self.filled_orders_history:
             if not isinstance(fo, dict) or fo.get("dry_run"):
                 continue
+            if not self._matches_symbol_filter(
+                fo.get("contract"),
+                fo.get("underlying") or fo.get("symbol"),
+                include_symbols=include_symbols,
+                exclude_symbols=exclude_symbols,
+            ):
+                continue
             side = str(fo.get("side") or "").lower()
             ts_raw = fo.get("minute_utc") or fo.get("executed_at_utc") or fo.get("filled_at_utc")
             if side == "buy":
@@ -3116,6 +3178,13 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
 
         for c in self.open_contracts.values():
             if not isinstance(c, dict) or c.get("dry_run"):
+                continue
+            if not self._matches_symbol_filter(
+                c.get("contract"),
+                c.get("underlying"),
+                include_symbols=include_symbols,
+                exclude_symbols=exclude_symbols,
+            ):
                 continue
             _add(
                 buy_keys,
@@ -3127,6 +3196,13 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
 
         for c in self.closed_contracts:
             if not isinstance(c, dict) or c.get("dry_run"):
+                continue
+            if not self._matches_symbol_filter(
+                c.get("contract"),
+                c.get("underlying"),
+                include_symbols=include_symbols,
+                exclude_symbols=exclude_symbols,
+            ):
                 continue
             if c.get("buy_order_id") or c.get("purchased_at_utc"):
                 _add(
@@ -3147,9 +3223,16 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
 
         coord = getattr(self, "_coordinator", None)
         if coord is not None:
-            for ev_list in (getattr(coord, "option_buy_events", {}) or {}).values():
+            for sym_k, ev_list in (getattr(coord, "option_buy_events", {}) or {}).items():
                 for ev in ev_list or ():
                     if isinstance(ev, dict) and not ev.get("dry_run"):
+                        if not self._matches_symbol_filter(
+                            ev.get("contract"),
+                            ev.get("underlying") or ev.get("symbol") or sym_k,
+                            include_symbols=include_symbols,
+                            exclude_symbols=exclude_symbols,
+                        ):
+                            continue
                         _add(
                             buy_keys,
                             buy_cm,
@@ -3157,9 +3240,16 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                             ev.get("contract"),
                             ev.get("minute_utc") or ev.get("executed_at_utc"),
                         )
-            for ev_list in (getattr(coord, "option_sell_events", {}) or {}).values():
+            for sym_k, ev_list in (getattr(coord, "option_sell_events", {}) or {}).items():
                 for ev in ev_list or ():
                     if isinstance(ev, dict) and not ev.get("dry_run"):
+                        if not self._matches_symbol_filter(
+                            ev.get("contract"),
+                            ev.get("underlying") or ev.get("symbol") or sym_k,
+                            include_symbols=include_symbols,
+                            exclude_symbols=exclude_symbols,
+                        ):
+                            continue
                         _add(
                             sell_keys,
                             sell_cm,
@@ -3170,13 +3260,27 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
 
         return len(buy_keys), len(sell_keys)
 
-    def _compute_overall_order_counts(self):
+    def _compute_overall_order_counts(self, include_symbols=None, exclude_symbols=None):
         """Return deduplicated total executed buy/sell order counts across history + live session."""
-        return self._compute_order_counts(target_date_et=None)
+        return self._compute_order_counts(
+            target_date_et=None,
+            include_symbols=include_symbols,
+            exclude_symbols=exclude_symbols,
+        )
 
-    def get_buyer_summary(self):
+    def get_buyer_summary(self, include_symbols=None, exclude_symbols=None):
         with self._lock:
-            items = list(self.open_contracts.values())
+            items = [
+                c
+                for c in self.open_contracts.values()
+                if isinstance(c, dict)
+                and self._matches_symbol_filter(
+                    c.get("contract"),
+                    c.get("underlying"),
+                    include_symbols=include_symbols,
+                    exclude_symbols=exclude_symbols,
+                )
+            ]
             total_cost = round(
                 sum(_opt_safe_float(c.get("cost_basis"), 0.0) or 0.0 for c in items), 2
             )
@@ -3190,17 +3294,31 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
             total_pct = (
                 round((total_pnl / total_cost) * 100.0, 2) if total_cost > 0 else 0.0
             )
-            overall_buys, _ = self._compute_overall_order_counts()
+            overall_buys, _ = self._compute_overall_order_counts(
+                include_symbols=include_symbols,
+                exclude_symbols=exclude_symbols,
+            )
             et_today = datetime.now(MARKET_TZ).date()
-            today_buys, _ = self._compute_order_counts(target_date_et=et_today)
+            today_buys, _ = self._compute_order_counts(
+                target_date_et=et_today,
+                include_symbols=include_symbols,
+                exclude_symbols=exclude_symbols,
+            )
             run_start = self._run_start_dt()
             live_buy_contracts = set()
             today_buy_contracts = set()
             coord = getattr(self, "_coordinator", None)
             if coord is not None:
-                for ev_list in (getattr(coord, "option_buy_events", {}) or {}).values():
+                for sym_k, ev_list in (getattr(coord, "option_buy_events", {}) or {}).items():
                     for ev in ev_list or ():
                         if isinstance(ev, dict) and not ev.get("dry_run") and ev.get("contract"):
+                            if not self._matches_symbol_filter(
+                                ev.get("contract"),
+                                ev.get("underlying") or ev.get("symbol") or sym_k,
+                                include_symbols=include_symbols,
+                                exclude_symbols=exclude_symbols,
+                            ):
+                                continue
                             con_u = str(ev.get("contract")).strip().upper()
                             ev_dt = _opt_parse_utc(ev.get("executed_at_utc") or ev.get("minute_utc"))
                             if ev_dt is not None and ev_dt >= run_start:
@@ -3282,6 +3400,13 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     )
             for c in self.closed_contracts:
                 if isinstance(c, dict) and not c.get("dry_run"):
+                    if not self._matches_symbol_filter(
+                        c.get("contract"),
+                        c.get("underlying"),
+                        include_symbols=include_symbols,
+                        exclude_symbols=exclude_symbols,
+                    ):
+                        continue
                     _consider_buy(
                         c.get("contract"),
                         c.get("purchased_at_utc"),
@@ -3294,6 +3419,13 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     and str(fo.get("side") or "").strip().lower() == "buy"
                     and fo.get("contract")
                 ):
+                    if not self._matches_symbol_filter(
+                        fo.get("contract"),
+                        fo.get("underlying") or fo.get("symbol"),
+                        include_symbols=include_symbols,
+                        exclude_symbols=exclude_symbols,
+                    ):
+                        continue
                     _consider_buy(
                         fo.get("contract"),
                         fo.get("executed_at_utc") or fo.get("filled_at_utc") or fo.get("minute_utc"),
