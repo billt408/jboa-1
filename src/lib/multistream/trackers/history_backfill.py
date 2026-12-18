@@ -1044,6 +1044,7 @@ class OptionHistoryBackfillMixin:
 
             filled_orders = []
             canceled_orders = []
+            open_orders = []
             dedup_oids = set()
             for o in orders:
                 oid = str(_ord_get(o, "id", "") or "")
@@ -1070,6 +1071,10 @@ class OptionHistoryBackfillMixin:
                     _opt_safe_float(_ord_get(o, "filled_avg_price", None), 0.0) or 0.0
                 )
                 o_qty = _opt_safe_float(_ord_get(o, "qty", None), 0.0) or 0.0
+                sub_at = (
+                    _opt_parse_utc(_ord_get(o, "submitted_at", None))
+                    or _opt_parse_utc(_ord_get(o, "created_at", None))
+                )
                 if st_val in {"canceled", "cancelled", "expired", "rejected"} and (
                     f_qty <= 1e-9 or (o_qty > f_qty + 1e-9)
                 ):
@@ -1078,10 +1083,10 @@ class OptionHistoryBackfillMixin:
                         or _opt_parse_utc(_ord_get(o, "expired_at", None))
                         or _opt_parse_utc(_ord_get(o, "failed_at", None))
                         or _opt_parse_utc(_ord_get(o, "updated_at", None))
-                        or _opt_parse_utc(_ord_get(o, "submitted_at", None))
-                        or _opt_parse_utc(_ord_get(o, "created_at", None))
+                        or sub_at
                     )
                     if c_at is not None:
+                        eff_sub = sub_at or c_at
                         rem_q = max(1.0, o_qty - f_qty) if o_qty > f_qty else (o_qty or 1.0)
                         canceled_orders.append(
                             {
@@ -1100,11 +1105,52 @@ class OptionHistoryBackfillMixin:
                                     else round(f_qty, 4)
                                 ),
                                 "partial_fill": bool(f_qty > 1e-9),
+                                "submitted_at_utc": eff_sub.isoformat(),
                                 "executed_at_utc": c_at.isoformat(),
                                 "canceled_at_utc": c_at.isoformat(),
                                 "minute_utc": minute_utc(c_at).isoformat(),
                                 "reason": f"broker_{st_val}",
                                 "status": st_val,
+                                "dry_run": False,
+                            }
+                        )
+                elif st_val in {
+                    "new",
+                    "accepted",
+                    "pending_new",
+                    "accepted_for_bidding",
+                    "held",
+                    "stopped",
+                    "partially_filled",
+                    "open",
+                    "live",
+                    "routed",
+                } and (f_qty <= 1e-9 or (o_qty > f_qty + 1e-9)):
+                    o_dt = sub_at or _opt_parse_utc(_ord_get(o, "updated_at", None))
+                    if o_dt is not None:
+                        eff_oq = o_qty if o_qty > 0 else max(1.0, f_qty)
+                        open_orders.append(
+                            {
+                                "order_id": oid or None,
+                                "symbol": _parse_occ_contract(sym)[1] or sym,
+                                "contract": sym,
+                                "side": side_val,
+                                "qty": (
+                                    int(round(eff_oq))
+                                    if abs(eff_oq - round(eff_oq)) < 1e-6
+                                    else round(eff_oq, 4)
+                                ),
+                                "filled_qty": (
+                                    int(round(f_qty))
+                                    if abs(f_qty - round(f_qty)) < 1e-6
+                                    else round(f_qty, 4)
+                                ),
+                                "submitted_at_utc": o_dt.isoformat(),
+                                "executed_at_utc": o_dt.isoformat(),
+                                "minute_utc": minute_utc(o_dt).isoformat(),
+                                "reason": f"open_order_{st_val}",
+                                "status": st_val,
+                                "submitted_only": True,
                                 "dry_run": False,
                             }
                         )
@@ -1195,8 +1241,12 @@ class OptionHistoryBackfillMixin:
 
             filled_orders.sort(key=lambda item: item["filled_at"])
             canceled_orders.sort(key=lambda item: str(item.get("canceled_at_utc") or ""))
+            open_orders.sort(key=lambda item: str(item.get("submitted_at_utc") or ""))
+            order_page_merge_min = 190 if isinstance(client, TastytradeClient) else 490
 
             with self._lock:
+                if orders_fetch_ok:
+                    self.open_orders_history = open_orders[-500:]
                 if orders_fetch_ok or fill_activities_ok:
                     fetched_filled = [
                         {
@@ -1216,7 +1266,7 @@ class OptionHistoryBackfillMixin:
                         }
                         for fo in filled_orders
                     ]
-                    if len(orders) >= 490 and self.filled_orders_history:
+                    if len(orders) >= order_page_merge_min and self.filled_orders_history:
                         merged_orders = {}
                         for prev_fo in self.filled_orders_history:
                             if not isinstance(prev_fo, dict):
@@ -1248,6 +1298,9 @@ class OptionHistoryBackfillMixin:
                     merged_cancels[ck] = prev_c
                 for cur_c in canceled_orders:
                     ck = str(cur_c.get("order_id") or f"{cur_c.get('contract')}:{cur_c.get('side')}:{cur_c.get('minute_utc')}")
+                    prev_rec = merged_cancels.get(ck)
+                    if isinstance(prev_rec, dict) and not cur_c.get("submitted_at_utc") and prev_rec.get("submitted_at_utc"):
+                        cur_c["submitted_at_utc"] = prev_rec.get("submitted_at_utc")
                     merged_cancels[ck] = cur_c
                     if cur_c.get("order_id") and not cur_c.get("partial_fill"):
                         self._canceled_order_ids.add(str(cur_c["order_id"]))
@@ -1778,6 +1831,14 @@ class OptionHistoryBackfillMixin:
                                 )
                             )
                             existing_closed = existing_by_tid.get(trade_id)
+                            if existing_closed is None:
+                                for cand_closed in self.closed_contracts:
+                                    if str(cand_closed.get("contract") or "").upper() != sym:
+                                        continue
+                                    cand_sdt = _opt_parse_utc(cand_closed.get("sold_at_utc"))
+                                    if cand_sdt is not None and abs((cand_sdt - s_dt).total_seconds()) <= 90.0:
+                                        existing_closed = cand_closed
+                                        break
                             existing_hist = (
                                 existing_closed.get("history") if existing_closed else []
                             )
@@ -1900,7 +1961,7 @@ class OptionHistoryBackfillMixin:
 
                         # Preserve restored/live closed trades not present in the latest broker order page
                         run_start = self._run_start_dt()
-                        preserve_older = len(orders) >= 490
+                        preserve_older = len(orders) >= order_page_merge_min
                         for prev_closed in self.closed_contracts:
                             prev_tid = str(prev_closed.get("trade_id") or "")
                             if not prev_tid or prev_tid in rebuilt_ids:

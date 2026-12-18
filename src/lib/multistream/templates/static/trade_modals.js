@@ -5,11 +5,45 @@
 // OPTION BUYER / SELLER CONTRACT DRILL-DOWN & MINUTE-BY-MINUTE P/L CHART
 // =========================================================================================
 let optionDrilldownMode = 'buyer'; // 'buyer' | 'seller'
+let optionDrilldownScope = 'all'; // 'all' | 'sqqq'
 let selectedBuyerContract = null;
 let selectedSellerTradeId = null;
 let latestOptionHistory = null;
 let latestOptionSellerStatus = null;
 let latestOptionLogs = null;
+
+function _getSqqqPurchaseSymbol() {
+    const cfgSym = (typeof window !== 'undefined' && window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol)
+        ? String(window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol).trim().toUpperCase()
+        : '';
+    if (cfgSym) return cfgSym;
+    if (typeof SQQQ_BUYER_PURCHASE_SYMBOL !== 'undefined' && SQQQ_BUYER_PURCHASE_SYMBOL) {
+        return String(SQQQ_BUYER_PURCHASE_SYMBOL).trim().toUpperCase() || 'SQQQ';
+    }
+    return 'SQQQ';
+}
+
+function _isSqqqContract(item) {
+    if (!item || typeof item !== 'object') return false;
+    const sqqqSym = _getSqqqPurchaseSymbol();
+    const und = String(item.underlying || '').trim().toUpperCase();
+    if (und) return und === sqqqSym;
+    const con = String(item.contract || '').trim().toUpperCase();
+    return con === sqqqSym || con.startsWith(sqqqSym);
+}
+
+function _getFilteredDrilldownLists(data) {
+    const rawOpen = (data && Array.isArray(data.open_contracts)) ? data.open_contracts : [];
+    const rawClosed = (data && Array.isArray(data.closed_contracts)) ? data.closed_contracts : [];
+    if (optionDrilldownScope === 'sqqq') {
+        return {
+            openList: rawOpen.filter(_isSqqqContract),
+            closedList: rawClosed.filter(_isSqqqContract),
+            isSqqqScope: true,
+        };
+    }
+    return { openList: rawOpen, closedList: rawClosed, isSqqqScope: false };
+}
 
 function _normalizeDynMode(mode) {
     const m = String(mode || 'off').trim().toLowerCase();
@@ -321,7 +355,73 @@ function _applyOptionDrilldownHeaderShell(isBuyer) {
     const tabSeller = document.getElementById('tabOptSeller');
     const modalDot = document.getElementById('optModalDot');
     const modalTitle = document.getElementById('optModalTitle');
+    const modalSub = document.getElementById('optModalSubtitle');
     const listHeaderLabel = document.getElementById('optListHeaderLabel');
+    const scopeToggleBtn = document.getElementById('btnOptSqqqScopeToggle');
+    const headerVizSqqqBtn = document.getElementById('btnOptHeaderVisualizeSqqq');
+    const sqqqMenuBtn = document.getElementById('btnOptDrilldownVisualizeSqqq');
+    const exitMapMenuBtn = document.getElementById('btnOptDrilldownExitMap');
+    const menuEl = document.getElementById('optHeaderActionsMenu');
+    const isSqqqScope = optionDrilldownScope === 'sqqq';
+    const sqqqSym = _getSqqqPurchaseSymbol();
+    const sqqqTrackSym = (typeof window !== 'undefined' && window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerTrackingSymbol)
+        ? String(window.__DASHBOARD_CONFIG__.sqqqBuyerTrackingSymbol).trim().toUpperCase()
+        : (typeof SQQQ_BUYER_TRACKING_SYMBOL !== 'undefined' ? String(SQQQ_BUYER_TRACKING_SYMBOL || 'QQQ').trim().toUpperCase() : 'QQQ');
+
+    if (scopeToggleBtn) {
+        if (isSqqqScope) {
+            scopeToggleBtn.classList.remove('hidden');
+            scopeToggleBtn.textContent = `${sqqqSym} Only · Show All`;
+            scopeToggleBtn.title = `Currently showing ${sqqqSym} Buyer contracts only. Click to show all symbols.`;
+        } else {
+            scopeToggleBtn.classList.add('hidden');
+        }
+    }
+    if (headerVizSqqqBtn) {
+        if (isSqqqScope) {
+            headerVizSqqqBtn.classList.remove('hidden');
+            headerVizSqqqBtn.classList.add('inline-flex');
+        } else {
+            headerVizSqqqBtn.classList.add('hidden');
+            headerVizSqqqBtn.classList.remove('inline-flex');
+        }
+    }
+    if (exitMapMenuBtn) {
+        if (isSqqqScope) {
+            exitMapMenuBtn.classList.add('hidden');
+        } else {
+            exitMapMenuBtn.classList.remove('hidden');
+        }
+    }
+    if (sqqqMenuBtn) {
+        if (isSqqqScope) {
+            sqqqMenuBtn.classList.remove('hidden');
+            if (menuEl && menuEl.firstElementChild !== sqqqMenuBtn) {
+                menuEl.insertBefore(sqqqMenuBtn, menuEl.firstElementChild);
+            }
+        } else {
+            sqqqMenuBtn.classList.add('hidden');
+        }
+    }
+
+    if (isSqqqScope) {
+        if (isBuyer) {
+            if (tabBuyer) tabBuyer.className = 'px-2.5 py-1 rounded-md transition bg-violet-600 text-white';
+            if (tabSeller) tabSeller.className = 'px-2.5 py-1 rounded-md transition text-slate-400 hover:text-white';
+            if (modalTitle) modalTitle.textContent = `${sqqqSym} Buyer (1m Sync) — Open Contracts`;
+            if (listHeaderLabel) listHeaderLabel.textContent = `Select Open ${sqqqSym} Contract`;
+        } else {
+            if (tabSeller) tabSeller.className = 'px-2.5 py-1 rounded-md transition bg-violet-600 text-white';
+            if (tabBuyer) tabBuyer.className = 'px-2.5 py-1 rounded-md transition text-slate-400 hover:text-white';
+            if (modalTitle) modalTitle.textContent = `${sqqqSym} Buyer (1m Sync) — Closed Contracts`;
+            if (listHeaderLabel) listHeaderLabel.textContent = `Select Closed ${sqqqSym} Contract`;
+        }
+        if (modalDot) modalDot.className = 'w-2.5 h-2.5 rounded-full bg-violet-400';
+        if (modalSub) modalSub.textContent = `${sqqqSym} contract valuation (inverse ${sqqqTrackSym} < 0 · ignores open gate), price history, and P/L ($ & %)`;
+        return;
+    }
+
+    if (modalSub) modalSub.textContent = 'Minute-by-minute contract valuation, price history, and P/L ($ & %)';
     if (isBuyer) {
         if (tabBuyer) tabBuyer.className = 'px-2.5 py-1 rounded-md transition bg-cyan-600 text-white';
         if (tabSeller) tabSeller.className = 'px-2.5 py-1 rounded-md transition text-slate-400 hover:text-white';
@@ -337,25 +437,47 @@ function _applyOptionDrilldownHeaderShell(isBuyer) {
     }
 }
 
-async function openOptionDrilldown(mode = 'buyer', focusContract = null) {
-    const nextMode = mode === 'seller' ? 'seller' : 'buyer';
+function toggleOptionDrilldownScope(nextScope = null) {
+    const resolved = nextScope === 'sqqq' || nextScope === 'all'
+        ? nextScope
+        : (optionDrilldownScope === 'sqqq' ? 'all' : 'sqqq');
+    if (resolved !== optionDrilldownScope) {
+        optionDrilldownScope = resolved;
+        resetOptPanView();
+        if (latestOptionHistory) {
+            renderOptionDrilldown();
+        } else {
+            _applyOptionDrilldownHeaderShell(optionDrilldownMode === 'buyer');
+        }
+    }
+}
+
+async function openOptionDrilldown(mode = 'buyer', focusContract = null, opts = null) {
+    const modeStr = String(mode || 'buyer').trim().toLowerCase();
+    const isSqqqMode = modeStr === 'sqqq_buyer' || modeStr === 'sqqq'
+        || Boolean(opts && (opts.sqqqOnly || opts.scope === 'sqqq'));
+    const nextMode = (modeStr === 'seller' || (opts && opts.subMode === 'seller')) ? 'seller' : 'buyer';
+    const nextScope = isSqqqMode ? 'sqqq' : 'all';
+    const resolvedFocus = focusContract || (isSqqqMode ? _getSqqqPurchaseSymbol() : null);
+
     if (window._optPanState) {
         if (window._optPanState.dragState) window._optPanState.dragState.active = false;
         window._optPanState.rangeDragging = false;
     }
-    const modeChanged = optionDrilldownMode !== nextMode;
-    const focusChanged = Boolean(focusContract) && (
-        (nextMode === 'buyer' && selectedBuyerContract !== String(focusContract))
-        || (nextMode === 'seller' && selectedSellerTradeId !== String(focusContract))
+    const modeChanged = optionDrilldownMode !== nextMode || optionDrilldownScope !== nextScope;
+    const focusChanged = Boolean(resolvedFocus) && (
+        (nextMode === 'buyer' && selectedBuyerContract !== String(resolvedFocus))
+        || (nextMode === 'seller' && selectedSellerTradeId !== String(resolvedFocus))
     );
     if (modeChanged || focusChanged) {
-        resetOptPanView(focusContract ? `${nextMode}:${focusContract}` : null);
+        resetOptPanView(resolvedFocus ? `${nextScope}:${nextMode}:${resolvedFocus}` : null);
     }
     optionDrilldownMode = nextMode;
-    if (focusContract && nextMode === 'buyer') {
-        selectedBuyerContract = String(focusContract);
-    } else if (focusContract && nextMode === 'seller') {
-        selectedSellerTradeId = String(focusContract);
+    optionDrilldownScope = nextScope;
+    if (resolvedFocus && nextMode === 'buyer') {
+        selectedBuyerContract = String(resolvedFocus);
+    } else if (resolvedFocus && nextMode === 'seller') {
+        selectedSellerTradeId = String(resolvedFocus);
     }
     const modal = document.getElementById('optionDrilldownModal');
     if (modal) modal.classList.remove('hidden');
@@ -367,12 +489,13 @@ async function openOptionDrilldown(mode = 'buyer', focusContract = null) {
         _applyOptionDrilldownHeaderShell(isBuyer);
         const listEl = document.getElementById('optContractList');
         const detailEl = document.getElementById('optContractDetailPane');
+        const sqqqLabel = isSqqqMode ? `${_getSqqqPurchaseSymbol()} ` : '';
         if (listEl) {
-            listEl.innerHTML = `<div class="text-xs text-center py-8 temp-info-blink">Loading ${isBuyer ? 'open' : 'closed'} contracts...</div>`;
+            listEl.innerHTML = `<div class="text-xs text-center py-8 temp-info-blink">Loading ${isBuyer ? 'open' : 'closed'} ${escSvg(sqqqLabel)}contracts...</div>`;
             delete listEl.dataset.lastHtml;
         }
         if (detailEl) {
-            detailEl.innerHTML = `<div class="text-xs text-center py-12 temp-info-blink">Fetching ${isBuyer ? 'open position' : 'closed trade'} history from broker tracker...</div>`;
+            detailEl.innerHTML = `<div class="text-xs text-center py-12 temp-info-blink">Fetching ${isBuyer ? 'open' : 'closed'} ${escSvg(sqqqLabel)}trade history from broker tracker...</div>`;
             delete detailEl.dataset.lastHtml;
         }
     }
@@ -778,7 +901,8 @@ let _optLogDetailsReqSeq = 0;
 function _getSelectedDrilldownContract() {
     const data = latestOptionHistory || { open_contracts: [], closed_contracts: [] };
     const isBuyer = optionDrilldownMode === 'buyer';
-    const items = isBuyer ? (data.open_contracts || []) : (data.closed_contracts || []);
+    const { openList, closedList } = _getFilteredDrilldownLists(data);
+    const items = isBuyer ? openList : closedList;
     const getKey = (c) => isBuyer ? c.contract : c.trade_id;
     const activeKey = isBuyer ? selectedBuyerContract : selectedSellerTradeId;
     return {
@@ -1092,9 +1216,13 @@ function renderOptionLogDetailsPanel() {
 
 function openOptionLogsFromDrilldown() {
     const { selectedItem } = _getSelectedDrilldownContract();
-    const sym = selectedItem ? String(selectedItem.underlying || selectedItem.contract || '').trim().toUpperCase() : '';
+    const isSqqqScope = optionDrilldownScope === 'sqqq';
+    const sym = selectedItem
+        ? String(selectedItem.underlying || selectedItem.contract || '').trim().toUpperCase()
+        : (isSqqqScope ? _getSqqqPurchaseSymbol() : '');
     const buyRaw = selectedItem ? (selectedItem.purchased_at_utc || selectedItem.purchased_minute_utc || '') : '';
     const buyMs = buyRaw ? Date.parse(buyRaw) : NaN;
+    const streamFilter = isSqqqScope ? 'SQQQ' : 'all';
     if (Number.isFinite(buyMs) && buyMs > 0) {
         const WINDOW_BEFORE_MS = 5 * 60 * 1000;
         const WINDOW_AFTER_MS = 5 * 60 * 1000;
@@ -1102,6 +1230,7 @@ function openOptionLogsFromDrilldown() {
             startFilter: _formatEpochMsToLocalDateTimeInput(buyMs - WINDOW_BEFORE_MS),
             stopFilter: _formatEpochMsToLocalDateTimeInput(buyMs + WINDOW_AFTER_MS),
             focusEpochMs: buyMs,
+            streamFilter,
             resetFilters: true,
             fromDrilldown: true,
         });
@@ -1110,6 +1239,7 @@ function openOptionLogsFromDrilldown() {
             startFilter: '',
             stopFilter: '',
             focusEpochMs: null,
+            streamFilter,
             resetFilters: true,
             fromDrilldown: true,
         });
@@ -1125,6 +1255,9 @@ async function openOptionLogsPanel(symbolFilter = '', opts = null) {
         if (opts.resetFilters) {
             optionLogStreamFilter = 'all';
             optionLogDecisionFilter = 'all';
+        }
+        if (typeof opts.streamFilter === 'string' && opts.streamFilter.trim()) {
+            optionLogStreamFilter = opts.streamFilter.trim().toUpperCase();
         }
         if (typeof opts.startFilter === 'string') {
             optionLogStartFilter = opts.startFilter.trim();
@@ -2044,6 +2177,10 @@ function _buildContractLedgerInspectDropdown(mode, key, vizFocusKey, menuId) {
     const safeKey = escSvg(key || '');
     const safeVizFocus = escSvg(vizFocusKey || '');
     const safeId = escSvg(menuId || '');
+    const sqqqSym = _getSqqqPurchaseSymbol();
+    const keyUpper = String(key || '').trim().toUpperCase();
+    const isSqqqRow = keyUpper === sqqqSym || keyUpper.startsWith(sqqqSym);
+    const drillMode = isSqqqRow ? 'sqqq_buyer' : safeMode;
     const isOpen = (typeof _openActionMenuId === 'string' && _openActionMenuId === menuId);
     return `
         <div class="relative inline-block text-left shrink-0" data-action-menu-wrap="${safeId}" onclick="event.stopPropagation()">
@@ -2053,7 +2190,7 @@ function _buildContractLedgerInspectDropdown(mode, key, vizFocusKey, menuId) {
                 <span class="text-[10px] text-cyan-300">&#9662;</span>
             </button>
             <div id="${safeId}" data-action-menu data-action-menu-float="true" role="menu" class="${isOpen ? '' : 'hidden '}w-52 rounded-xl bg-slate-950 border border-slate-700/90 shadow-2xl shadow-black/80 py-1.5 z-[120] text-xs text-left">
-                <button type="button" role="menuitem" onclick="event.stopPropagation(); closeAllActionMenus(); openOptionDrilldown('${safeMode}', '${safeKey}')" class="w-full text-left px-3.5 py-2 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer" title="Open Option Chart &amp; minute-by-minute drilldown">
+                <button type="button" role="menuitem" onclick="event.stopPropagation(); closeAllActionMenus(); openOptionDrilldown('${escSvg(drillMode)}', '${safeKey}'${isSqqqRow && safeMode === 'seller' ? ", { sqqqOnly: true, subMode: 'seller' }" : ''})" class="w-full text-left px-3.5 py-2 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer" title="Open Option Chart &amp; minute-by-minute drilldown">
                     <span class="flex items-center gap-2">
                         <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" /></svg>
                         <span>Chart</span>
@@ -2074,6 +2211,13 @@ function _buildContractLedgerInspectDropdown(mode, key, vizFocusKey, menuId) {
                     </span>
                     <span class="text-[10px] mono text-slate-500 shrink-0">Tier 0-5</span>
                 </button>
+                ${isSqqqRow ? `<button type="button" role="menuitem" onclick="event.stopPropagation(); closeAllActionMenus(); if (typeof openVisualizeSqqqModal === 'function') openVisualizeSqqqModal('${escSvg(sqqqSym)}')" class="w-full text-left px-3.5 py-2 text-violet-300 hover:bg-violet-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer" title="Open Realtime Visualize SQQQ Panel ([sqqq_buyer])">
+                    <span class="flex items-center gap-2">
+                        <span class="w-2 h-2 rounded-full bg-violet-400 shrink-0"></span>
+                        <span>Visualize ${escSvg(sqqqSym)}</span>
+                    </span>
+                    <span class="text-[10px] mono text-violet-400 shrink-0">live</span>
+                </button>` : ''}
             </div>
         </div>
     `;
@@ -2239,32 +2383,14 @@ function renderOptionDrilldown() {
         return;
     }
     const data = latestOptionHistory || { open_contracts: [], closed_contracts: [], open_summary: {}, closed_summary: {} };
-    const openList = data.open_contracts || [];
-    const closedList = data.closed_contracts || [];
+    const { openList, closedList, isSqqqScope } = _getFilteredDrilldownLists(data);
     const isBuyer = optionDrilldownMode === 'buyer';
+    const sqqqSym = _getSqqqPurchaseSymbol();
 
     // Header tabs & styling
     document.getElementById('optTabOpenCount').textContent = openList.length;
     document.getElementById('optTabClosedCount').textContent = closedList.length;
-    const tabBuyer = document.getElementById('tabOptBuyer');
-    const tabSeller = document.getElementById('tabOptSeller');
-    const modalDot = document.getElementById('optModalDot');
-    const modalTitle = document.getElementById('optModalTitle');
-    const listHeaderLabel = document.getElementById('optListHeaderLabel');
-
-    if (isBuyer) {
-        tabBuyer.className = 'px-2.5 py-1 rounded-md transition bg-cyan-600 text-white';
-        tabSeller.className = 'px-2.5 py-1 rounded-md transition text-slate-400 hover:text-white';
-        modalDot.className = 'w-2.5 h-2.5 rounded-full bg-indigo-400';
-        modalTitle.textContent = 'Option Buyer (1m Sync) — Open Contracts';
-        listHeaderLabel.textContent = 'Select Open Contract';
-    } else {
-        tabSeller.className = 'px-2.5 py-1 rounded-md transition bg-amber-600 text-white';
-        tabBuyer.className = 'px-2.5 py-1 rounded-md transition text-slate-400 hover:text-white';
-        modalDot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400';
-        modalTitle.textContent = 'Option Seller (1m Sync) — Closed Contracts';
-        listHeaderLabel.textContent = 'Select Closed Contract';
-    }
+    _applyOptionDrilldownHeaderShell(isBuyer);
 
     const provBadge = document.getElementById('optProviderBadge');
     const activeProv = String(data.provider || '').trim().toLowerCase();
@@ -2309,8 +2435,32 @@ function renderOptionDrilldown() {
         }
     }
 
-    // Aggregate Banner
-    const sum = isBuyer ? (data.open_summary || {}) : (data.closed_summary || {});
+    // Aggregate Banner (scoped cleanly to SQQQ when viewing SQQQ Buyer)
+    const items = isBuyer ? openList : closedList;
+    let sum = isBuyer ? (data.open_summary || {}) : (data.closed_summary || {});
+    if (isSqqqScope) {
+        let sCost = 0;
+        let sVal = 0;
+        let sPnlD = 0;
+        let sWins = 0;
+        let sLosses = 0;
+        for (const c of items) {
+            const cb = safeNum(c.cost_basis) ?? 0;
+            const val = safeNum(isBuyer ? c.market_value : c.proceeds) ?? 0;
+            const pd = safeNum(isBuyer ? c.pnl_dollars : c.total_pnl_dollars) ?? (val - cb);
+            sCost += cb;
+            sVal += val;
+            sPnlD += pd;
+            if (!isBuyer) {
+                if (pd >= 0) sWins += 1;
+                else sLosses += 1;
+            }
+        }
+        const sPnlP = sCost > 0 ? (sPnlD / sCost) * 100 : 0;
+        sum = isBuyer
+            ? { open_count: items.length, total_cost_basis: sCost, total_market_value: sVal, total_pnl_dollars: sPnlD, total_pnl_pct: sPnlP }
+            : { closed_count: items.length, total_cost_basis: sCost, total_proceeds: sVal, total_pnl_dollars: sPnlD, total_pnl_pct: sPnlP, win_count: sWins, loss_count: sLosses };
+    }
     const aggCount = isBuyer ? (sum.open_count ?? openList.length) : (sum.closed_count ?? closedList.length);
     const aggCost = safeNum(sum.total_cost_basis) ?? 0;
     const aggVal = safeNum(isBuyer ? sum.total_market_value : sum.total_proceeds) ?? 0;
@@ -2335,7 +2485,6 @@ function renderOptionDrilldown() {
     // Contract List & Selection (preserve vertical & horizontal scroll positions)
     const listEl = document.getElementById('optContractList');
     const detailEl = document.getElementById('optContractDetailPane');
-    const items = isBuyer ? openList : closedList;
     const prevListTop = listEl ? listEl.scrollTop : 0;
     const prevListLeft = listEl ? listEl.scrollLeft : 0;
     const prevDetailTop = detailEl ? detailEl.scrollTop : 0;
@@ -2347,7 +2496,9 @@ function renderOptionDrilldown() {
     if (items.length === 0) {
         const drillLogBtn = document.getElementById('btnOptDrilldownBuySellLog');
         if (drillLogBtn) {
-            drillLogBtn.title = 'View Buy/Sell Log Details (±3 entries around triggering buy/sell)';
+            drillLogBtn.title = isSqqqScope
+                ? `View ${sqqqSym} Buy/Sell Log Details`
+                : 'View Buy/Sell Log Details (±3 entries around triggering buy/sell)';
         }
         const findBestBtn = document.getElementById('btnOptDrilldownFindBest');
         if (findBestBtn) {
@@ -2363,13 +2514,30 @@ function renderOptionDrilldown() {
             }
         }
         const syncLabel = _formatBrokerSyncLabel(activeProv);
+        const scopeTag = isSqqqScope ? `${sqqqSym} ` : '';
+        const buyerOwner = isSqqqScope ? `${sqqqSym} Buyer` : 'Option Buyer';
+        const emptyHelp = isBuyer
+            ? `Open ${escSvg(scopeTag)}option positions or newly placed ${escSvg(buyerOwner)} orders will appear here and track minute by minute.`
+            : (isSqqqScope
+                ? `Completed ${escSvg(sqqqSym)} exits or historical closed ${escSvg(sqqqSym)} orders will appear here.`
+                : 'Completed Option Seller exits or historical closed orders will appear here.');
         listEl.innerHTML = `
-            <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/70 text-center space-y-1.5">
-                <div class="text-xs font-semibold text-slate-300">No ${isBuyer ? 'Open' : 'Closed'} Contracts Found</div>
-                <p class="text-[11px] text-slate-500">${isBuyer ? 'Open option positions or newly placed Option Buyer orders will appear here and track minute by minute.' : 'Completed Option Seller exits or historical closed orders will appear here.'}</p>
+            <div class="p-4 rounded-xl bg-slate-950/60 border ${isSqqqScope ? 'border-violet-500/35' : 'border-slate-800/70'} text-center space-y-1.5">
+                <div class="text-xs font-semibold ${isSqqqScope ? 'text-violet-200' : 'text-slate-300'}">No ${isBuyer ? 'Open' : 'Closed'} ${escSvg(scopeTag)}Contracts Found</div>
+                <p class="text-[11px] text-slate-500">${emptyHelp}</p>
             </div>`;
         delete listEl.dataset.lastHtml;
-        detailEl.innerHTML = `<div class="text-xs text-slate-500 text-center py-12">No ${isBuyer ? 'open' : 'closed'} contracts available to chart. Click "${syncLabel}" if orders were placed outside this session.</div>`;
+        detailEl.innerHTML = isSqqqScope
+            ? `<div class="text-xs text-slate-400 text-center py-12 space-y-3">
+                <div>No ${isBuyer ? 'open' : 'closed'} ${escSvg(sqqqSym)} contracts available to chart. Click "${escSvg(syncLabel)}" if orders were placed outside this session.</div>
+                <div>
+                    <button type="button" onclick="if (typeof openVisualizeSqqqModal === 'function') openVisualizeSqqqModal('${escSvg(sqqqSym)}')" class="px-3 py-1.5 rounded-lg bg-violet-500/20 hover:bg-violet-500/35 text-violet-200 border border-violet-500/45 text-xs font-semibold mono transition cursor-pointer inline-flex items-center gap-2">
+                        <span class="w-2 h-2 rounded-full bg-violet-400 animate-pulse"></span>
+                        <span>Open Realtime Visualize ${escSvg(sqqqSym)} &rarr;</span>
+                    </button>
+                </div>
+            </div>`
+            : `<div class="text-xs text-slate-500 text-center py-12">No ${isBuyer ? 'open' : 'closed'} contracts available to chart. Click "${escSvg(syncLabel)}" if orders were placed outside this session.</div>`;
         delete detailEl.dataset.lastHtml;
         activeOptionHistoryPoints = [];
         window._optChartState = null;
@@ -2610,10 +2778,15 @@ function renderOptionDrilldown() {
                                 <span class="text-[10px] text-cyan-300">&#9662;</span>
                             </button>
                             <div id="optDynCardActionsMenu" data-action-menu role="menu" class="${_openActionMenuId === 'optDynCardActionsMenu' ? '' : 'hidden '}absolute right-0 mt-1.5 w-60 rounded-xl bg-slate-950 border border-slate-700/90 shadow-2xl shadow-black/80 py-1.5 z-[90] text-xs">
-                                <button type="button" role="menuitem" onclick="closeAllActionMenus(); openDynamicExitRulesFromDrilldown()" class="w-full text-left px-3.5 py-2 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition">
-                                    <span>Visualize Trades</span>
-                                    <span class="text-[10px] mono text-slate-500 shrink-0">&rarr;</span>
-                                </button>
+                                ${isSqqqScope
+                                    ? `<button type="button" role="menuitem" onclick="closeAllActionMenus(); if (typeof openVisualizeSqqqModal === 'function') openVisualizeSqqqModal('${escSvg(sqqqSym)}')" class="w-full text-left px-3.5 py-2 text-violet-300 hover:bg-violet-600/20 hover:text-white flex items-center justify-between gap-2 transition">
+                                        <span>Visualize ${escSvg(sqqqSym)}</span>
+                                        <span class="text-[10px] mono text-violet-400 shrink-0">&rarr;</span>
+                                    </button>`
+                                    : `<button type="button" role="menuitem" onclick="closeAllActionMenus(); openDynamicExitRulesFromDrilldown()" class="w-full text-left px-3.5 py-2 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition">
+                                        <span>Visualize Trades</span>
+                                        <span class="text-[10px] mono text-slate-500 shrink-0">&rarr;</span>
+                                    </button>`}
                                 ${FINDBEST_ENABLED ? `<button type="button" role="menuitem" onclick="closeAllActionMenus(); openFindBestFromDrilldown()" class="w-full text-left px-3.5 py-2 text-amber-300 hover:bg-amber-600/20 hover:text-white flex items-center justify-between gap-2 transition">
                                     <span>Inspect in Find Best</span>
                                     <span class="text-[10px] mono text-slate-500 shrink-0">&rarr;</span>
@@ -3557,16 +3730,15 @@ async function openDynamicExitRulesModal(targetKey = null, opts = null) {
 
 function openDynamicExitRulesFromDrilldown() {
     const data = latestOptionHistory || { open_contracts: [], closed_contracts: [] };
+    const { openList, closedList } = _getFilteredDrilldownLists(data);
     if (optionDrilldownMode === 'buyer') {
-        const list = data.open_contracts || [];
-        const sel = list.find((c) => c.contract === selectedBuyerContract) || list[0];
+        const sel = openList.find((c) => c.contract === selectedBuyerContract) || openList[0];
         if (sel && sel.contract) {
             openDynamicExitRulesModal(`open:${sel.contract}`);
             return;
         }
     } else {
-        const list = data.closed_contracts || [];
-        const sel = list.find((c) => c.trade_id === selectedSellerTradeId) || list[0];
+        const sel = closedList.find((c) => c.trade_id === selectedSellerTradeId) || closedList[0];
         if (sel && sel.trade_id) {
             openDynamicExitRulesModal(`closed:${sel.trade_id}`);
             return;

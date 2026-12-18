@@ -116,7 +116,7 @@ on windows to run the container
 
 wsl --install --no-distribution
 winget install RedHat.Podman
-podman machiine init
+podman machine init
 podman machine srart
 sudo groupadd --gid 1001 jboa
 sudo useradd --uid 1001 --gid 1001 --create-home --home-dir /home/jboa --shell /bin/bash jboa

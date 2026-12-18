@@ -67,13 +67,15 @@ function applyCxHover(idx) {
             const hint = st.canPan
                 ? `Hover to inspect · Grab &amp; slide chart to view history (${escSvg(displayTzAbbr)})`
                 : `Flyover cursor over chart to inspect values (${escSvg(displayTzAbbr)})`;
-            const edgeLbl = isHist ? 'Window End' : 'Latest';
+            const isLiveEdge = Boolean(!isHist && lastCol && lastCol.isLiveTick);
+            const edgeLbl = isHist ? 'Window End' : (isLiveEdge ? 'Live Tick' : 'Latest');
+            const edgeClock = (isLiveEdge && lastCol && lastCol.tickClock) ? lastCol.tickClock : (lastCol ? lastCol.tick : '');
             const edgeDatePrefix = (lastCol && lastCol.dateLabel && lastCol.dateLabel !== '--') ? `${lastCol.dateLabel}, ` : '';
             const lastR30Part = lastCol
                 ? ` · 30D=${lastCol.rsi30 !== null ? lastCol.rsi30.toFixed(1) : '--'}`
                 : '';
             hud.innerHTML = `<span class="text-slate-400">${hint}</span>`
-                + (lastCol ? `<span class="text-slate-300">${edgeLbl} <strong class="text-white">${escSvg(edgeDatePrefix + lastCol.tick)} ${escSvg(displayTzAbbr)}</strong> · P=${fmtPrice(lastCol.close)} · RSI=${lastCol.rsi !== null ? lastCol.rsi.toFixed(1) : '--'}${lastR30Part}</span>` : '');
+                + (lastCol ? `<span class="text-slate-300">${edgeLbl} <strong class="${isLiveEdge ? 'text-cyan-300' : 'text-white'}">${escSvg(edgeDatePrefix + edgeClock)} ${escSvg(displayTzAbbr)}</strong> · P=${fmtPrice(lastCol.close)} · RSI=${lastCol.rsi !== null ? lastCol.rsi.toFixed(1) : '--'}${lastR30Part}</span>` : '');
         }
         return;
     }
@@ -162,9 +164,10 @@ function applyCxHover(idx) {
 
     if (hud) {
         const hoverDatePrefix = (!col.isProj && col.dateLabel && col.dateLabel !== '--') ? `${col.dateLabel}, ` : '';
+        const hoverClock = (!col.isProj && col.isLiveTick && col.tickClock) ? col.tickClock : col.tick;
         const timeBadge = col.isProj
             ? `<span class="text-indigo-300 font-bold">+1m Projection</span>`
-            : `<span class="text-white font-bold">${escSvg(hoverDatePrefix + col.tick)} ${escSvg(displayTzAbbr)}</span>`;
+            : `<span class="${col.isLiveTick ? 'text-cyan-300' : 'text-white'} font-bold">${escSvg(hoverDatePrefix + hoverClock)} ${escSvg(displayTzAbbr)}</span>`;
         const closePart = col.isProj
             ? `<span>P̂: <strong class="text-indigo-300">${fmtPrice(col.close)}</strong></span>`
             : `<span>Close: <strong class="text-slate-100">${fmtPrice(col.close)}</strong></span>`;
@@ -190,7 +193,7 @@ function applyCxHover(idx) {
             ? `<span class="text-amber-300 font-semibold">&#9733; SELL: ${escSvg(col.sellNote)}</span>`
             : '';
         const cancelPart = col.cancelNote
-            ? `<span class="text-slate-300 font-semibold">&#9733; CANCELED: ${escSvg(col.cancelNote)}</span>`
+            ? `<span class="text-red-400 font-semibold">&#8856; CANCELED: ${escSvg(col.cancelNote)}</span>`
             : '';
         hud.innerHTML = `<div class="flex flex-wrap items-center gap-x-3 gap-y-0.5">${timeBadge}${closePart}${smoothPart}${vaPart}${rsiPart}${rsi30Part}${sigPart}${buyPart}${sellPart}${cancelPart}</div>`;
     }
@@ -231,7 +234,26 @@ function _mergeCxHistorySeries(deepPoints, liveWindow) {
         for (const pt of arr) {
             if (!pt || !pt.timestamp) continue;
             if (!allowLiveTick && pt.is_live_tick) continue;
-            byKey.set(String(pt.timestamp), pt);
+            const k = String(pt.timestamp);
+            const prev = byKey.get(k);
+            if (!prev) {
+                byKey.set(k, pt);
+                continue;
+            }
+            const prevIsLive = Boolean(prev.is_live_tick);
+            const nextIsLive = Boolean(pt.is_live_tick);
+            if (prevIsLive && !nextIsLive) {
+                byKey.set(k, pt);
+                continue;
+            }
+            if (!prevIsLive && nextIsLive) {
+                continue;
+            }
+            const prevTickMs = Date.parse(prev.tick_time_utc || prev.timestamp || '') || 0;
+            const nextTickMs = Date.parse(pt.tick_time_utc || pt.timestamp || '') || 0;
+            if (nextTickMs >= prevTickMs) {
+                byKey.set(k, pt);
+            }
         }
     };
     addList(deepPoints);
@@ -251,7 +273,7 @@ function _mergeCxTradeEvents(cachedEvents, liveEvents) {
     const addEv = (ev) => {
         if (!ev || ev.dry_run) return;
         const oid = ev.order_id ? String(ev.order_id).trim() : null;
-        const execIso = String(ev.executed_at_utc || ev.minute_utc || '');
+        const execIso = String(ev.canceled_at_utc || ev.executed_at_utc || ev.minute_utc || '');
         const ms = Date.parse(execIso);
         if (Number.isNaN(ms)) return;
         const con = ev.contract ? String(ev.contract).trim().toUpperCase() : null;
@@ -265,7 +287,7 @@ function _mergeCxTradeEvents(cachedEvents, liveEvents) {
             if (oid && curOid && oid !== curOid) return false;
             const curCon = cur.contract ? String(cur.contract).trim().toUpperCase() : null;
             if (con && curCon && con !== curCon) return false;
-            const curMs = Date.parse(String(cur.executed_at_utc || cur.minute_utc || ''));
+            const curMs = Date.parse(String(cur.canceled_at_utc || cur.executed_at_utc || cur.minute_utc || ''));
             return !Number.isNaN(curMs) && Math.abs(ms - curMs) <= 90000;
         });
         if (matchIdx >= 0) {
@@ -279,7 +301,7 @@ function _mergeCxTradeEvents(cachedEvents, liveEvents) {
     };
     (Array.isArray(cachedEvents) ? cachedEvents : []).forEach(addEv);
     (Array.isArray(liveEvents) ? liveEvents : []).forEach(addEv);
-    out.sort((a, b) => Date.parse(a.executed_at_utc || a.minute_utc || 0) - Date.parse(b.executed_at_utc || b.minute_utc || 0));
+    out.sort((a, b) => Date.parse(a.canceled_at_utc || a.executed_at_utc || a.minute_utc || 0) - Date.parse(b.canceled_at_utc || b.executed_at_utc || b.minute_utc || 0));
     return out;
 }
 
@@ -291,8 +313,8 @@ async function ensureDeepHistoryForSymbol(sym, totalHint = 0, forceRefresh = fal
     const cachedLen = cache && Array.isArray(cache.points) ? cache.points.length : 0;
     const needsInitial = !cache;
     const needsCatchup = totalHint > cachedLen + 1;
-    const staleMs = is5s ? 4800 : 30000;
-    const isStale = cache && ((nowMs - (cache.fetchedAtMs || 0) > staleMs) || Boolean(cache.is5s) !== is5s);
+    const staleMs = is5s ? 4500 : 30000;
+    const isStale = cache && ((nowMs - (cache.fetchedAtMs || 0) >= staleMs) || Boolean(cache.is5s) !== is5s);
     if (!forceRefresh && !needsInitial && !needsCatchup && !isStale) return;
     if (window._cxHistoryInFlight[sym]) return;
 
@@ -300,7 +322,7 @@ async function ensureDeepHistoryForSymbol(sym, totalHint = 0, forceRefresh = fal
     try {
         const maxLimit = Math.max(60, Number((latestData && latestData.history_max_bars) || 2400));
         const liveParam = is5s ? '&include_live_ticks=1' : '';
-        const res = await fetch(`/api/kinematics/history?symbol=${encodeURIComponent(sym)}&limit=${maxLimit}${liveParam}`, { cache: 'no-store' });
+        const res = await fetch(`/api/kinematics/history?symbol=${encodeURIComponent(sym)}&limit=${maxLimit}${liveParam}&_ts=${Date.now()}`, { cache: 'no-store' });
         if (!res || !res.ok) return;
         const data = await res.json();
         if (!data || data.status !== 'ok') return;
@@ -776,20 +798,24 @@ function renderCrossoverChart(container, allPoints, projectedNext, buyEvents = [
             noteMap[colIdx] = noteMap[colIdx] ? `${noteMap[colIdx]} | ${summary}` : summary;
             const statusHeading = kind === 'cancel'
                 ? `${sideTag || ''}ORDER CANCELED`
-                : `${sideLabel} EXECUTED`;
+                : (ev && ev.canceled ? `${sideLabel} SUBMITTED (CANCELED)` : (ev && ev.submitted_only ? `${sideLabel} WORKING (OPEN)` : `${sideLabel} EXECUTED`));
             const tip = `${statusHeading}: ${summary}${ev.order_id ? ' · Order ' + ev.order_id : ''}`;
             const { dx, dy } = getColOffset(colIdx, kind);
             const drawX = bx + dx;
             const drawY = Math.max(12, Math.min(64, by + dy));
+            if (kind === 'cancel') {
+                const rC = 3.6;
+                const dOff = 2.45;
+                return `<g><line x1="${drawX.toFixed(1)}" y1="10" x2="${drawX.toFixed(1)}" y2="212" stroke="${colorHex}" stroke-opacity="0.40" stroke-dasharray="2,2" stroke-width="1.05" /><circle cx="${drawX.toFixed(1)}" cy="${drawY.toFixed(1)}" r="6.5" fill="transparent"><title>${escSvg(tip)}</title></circle><circle cx="${drawX.toFixed(1)}" cy="${drawY.toFixed(1)}" r="${rC}" fill="#020617" fill-opacity="0.72" stroke="${colorHex}" stroke-width="1.4" /><line x1="${(drawX - dOff).toFixed(1)}" y1="${(drawY + dOff).toFixed(1)}" x2="${(drawX + dOff).toFixed(1)}" y2="${(drawY - dOff).toFixed(1)}" stroke="${colorHex}" stroke-width="1.4" stroke-linecap="round" /><title>${escSvg(tip)}</title></g>`;
+            }
             const starPts = svgStarPoints(drawX, drawY, 6.5, 2.8);
-            const lineOp = kind === 'cancel' ? '0.52' : '0.42';
-            return `<g><line x1="${drawX.toFixed(1)}" y1="10" x2="${drawX.toFixed(1)}" y2="212" stroke="${colorHex}" stroke-opacity="${lineOp}" stroke-dasharray="2,2" stroke-width="1.2" /><polygon points="${starPts}" fill="${colorHex}" stroke="#020617" stroke-width="1"><title>${escSvg(tip)}</title></polygon></g>`;
+            return `<g><line x1="${drawX.toFixed(1)}" y1="10" x2="${drawX.toFixed(1)}" y2="212" stroke="${colorHex}" stroke-opacity="0.42" stroke-dasharray="2,2" stroke-width="1.2" /><polygon points="${starPts}" fill="${colorHex}" stroke="#020617" stroke-width="1"><title>${escSvg(tip)}</title></polygon></g>`;
         }).join('');
     };
 
     const buyMarkers = buildTradeStarSvg(placedBuys, '#ef4444', 'BUY', buyNoteByCol, 'buy');
     const sellMarkers = buildTradeStarSvg(placedSells, '#f59e0b', 'SELL', sellNoteByCol, 'sell');
-    const cancelMarkers = buildTradeStarSvg(placedCancels, '#94a3b8', 'CANCELED', cancelNoteByCol, 'cancel');
+    const cancelMarkers = buildTradeStarSvg(placedCancels, '#ff3b30', 'CANCELED', cancelNoteByCol, 'cancel');
 
     const cols = points.map((p, i) => {
         const cVal = safeNum(p.close);
@@ -799,12 +825,20 @@ function renderCrossoverChart(container, allPoints, projectedNext, buyEvents = [
         const rVal = safeNum(p.rsi);
         const r30Val = safeNum(p.rsi_30d);
         const ptTs = p.timestamp || p.minute_utc || '';
+        const tickStr = formatMinuteTick(p, i);
+        const isLiveTick = Boolean(p.is_live_tick);
+        const tickClock = (isLiveTick && p.tick_time_utc && typeof fmtTzClock === 'function')
+            ? fmtTzClock(p.tick_time_utc, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+            : tickStr;
         return {
             x: xAt(i),
-            tick: formatMinuteTick(p, i),
+            tick: tickStr,
+            tickClock,
             dateLabel: ptTs ? fmtDateWithYear(ptTs) : '--',
             shortDate: ptTs ? fmtShortDateOnly(ptTs) : '',
             isProj: false,
+            isLiveTick,
+            tickTimeUtc: p.tick_time_utc || ptTs,
             close: cVal,
             smooth: sVal,
             vel: vVal,
@@ -877,6 +911,7 @@ function renderCrossoverChart(container, allPoints, projectedNext, buyEvents = [
 
             <polyline fill="none" stroke="#e2e8f0" stroke-width="1.6" points="${closePts}" />
             ${smoothPts ? `<polyline fill="none" stroke="#818cf8" stroke-width="1.4" stroke-dasharray="4,2" points="${smoothPts}" />` : ''}
+            ${points[n - 1]?.is_live_tick && Number.isFinite(lastX) && Number.isFinite(lastY) ? `<circle cx="${lastX.toFixed(1)}" cy="${lastY.toFixed(1)}" r="3.1" fill="#22d3ee" stroke="#020617" stroke-width="1"><title>Developing intra-minute live tick</title></circle>` : ''}
             ${effProjectedNext !== null ? `<line x1="${lastX.toFixed(1)}" y1="${lastY.toFixed(1)}" x2="${nextX.toFixed(1)}" y2="${nextY.toFixed(1)}" stroke="#22d3ee" stroke-dasharray="3,2" stroke-width="1.5" /><circle cx="${nextX.toFixed(1)}" cy="${nextY.toFixed(1)}" r="3.5" fill="#22d3ee" />` : ''}
 
             <polyline fill="none" stroke="#38bdf8" stroke-width="1.5" points="${velPts}" />

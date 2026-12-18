@@ -98,6 +98,14 @@
                             <span class="text-[10px] mono text-slate-500 shrink-0">.ini</span>
                         </button>
 
+                        <button id="btnVisualizeSqqqHeader" type="button" role="menuitem" onclick="closeAllActionMenus(); if (typeof openVisualizeSqqqModal === 'function') openVisualizeSqqqModal()" class="w-full text-left px-3.5 py-2 text-violet-300 hover:bg-violet-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="Open Realtime Visualize SQQQ Panel ([sqqq_buyer] inverse QQQ &lt; 0 rules)">
+                            <span class="flex items-center gap-2">
+                                <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12h3l3-7 4 14 3-7h5" /></svg>
+                                <span>Visualize SQQQ</span>
+                            </span>
+                            <span class="text-[10px] mono text-violet-400 shrink-0">sqqq</span>
+                        </button>
+
                         <button id="btnOpenDocs" type="button" role="menuitem" onclick="closeAllActionMenus(); openDocsModal()" class="w-full text-left px-3.5 py-2 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="View Project Documentation (.md)">
                             <span class="flex items-center gap-2">
                                 <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" /></svg>
@@ -452,7 +460,7 @@
                                 </div>
                             </div>
 
-                            <div onclick="openOptionDrilldown('buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ');}" class="group cursor-pointer p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 hover:border-violet-400 hover:bg-slate-900/80 transition space-y-1">
+                            <div onclick="openOptionDrilldown('sqqq_buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('sqqq_buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ');}" class="group cursor-pointer p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 hover:border-violet-400 hover:bg-slate-900/80 transition space-y-1">
                                 <div class="flex justify-between items-center gap-2">
                                     <span class="text-slate-300 group-hover:text-white shrink-0 font-medium flex items-center gap-1.5">
                                         <span>SQQQ Buyer (<span id="hubSqqqBuyerSyncTag">1m Sync</span>)</span>
@@ -480,6 +488,11 @@
                                     <div class="flex justify-between items-center gap-2">
                                         <span class="text-slate-500">Last Order</span>
                                         <span id="hubSqqqBuyerLast" class="text-violet-300 truncate max-w-[140px] text-right">--</span>
+                                    </div>
+                                    <div class="pt-1 flex justify-end">
+                                        <button type="button" onclick="event.stopPropagation(); if (typeof openVisualizeSqqqModal === 'function') openVisualizeSqqqModal()" title="Open Realtime Visualize SQQQ Panel ([sqqq_buyer] inverse QQQ &lt; 0 rules)" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">
+                                            Visualize SQQQ
+                                        </button>
                                     </div>
                                 </div>
                             </div>
@@ -639,7 +652,7 @@
                                     <span>Inspect Open Contracts</span>
                                     <span class="text-[10px] mono text-slate-500 shrink-0">Option Buyer</span>
                                 </button>
-                                <button type="button" role="menuitem" onclick="closeAllActionMenus(); openOptionDrilldown('buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ')" class="w-full text-left px-3.5 py-2 text-violet-300 hover:bg-violet-600/20 hover:text-white flex items-center justify-between gap-2 transition">
+                                <button type="button" role="menuitem" onclick="closeAllActionMenus(); openOptionDrilldown('sqqq_buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ')" class="w-full text-left px-3.5 py-2 text-violet-300 hover:bg-violet-600/20 hover:text-white flex items-center justify-between gap-2 transition">
                                     <span>Inspect SQQQ Contracts</span>
                                     <span class="text-[10px] mono text-slate-500 shrink-0">SQQQ Buyer</span>
                                 </button>
@@ -650,6 +663,10 @@
                                 <button type="button" role="menuitem" onclick="closeAllActionMenus(); openDynamicExitRulesModal()" class="w-full text-left px-3.5 py-2 text-indigo-300 hover:bg-indigo-600/20 hover:text-white flex items-center justify-between gap-2 transition">
                                     <span>Visualize Trades</span>
                                     <span class="text-[10px] mono text-slate-500 shrink-0">parms.ini</span>
+                                </button>
+                                <button type="button" role="menuitem" onclick="closeAllActionMenus(); if (typeof openVisualizeSqqqModal === 'function') openVisualizeSqqqModal()" class="w-full text-left px-3.5 py-2 text-violet-300 hover:bg-violet-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="Open Realtime Visualize SQQQ Panel ([sqqq_buyer])">
+                                    <span>Visualize SQQQ</span>
+                                    <span class="text-[10px] mono text-violet-400 shrink-0">live</span>
                                 </button>
                                 <button type="button" role="menuitem" onclick="closeAllActionMenus(); openOptionLogsPanel('')" class="w-full text-left px-3.5 py-2 text-emerald-300 hover:bg-emerald-600/20 hover:text-white flex items-center justify-between gap-2 transition">
                                     <span>Buy / Sell Decision Log</span>
@@ -729,13 +746,18 @@
                     </div>
 
                     <!-- SQQQ Buyer -->
-                    <div onclick="openOptionDrilldown('buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ');}" class="ws-exec-block group cursor-pointer p-5 hover:bg-slate-800/35 transition space-y-3">
+                    <div onclick="openOptionDrilldown('sqqq_buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('sqqq_buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ');}" class="ws-exec-block group cursor-pointer p-5 hover:bg-slate-800/35 transition space-y-3">
                         <div class="flex items-center justify-between gap-3">
                             <div class="text-sm font-bold text-white group-hover:text-violet-200 transition flex items-center gap-2 min-w-0">
                                 <span class="truncate">SQQQ Buyer (<span id="wsContractSqqqBuyerSyncTag">1m Sync</span>)</span>
                                 <span id="wsContractSqqqBuyerTrackingBadge" class="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 text-[9.5px] mono font-semibold uppercase tracking-wide shrink-0">__SQQQ_BUYER_TRACKING_SYMBOL__ &lt; 0</span>
                             </div>
-                            <span id="wsContractSqqqBuyerStatus" class="mono text-xs font-semibold text-slate-200 truncate text-right min-w-0">not_loaded</span>
+                            <div class="flex items-center gap-2 shrink-0">
+                                <button type="button" onclick="event.stopPropagation(); if (typeof openVisualizeSqqqModal === 'function') openVisualizeSqqqModal()" title="Open Realtime Visualize SQQQ Panel ([sqqq_buyer])" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer">
+                                    Visualize SQQQ
+                                </button>
+                                <span id="wsContractSqqqBuyerStatus" class="mono text-xs font-semibold text-slate-200 truncate text-right min-w-0">not_loaded</span>
+                            </div>
                         </div>
                         <div class="flex items-center justify-between gap-3 text-xs mono">
                             <span id="wsContractSqqqBuyerContractsCount" class="text-slate-300">0 open contracts</span>
@@ -993,6 +1015,7 @@
 
                 <span class="nasdaq-panel-chip inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy price &amp; daily % vs previous close"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>__NASDAQ_SYMBOL__ --</span></span>
                 <span class="nasdaq-open-panel-chip inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="Latest NASDAQ proxy intraday delta vs today's 09:30 ET open"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>vs Open --</span></span>
+                <button id="btnTrackerVisualizeSqqq" type="button" onclick="if (typeof openVisualizeSqqqModal === 'function') openVisualizeSqqqModal()" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] mono font-semibold bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 whitespace-nowrap transition cursor-pointer" title="Open Realtime Visualize SQQQ Panel ([sqqq_buyer] inverse QQQ &lt; 0 rules)"><span class="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0"></span><span>Visualize SQQQ</span></button>
             </div>
 
             <!-- Candidate Buy-Log Toggle + Regime Filter Buttons -->
@@ -1229,8 +1252,8 @@
                                             <svg viewBox="0 0 16 16" class="w-3 h-3 inline-block"><polygon points="8,1 10.1,5.6 15,6.2 11.4,9.6 12.3,14.5 8,12.1 3.7,14.5 4.6,9.6 1,6.2 5.9,5.6" fill="#f59e0b" stroke="#020617" stroke-width="0.8"/></svg>
                                             Executed Sell
                                         </span>
-                                        <span class="inline-flex items-center gap-1 text-slate-300" title="Canceled, expired, or rejected order (position closed / not filled)">
-                                            <svg viewBox="0 0 16 16" class="w-3 h-3 inline-block"><polygon points="8,1 10.1,5.6 15,6.2 11.4,9.6 12.3,14.5 8,12.1 3.7,14.5 4.6,9.6 1,6.2 5.9,5.6" fill="#94a3b8" stroke="#020617" stroke-width="0.8"/></svg>
+                                        <span class="inline-flex items-center gap-1 text-red-400" title="Canceled, expired, or rejected order (unfilled)">
+                                            <svg viewBox="0 0 14 14" class="w-2.5 h-2.5 inline-block shrink-0" aria-hidden="true"><circle cx="7" cy="7" r="4.2" fill="none" stroke="#ff3b30" stroke-width="1.45"/><line x1="4.1" y1="9.9" x2="9.9" y2="4.1" stroke="#ff3b30" stroke-width="1.45" stroke-linecap="round"/></svg>
                                             Canceled
                                         </span>
                                     </span>
@@ -1475,7 +1498,7 @@
                             <span id="optionBuyerLast" class="mono font-semibold text-slate-200 truncate max-w-[160px] text-right">--</span>
                         </div>
 
-                        <div onclick="openOptionDrilldown('buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ');}" class="group cursor-pointer p-2 rounded-xl bg-slate-950/50 border border-slate-800/80 hover:border-violet-400 hover:bg-slate-900/80 transition space-y-1">
+                        <div onclick="openOptionDrilldown('sqqq_buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('sqqq_buyer', (window.__DASHBOARD_CONFIG__ && window.__DASHBOARD_CONFIG__.sqqqBuyerPurchaseSymbol) || 'SQQQ');}" class="group cursor-pointer p-2 rounded-xl bg-slate-950/50 border border-slate-800/80 hover:border-violet-400 hover:bg-slate-900/80 transition space-y-1">
                             <div class="flex justify-between items-center gap-2">
                                 <span class="text-slate-300 group-hover:text-white shrink-0 flex items-center gap-1.5 font-medium">
                                     SQQQ Buyer (<span id="sqqqBuyerSyncTag">1m Sync</span>)
@@ -1507,7 +1530,12 @@
 
                         <div class="flex justify-between items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-800/70 border border-slate-700/60 text-xs">
                             <span class="text-slate-400 shrink-0">Last SQQQ Order</span>
-                            <span id="sqqqBuyerLast" class="mono font-semibold text-violet-300 truncate max-w-[160px] text-right">--</span>
+                            <div class="flex items-center gap-2 min-w-0">
+                                <button type="button" onclick="if (typeof openVisualizeSqqqModal === 'function') openVisualizeSqqqModal()" title="Open Realtime Visualize SQQQ Panel ([sqqq_buyer])" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition whitespace-nowrap cursor-pointer shrink-0">
+                                    Visualize SQQQ
+                                </button>
+                                <span id="sqqqBuyerLast" class="mono font-semibold text-violet-300 truncate max-w-[160px] text-right">--</span>
+                            </div>
                         </div>
 
                         <div onclick="openOptionDrilldown('seller')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openOptionDrilldown('seller');}" class="group cursor-pointer p-2 rounded-xl bg-slate-950/50 border border-slate-800/80 hover:border-amber-300 hover:bg-slate-900/80 transition space-y-1">
@@ -1717,6 +1745,13 @@
                     </div>
 
                     <div class="flex flex-wrap items-center justify-end gap-2 ml-auto">
+                        <button id="btnOptSqqqScopeToggle" type="button" onclick="toggleOptionDrilldownScope()" class="hidden px-2.5 py-0.5 rounded-full bg-violet-500/15 hover:bg-violet-500/30 text-violet-200 border border-violet-500/40 text-[10px] mono font-semibold transition whitespace-nowrap cursor-pointer" title="Toggle SQQQ-only scope vs all symbols">
+                            SQQQ Only · Show All
+                        </button>
+                        <button id="btnOptHeaderVisualizeSqqq" type="button" onclick="if (typeof openVisualizeSqqqModal === 'function') openVisualizeSqqqModal()" class="hidden items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-xs mono font-semibold transition whitespace-nowrap cursor-pointer shadow-sm" title="Open Realtime Visualize SQQQ Panel ([sqqq_buyer])">
+                            <span class="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse shrink-0"></span>
+                            <span>Visualize SQQQ</span>
+                        </button>
                         <span id="optProviderBadge" class="inline-flex items-center px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 text-[10px] mono font-semibold uppercase tracking-wide cursor-default select-none whitespace-nowrap" title="Startup config: broker &amp; environment ([option_trading] transactionprovider)">broker</span>
                         <span id="optBackfillBadge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold border whitespace-nowrap bg-slate-800/85 text-slate-200 border-slate-600/75"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>backfill: idle</span></span>
                         <div id="optHeaderActionsWrap" class="relative shrink-0" data-action-menu-wrap="optHeaderActionsMenu">
@@ -1741,6 +1776,10 @@
                                 <button id="btnOptDrilldownExitMap" type="button" role="menuitem" onclick="closeAllActionMenus(); openDynamicExitRulesFromDrilldown()" class="w-full text-left px-3.5 py-2 text-cyan-300 hover:bg-cyan-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="Visualize active [option_seller] parms.ini thresholds &amp; minute-by-minute P/L overlay">
                                     <span>Visualize Trades</span>
                                     <span class="text-[10px] mono text-slate-500 shrink-0">ladder</span>
+                                </button>
+                                <button id="btnOptDrilldownVisualizeSqqq" type="button" role="menuitem" onclick="closeAllActionMenus(); if (typeof openVisualizeSqqqModal === 'function') openVisualizeSqqqModal()" class="hidden w-full text-left px-3.5 py-2 text-violet-300 hover:bg-violet-600/20 hover:text-white flex items-center justify-between gap-2 transition" title="Open Realtime Visualize SQQQ Panel ([sqqq_buyer])">
+                                    <span>Visualize SQQQ</span>
+                                    <span class="text-[10px] mono text-violet-400 shrink-0">sqqq</span>
                                 </button>
                             </div>
                         </div>

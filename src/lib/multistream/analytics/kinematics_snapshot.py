@@ -6,6 +6,7 @@ All mutable INI/env settings are read dynamically through ``lib.multistream.conf
 
 import asyncio
 import logging
+import math
 import os
 import queue
 import threading
@@ -82,46 +83,115 @@ def _get_provider_registry() -> dict:
     return _PROVIDER_REGISTRY if isinstance(_PROVIDER_REGISTRY, dict) else {}
 
 
+def _finite_float(val):
+    """Return finite float(val) or None for None/bool/NaN/Infinity/non-numeric."""
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _safe_round(val, ndigits=2):
+    num = _finite_float(val)
+    if num is None:
+        return None
+    return round(num, ndigits)
+
+
+def _snapshot_dict_items(mapping):
+    """Copy mapping.items() defensively against concurrent dict mutations."""
+    if not isinstance(mapping, dict):
+        return []
+    for _ in range(4):
+        try:
+            return list(mapping.items())
+        except RuntimeError:
+            continue
+    try:
+        return list(dict(mapping).items())
+    except Exception:
+        return []
+
+
+def _snapshot_dict_keys(mapping):
+    """Copy mapping.keys() defensively against concurrent dict mutations."""
+    if not isinstance(mapping, dict):
+        return []
+    for _ in range(4):
+        try:
+            return list(mapping.keys())
+        except RuntimeError:
+            continue
+    try:
+        return list(dict(mapping).keys())
+    except Exception:
+        return []
+
+
+def _snapshot_seq(seq):
+    """Copy a sequence defensively against concurrent thread mutations."""
+    if not seq:
+        return []
+    for _ in range(4):
+        try:
+            return list(seq)
+        except RuntimeError:
+            continue
+    return []
+
+
 def _median_or_none(vals):
     if not vals:
         return None
-    s = sorted(vals)
+    clean = [v for v in (_finite_float(x) for x in vals) if v is not None]
+    if not clean:
+        return None
+    s = sorted(clean)
     mid = len(s) // 2
     return s[mid] if len(s) % 2 != 0 else (s[mid - 1] + s[mid]) / 2.0
 
 
 def _build_provider_entry_from_state(provider, symbol, cur, feed_status="LIVE"):
+    if not isinstance(cur, dict):
+        cur = {}
+    pv_val = _finite_float(cur.get("price_velocity"))
+    pa_val = _finite_float(cur.get("price_acceleration"))
+    rv_val = _finite_float(cur.get("rsi_velocity"))
+    ra_val = _finite_float(cur.get("rsi_acceleration"))
     regime = cur.get("regime")
     if not regime or regime == "neutral":
         regime = classify_kinematic_regime(
-            cur.get("rsi_velocity"),
-            cur.get("rsi_acceleration"),
-            cur.get("price_velocity"),
-            cur.get("price_acceleration"),
+            rv_val,
+            ra_val,
+            pv_val,
+            pa_val,
         )
     return {
         "provider": provider,
         "symbol": symbol,
-        "close": cur.get("close"),
-        "smoothed_close": cur.get("smoothed_close"),
-        "rsi": cur.get("rsi"),
-        "rsi_30d": cur.get("rsi_30d"),
-        "price_velocity": cur.get("price_velocity"),
-        "price_velocity_pct": cur.get("price_velocity_pct"),
-        "price_acceleration": cur.get("price_acceleration"),
-        "smoothed_velocity": cur.get("smoothed_velocity"),
-        "smoothed_acceleration": cur.get("smoothed_acceleration"),
-        "rsi_velocity": cur.get("rsi_velocity"),
-        "rsi_acceleration": cur.get("rsi_acceleration"),
-        "momentum_3m_pct": cur.get("momentum_3m_pct"),
-        "projected_price_next": cur.get("projected_price_next"),
-        "projected_delta": cur.get("projected_delta"),
-        "projected_delta_pct": cur.get("projected_delta_pct"),
+        "close": _finite_float(cur.get("close")),
+        "smoothed_close": _finite_float(cur.get("smoothed_close")),
+        "rsi": _finite_float(cur.get("rsi")),
+        "rsi_30d": _finite_float(cur.get("rsi_30d")),
+        "price_velocity": pv_val,
+        "price_velocity_pct": _finite_float(cur.get("price_velocity_pct")),
+        "price_acceleration": pa_val,
+        "smoothed_velocity": _finite_float(cur.get("smoothed_velocity")),
+        "smoothed_acceleration": _finite_float(cur.get("smoothed_acceleration")),
+        "rsi_velocity": rv_val,
+        "rsi_acceleration": ra_val,
+        "momentum_3m_pct": _finite_float(cur.get("momentum_3m_pct")),
+        "projected_price_next": _finite_float(cur.get("projected_price_next")),
+        "projected_delta": _finite_float(cur.get("projected_delta")),
+        "projected_delta_pct": _finite_float(cur.get("projected_delta_pct")),
         "rsi_zone": cur.get("rsi_zone"),
         "forecast_direction": cur.get("forecast_direction"),
         "trading_action": cur.get("trading_action"),
         "crossover_signal": cur.get("crossover_signal"),
-        "ema_slope": cur.get("ema_slope"),
+        "ema_slope": _finite_float(cur.get("ema_slope")),
         "regime": regime,
         "timestamp": cur.get("timestamp"),
         "tick_time_utc": cur.get("tick_time_utc"),
@@ -141,20 +211,20 @@ def _preview_pending_candidate_point(
     is_live_tick=None,
 ):
     """Build a non-mutating live preview bar state from a pending MinuteCandidate."""
-    curr_close = cand.close
+    curr_close = _finite_float(getattr(cand, "close", None))
     if provider == "TRADINGVIEW":
-        curr_rsi = cand.reported_rsi
+        curr_rsi = _finite_float(getattr(cand, "reported_rsi", None))
     else:
         curr_rsi = None
         if coordinator is not None and symbol and curr_close is not None:
             tracker = (getattr(coordinator, "trackers", None) or {}).get((provider, symbol))
             if tracker is not None and hasattr(tracker, "preview_rsi"):
                 try:
-                    curr_rsi = tracker.preview_rsi(curr_close)
+                    curr_rsi = _finite_float(tracker.preview_rsi(curr_close))
                 except Exception:
                     curr_rsi = None
         if curr_rsi is None and hist:
-            curr_rsi = hist[-1].get("rsi")
+            curr_rsi = _finite_float(hist[-1].get("rsi"))
     curr_rsi_30d = None
     if (
         coordinator is not None
@@ -162,11 +232,16 @@ def _preview_pending_candidate_point(
         and curr_close is not None
         and hasattr(coordinator, "_compute_rsi_30d")
     ):
-        curr_rsi_30d = coordinator._compute_rsi_30d(
-            symbol, curr_close, ref_dt=p_minute
-        )
+        try:
+            curr_rsi_30d = _finite_float(
+                coordinator._compute_rsi_30d(
+                    symbol, curr_close, ref_dt=p_minute
+                )
+            )
+        except Exception:
+            curr_rsi_30d = None
     if curr_rsi_30d is None and hist:
-        curr_rsi_30d = hist[-1].get("rsi_30d")
+        curr_rsi_30d = _finite_float(hist[-1].get("rsi_30d"))
 
     price_velocity = None
     price_velocity_pct = None
@@ -177,51 +252,60 @@ def _preview_pending_candidate_point(
 
     if curr_close is not None:
         prev_entry = next(
-            (e for e in reversed(hist) if e.get("close") is not None), None
+            (e for e in reversed(hist) if _finite_float(e.get("close")) is not None), None
         )
         if prev_entry is not None:
-            prev_close = prev_entry["close"]
-            price_velocity = round(curr_close - prev_close, 4)
-            if prev_close > 0:
-                price_velocity_pct = round(
-                    ((curr_close - prev_close) / prev_close) * 100.0, 4
-                )
-            if prev_entry.get("price_velocity") is not None:
-                price_acceleration = round(
-                    price_velocity - prev_entry["price_velocity"], 4
-                )
-        valid_closes = [e for e in hist if e.get("close") is not None]
+            prev_close = _finite_float(prev_entry.get("close"))
+            if prev_close is not None:
+                price_velocity = round(curr_close - prev_close, 4)
+                if prev_close > 0:
+                    price_velocity_pct = round(
+                        ((curr_close - prev_close) / prev_close) * 100.0, 4
+                    )
+                prev_pv = _finite_float(prev_entry.get("price_velocity"))
+                if prev_pv is not None:
+                    price_acceleration = round(price_velocity - prev_pv, 4)
+        valid_closes = [
+            c_v for c_v in (_finite_float(e.get("close")) for e in hist) if c_v is not None
+        ]
         if len(valid_closes) >= 3:
-            c3m = valid_closes[-3]["close"]
+            c3m = valid_closes[-3]
             if c3m > 0:
                 momentum_3m_pct = round(((curr_close - c3m) / c3m) * 100.0, 4)
 
     if curr_rsi is not None:
         prev_rsi_entry = next(
-            (e for e in reversed(hist) if e.get("rsi") is not None), None
+            (e for e in reversed(hist) if _finite_float(e.get("rsi")) is not None), None
         )
         if prev_rsi_entry is not None:
-            rsi_velocity = round(curr_rsi - prev_rsi_entry["rsi"], 4)
-            if prev_rsi_entry.get("rsi_velocity") is not None:
-                rsi_acceleration = round(
-                    rsi_velocity - prev_rsi_entry["rsi_velocity"], 4
-                )
+            prev_rsi_v = _finite_float(prev_rsi_entry.get("rsi"))
+            if prev_rsi_v is not None:
+                rsi_velocity = round(curr_rsi - prev_rsi_v, 4)
+                prev_rv = _finite_float(prev_rsi_entry.get("rsi_velocity"))
+                if prev_rv is not None:
+                    rsi_acceleration = round(rsi_velocity - prev_rv, 4)
 
     smoothed_close = None
     smoothed_velocity = None
     smoothed_acceleration = None
     if curr_close is not None:
         close_series = [
-            e["close"] for e in hist[-120:] if e.get("close") is not None
+            c_v
+            for c_v in (_finite_float(e.get("close")) for e in hist[-120:])
+            if c_v is not None
         ] + [curr_close]
         smoothed_vals = compute_smoothed_series(close_series)
         if smoothed_vals:
-            smoothed_close = round(smoothed_vals[-1], 4)
-            if len(smoothed_vals) >= 2:
-                smoothed_velocity = round(smoothed_vals[-1] - smoothed_vals[-2], 4)
-            if len(smoothed_vals) >= 3:
-                prev_smoothed_vel = smoothed_vals[-2] - smoothed_vals[-3]
-                smoothed_acceleration = round(smoothed_velocity - prev_smoothed_vel, 4)
+            s_last = _finite_float(smoothed_vals[-1])
+            if s_last is not None:
+                smoothed_close = round(s_last, 4)
+                s_prev = _finite_float(smoothed_vals[-2]) if len(smoothed_vals) >= 2 else None
+                if s_prev is not None:
+                    smoothed_velocity = round(s_last - s_prev, 4)
+                    s_prev2 = _finite_float(smoothed_vals[-3]) if len(smoothed_vals) >= 3 else None
+                    if s_prev2 is not None:
+                        prev_smoothed_vel = s_prev - s_prev2
+                        smoothed_acceleration = round(smoothed_velocity - prev_smoothed_vel, 4)
 
     prev_vel_for_cross = None
     prev_acc_for_cross = None
@@ -375,8 +459,8 @@ def select_live_preview_kinematics_entry(
         return None, None, [], False
 
     latest_pending = {}
-    for (p_prov, p_sym, p_min), p_cand in list(
-        getattr(coordinator, "pending", {}).items()
+    for (p_prov, p_sym, p_min), p_cand in _snapshot_dict_items(
+        getattr(coordinator, "pending", None)
     ):
         if str(p_sym or "").strip().upper() != sym:
             continue
@@ -392,11 +476,12 @@ def select_live_preview_kinematics_entry(
         else {}
     )
 
+    kin_hist_map = getattr(coordinator, "kinematics_history", None) or {}
     providers = list(
         dict.fromkeys(
             [
                 p
-                for (p, s) in getattr(coordinator, "kinematics_history", {}).keys()
+                for (p, s) in _snapshot_dict_keys(kin_hist_map)
                 if s == sym
             ]
             + list(latest_pending.keys())
@@ -408,9 +493,7 @@ def select_live_preview_kinematics_entry(
 
     candidates = []
     for provider in providers:
-        hist = list(
-            getattr(coordinator, "kinematics_history", {}).get((provider, sym), []) or []
-        )
+        hist = _snapshot_seq(kin_hist_map.get((provider, sym)))
         pending_pair = latest_pending.get(provider)
         live_quote_entry = live_quotes_map.get((provider, sym))
         preview_choice = _resolve_live_preview_candidate(
@@ -486,11 +569,179 @@ def select_live_preview_kinematics_entry(
 
 _TRADE_LOG_EVENTS_LOCK = threading.Lock()
 _TRADE_LOG_EVENTS_CACHE = {"sig": None, "buy": {}, "sell": {}, "cancel": {}}
+_TRADE_LOG_FILE_CACHE = {}
 
 
-def _read_logged_submitted_trade_events(include_cancels=False):
-    """Scan all option_buyer and option_seller logs for submitted & canceled non-dry-run orders (stat-cached)."""
+def _parse_single_trade_log_file(path, stream: str, start_seq: int = 0):
+    """Parse one option_buyer/option_seller log file into (buy_by_sym, sell_by_sym, cancel_by_sym)."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            raw_lines = f.readlines()
+    except OSError:
+        return {}, {}, {}
+
+    buy_by_sym = {}
+    sell_by_sym = {}
+    cancel_by_sym = {}
+    seq = start_seq
+    file_recs = []
+    utc_votes = 0
+    disp_votes = 0
+    last_trig_by_contract = {}
+    for raw in raw_lines:
+        seq += 1
+        line = (raw or "").strip()
+        if not line:
+            continue
+        if (
+            "OPTION_BUY_ANALYSIS" not in line
+            and "OPTION_SELL_ANALYSIS" not in line
+            and "OPTION_BUY_SUBMITTED" not in line
+            and "OPTION_SELL_SUBMITTED" not in line
+            and "QUALIFIED_SUBMITTED" not in line
+            and "OPTION_BUY_LIMIT_CANCELED" not in line
+            and "OPTION_BUY_ORPHAN_LIMIT_CANCELED" not in line
+            and "OPTION_SELL_LIMIT_CANCELED" not in line
+            and "OPTION_SELL_ORPHAN_LIMIT_CANCELED" not in line
+        ):
+            continue
+        if "DRY_RUN" in line:
+            continue
+        rec = _parse_option_log_line(line, stream=stream, seq=seq)
+        if rec is None:
+            continue
+        hint = _normalize_option_log_record_tz(rec)
+        if hint == "utc":
+            utc_votes += 1
+        elif hint == "display":
+            disp_votes += 1
+        file_recs.append((rec, hint, line))
+
+    file_is_utc = utc_votes > 0 and utc_votes > disp_votes
+    for rec, hint, line in file_recs:
+        if hint is None and file_is_utc:
+            _normalize_option_log_record_tz(rec, force_utc_source=True)
+        epoch = rec.get("_sort_key", (0.0, 0))[0]
+        if not epoch or epoch <= 0:
+            continue
+        exec_dt = datetime.fromtimestamp(float(epoch), tz=UTC)
+        min_dt = minute_utc(exec_dt)
+
+        sym = str(rec.get("symbol") or "").strip().upper()
+        contract = str(rec.get("contract") or "").strip().upper()
+        if contract in {"", "N/A", "NONE"}:
+            contract = sym
+        if (not sym or sym == "NONE") and contract:
+            _, parsed_und, _, _, _ = _parse_occ_contract(contract)
+            sym = parsed_und or contract
+        if not sym or sym == "NONE":
+            continue
+
+        ev_name = str(rec.get("event") or "")
+        trig_iso = None
+        raw_min = rec.get("minute")
+        if raw_min and raw_min not in {"n/a", "none", "None"}:
+            p_min = _opt_parse_utc(raw_min)
+            if p_min is not None:
+                trig_iso = minute_utc(p_min).isoformat()
+
+        if ev_name in {"OPTION_BUY_ANALYSIS", "OPTION_SELL_ANALYSIS"}:
+            if trig_iso and contract:
+                last_trig_by_contract[(stream, contract)] = (epoch, trig_iso)
+            continue
+
+        kv_m = list(_OPTION_KV_KEY_RE.finditer(line))
+        kv = {}
+        for idx, km in enumerate(kv_m):
+            k = km.group(1)
+            v_start = km.end()
+            v_end = kv_m[idx + 1].start() if idx + 1 < len(kv_m) else len(line)
+            kv[k] = line[v_start:v_end].strip()
+
+        oid = kv.get("order_id")
+        if oid in {"", "None", "none"}:
+            oid = None
+
+        if ev_name in {
+            "OPTION_BUY_LIMIT_CANCELED",
+            "OPTION_BUY_ORPHAN_LIMIT_CANCELED",
+            "OPTION_SELL_LIMIT_CANCELED",
+            "OPTION_SELL_ORPHAN_LIMIT_CANCELED",
+        }:
+            if stream == "BUY":
+                c_und = str(kv.get("symbol") or sym or "").strip().upper()
+                c_con = str(kv.get("contract") or contract or "").strip().upper()
+            else:
+                c_und = str(kv.get("underlying") or sym or "").strip().upper()
+                c_con = str(kv.get("contract") or kv.get("symbol") or contract or "").strip().upper()
+            if c_con in {"", "N/A", "NONE"}:
+                c_con = None
+            if (not c_und or c_und in {"NONE", "N/A"}) and c_con:
+                _, parsed_und, _, _, _ = _parse_occ_contract(c_con)
+                c_und = parsed_und or c_con
+            if not c_und or c_und in {"NONE", "N/A"}:
+                continue
+            rem_val = _opt_safe_float(kv.get("remaining_qty"), 1.0) or 1.0
+            clean_rem = int(round(rem_val)) if abs(rem_val - round(rem_val)) < 1e-6 else round(rem_val, 4)
+            st_str = str(kv.get("status") or "canceled").strip().lower()
+            ttl_s = kv.get("ttl")
+            age_s = kv.get("age_sec")
+            c_reason = (
+                f"orphan_limit_canceled(age={age_s},ttl={ttl_s})"
+                if "ORPHAN" in ev_name
+                else f"limit_canceled(ttl={ttl_s},status={st_str})"
+            )
+            cancel_by_sym.setdefault(c_und, []).append(
+                {
+                    "symbol": c_und,
+                    "side": "buy" if stream == "BUY" else "sell",
+                    "minute_utc": min_dt.isoformat(),
+                    "executed_at_utc": exec_dt.isoformat(),
+                    "canceled_at_utc": exec_dt.isoformat(),
+                    "trigger_minute_utc": trig_iso,
+                    "contract": c_con,
+                    "qty": clean_rem,
+                    "filled_qty": 0,
+                    "partial_fill": False,
+                    "order_id": oid,
+                    "reason": c_reason,
+                    "status": st_str,
+                    "dry_run": False,
+                }
+            )
+            continue
+
+        qty_val = _opt_safe_float(kv.get("qty"), 1.0) or 1.0
+        clean_qty = int(round(qty_val)) if abs(qty_val - round(qty_val)) < 1e-6 else round(qty_val, 4)
+        rsi_val = _opt_safe_float(kv.get("rsi"), None)
+        reason = kv.get("trigger") or kv.get("kind") or rec.get("reason")
+        if not trig_iso and (stream, contract) in last_trig_by_contract:
+            t_ep, t_iso = last_trig_by_contract[(stream, contract)]
+            if abs(epoch - t_ep) <= 180.0:
+                trig_iso = t_iso
+
+        ev_obj = {
+            "symbol": sym,
+            "minute_utc": min_dt.isoformat(),
+            "executed_at_utc": exec_dt.isoformat(),
+            "trigger_minute_utc": trig_iso,
+            "contract": contract or None,
+            "qty": clean_qty,
+            "order_id": oid,
+            "reason": reason,
+            "rsi": round(float(rsi_val), 2) if rsi_val is not None else None,
+            "dry_run": False,
+        }
+        target_map = buy_by_sym if stream == "BUY" else sell_by_sym
+        target_map.setdefault(sym, []).append(ev_obj)
+
+    return buy_by_sym, sell_by_sym, cancel_by_sym
+
+
+def _read_logged_submitted_trade_events(include_cancels=False, target_symbol=None):
+    """Scan all option_buyer and option_seller logs for submitted & canceled non-dry-run orders (per-file stat-cached)."""
     all_files = []
+    tz_key = str(getattr(_cfg, "DISPLAY_TZ", "UTC"))
     for subdir in ("option_buyer", "option_seller"):
         stream = "BUY" if subdir == "option_buyer" else "SELL"
         d = _cfg.LOG_ROOT / subdir
@@ -501,13 +752,21 @@ def _read_logged_submitted_trade_events(include_cancels=False):
                 if not p.is_file():
                     continue
                 st = p.stat()
-                all_files.append((stream, p, (str(p), int(st.st_mtime_ns), int(st.st_size))))
+                all_files.append((stream, p, (str(p), int(st.st_mtime_ns), int(st.st_size), tz_key)))
             except OSError:
                 continue
 
     sig = tuple(item[2] for item in all_files)
+    clean_target = str(target_symbol or "").strip().upper() or None
     with _TRADE_LOG_EVENTS_LOCK:
         if _TRADE_LOG_EVENTS_CACHE["sig"] == sig:
+            if clean_target:
+                b_copy = {clean_target: list(_TRADE_LOG_EVENTS_CACHE["buy"].get(clean_target, ()))}
+                s_copy = {clean_target: list(_TRADE_LOG_EVENTS_CACHE["sell"].get(clean_target, ()))}
+                if include_cancels:
+                    c_copy = {clean_target: list(_TRADE_LOG_EVENTS_CACHE["cancel"].get(clean_target, ()))}
+                    return b_copy, s_copy, c_copy
+                return b_copy, s_copy
             b_copy = {k: list(v) for k, v in _TRADE_LOG_EVENTS_CACHE["buy"].items()}
             s_copy = {k: list(v) for k, v in _TRADE_LOG_EVENTS_CACHE["sell"].items()}
             if include_cancels:
@@ -518,167 +777,29 @@ def _read_logged_submitted_trade_events(include_cancels=False):
     buy_by_sym = {}
     sell_by_sym = {}
     cancel_by_sym = {}
-    seq = 0
-    for stream, path, _ in all_files:
-        try:
-            with open(path, "r", encoding="utf-8", errors="replace") as f:
-                raw_lines = f.readlines()
-        except OSError:
-            continue
+    for file_idx, (stream, path, file_sig) in enumerate(all_files):
+        cache_key = (str(path), stream)
+        with _TRADE_LOG_EVENTS_LOCK:
+            cached_file = _TRADE_LOG_FILE_CACHE.get(cache_key)
+        if cached_file is not None and cached_file[0] == file_sig:
+            fb, fs, fc = cached_file[1], cached_file[2], cached_file[3]
+        else:
+            fb, fs, fc = _parse_single_trade_log_file(path, stream=stream, start_seq=file_idx * 1000000)
+            with _TRADE_LOG_EVENTS_LOCK:
+                _TRADE_LOG_FILE_CACHE[cache_key] = (file_sig, fb, fs, fc)
+                if len(_TRADE_LOG_FILE_CACHE) > 256:
+                    oldest_key = next(iter(_TRADE_LOG_FILE_CACHE))
+                    _TRADE_LOG_FILE_CACHE.pop(oldest_key, None)
 
-        file_recs = []
-        utc_votes = 0
-        disp_votes = 0
-        last_trig_by_contract = {}
-        for raw in raw_lines:
-            seq += 1
-            line = (raw or "").strip()
-            if not line:
-                continue
-            if (
-                "OPTION_BUY_SUBMITTED" not in line
-                and "OPTION_SELL_SUBMITTED" not in line
-                and "QUALIFIED_SUBMITTED" not in line
-                and "OPTION_BUY_LIMIT_CANCELED" not in line
-                and "OPTION_BUY_ORPHAN_LIMIT_CANCELED" not in line
-                and "OPTION_SELL_LIMIT_CANCELED" not in line
-                and "OPTION_SELL_ORPHAN_LIMIT_CANCELED" not in line
-            ):
-                continue
-            if "DRY_RUN" in line:
-                continue
-            rec = _parse_option_log_line(line, stream=stream, seq=seq)
-            if rec is None:
-                continue
-            hint = _normalize_option_log_record_tz(rec)
-            if hint == "utc":
-                utc_votes += 1
-            elif hint == "display":
-                disp_votes += 1
-            file_recs.append((rec, hint, line))
-
-        file_is_utc = utc_votes > 0 and utc_votes > disp_votes
-        for rec, hint, line in file_recs:
-            if hint is None and file_is_utc:
-                _normalize_option_log_record_tz(rec, force_utc_source=True)
-            epoch = rec.get("_sort_key", (0.0, 0))[0]
-            if not epoch or epoch <= 0:
-                continue
-            exec_dt = datetime.fromtimestamp(float(epoch), tz=UTC)
-            min_dt = minute_utc(exec_dt)
-
-            sym = str(rec.get("symbol") or "").strip().upper()
-            contract = str(rec.get("contract") or "").strip().upper()
-            if contract in {"", "N/A", "NONE"}:
-                contract = sym
-            if (not sym or sym == "NONE") and contract:
-                _, parsed_und, _, _, _ = _parse_occ_contract(contract)
-                sym = parsed_und or contract
-            if not sym or sym == "NONE":
-                continue
-
-            ev_name = str(rec.get("event") or "")
-            trig_iso = None
-            raw_min = rec.get("minute")
-            if raw_min and raw_min not in {"n/a", "none", "None"}:
-                p_min = _opt_parse_utc(raw_min)
-                if p_min is not None:
-                    trig_iso = minute_utc(p_min).isoformat()
-
-            if ev_name in {"OPTION_BUY_ANALYSIS", "OPTION_SELL_ANALYSIS"}:
-                if trig_iso and contract:
-                    last_trig_by_contract[(stream, contract)] = (epoch, trig_iso)
-                continue
-
-            # Parse key=value tokens from line
-            kv_m = list(_OPTION_KV_KEY_RE.finditer(line))
-            kv = {}
-            for idx, km in enumerate(kv_m):
-                k = km.group(1)
-                v_start = km.end()
-                v_end = kv_m[idx + 1].start() if idx + 1 < len(kv_m) else len(line)
-                kv[k] = line[v_start:v_end].strip()
-
-            oid = kv.get("order_id")
-            if oid in {"", "None", "none"}:
-                oid = None
-
-            if ev_name in {
-                "OPTION_BUY_LIMIT_CANCELED",
-                "OPTION_BUY_ORPHAN_LIMIT_CANCELED",
-                "OPTION_SELL_LIMIT_CANCELED",
-                "OPTION_SELL_ORPHAN_LIMIT_CANCELED",
-            }:
-                if stream == "BUY":
-                    c_und = str(kv.get("symbol") or sym or "").strip().upper()
-                    c_con = str(kv.get("contract") or contract or "").strip().upper()
-                else:
-                    c_und = str(kv.get("underlying") or sym or "").strip().upper()
-                    c_con = str(kv.get("contract") or kv.get("symbol") or contract or "").strip().upper()
-                if c_con in {"", "N/A", "NONE"}:
-                    c_con = None
-                if (not c_und or c_und in {"NONE", "N/A"}) and c_con:
-                    _, parsed_und, _, _, _ = _parse_occ_contract(c_con)
-                    c_und = parsed_und or c_con
-                if not c_und or c_und in {"NONE", "N/A"}:
-                    continue
-                rem_val = _opt_safe_float(kv.get("remaining_qty"), 1.0) or 1.0
-                clean_rem = int(round(rem_val)) if abs(rem_val - round(rem_val)) < 1e-6 else round(rem_val, 4)
-                st_str = str(kv.get("status") or "canceled").strip().lower()
-                ttl_s = kv.get("ttl")
-                age_s = kv.get("age_sec")
-                c_reason = (
-                    f"orphan_limit_canceled(age={age_s},ttl={ttl_s})"
-                    if "ORPHAN" in ev_name
-                    else f"limit_canceled(ttl={ttl_s},status={st_str})"
-                )
-                cancel_by_sym.setdefault(c_und, []).append(
-                    {
-                        "symbol": c_und,
-                        "side": "buy" if stream == "BUY" else "sell",
-                        "minute_utc": min_dt.isoformat(),
-                        "executed_at_utc": exec_dt.isoformat(),
-                        "canceled_at_utc": exec_dt.isoformat(),
-                        "trigger_minute_utc": trig_iso,
-                        "contract": c_con,
-                        "qty": clean_rem,
-                        "filled_qty": 0,
-                        "partial_fill": False,
-                        "order_id": oid,
-                        "reason": c_reason,
-                        "status": st_str,
-                        "dry_run": False,
-                    }
-                )
-                continue
-
-            # OPTION_BUY_SUBMITTED / OPTION_SELL_SUBMITTED
-            qty_val = _opt_safe_float(kv.get("qty"), 1.0) or 1.0
-            clean_qty = int(round(qty_val)) if abs(qty_val - round(qty_val)) < 1e-6 else round(qty_val, 4)
-            rsi_val = _opt_safe_float(kv.get("rsi"), None)
-            reason = kv.get("trigger") or kv.get("kind") or rec.get("reason")
-            if not trig_iso and (stream, contract) in last_trig_by_contract:
-                t_ep, t_iso = last_trig_by_contract[(stream, contract)]
-                if abs(epoch - t_ep) <= 180.0:
-                    trig_iso = t_iso
-
-            ev_obj = {
-                "symbol": sym,
-                "minute_utc": min_dt.isoformat(),
-                "executed_at_utc": exec_dt.isoformat(),
-                "trigger_minute_utc": trig_iso,
-                "contract": contract or None,
-                "qty": clean_qty,
-                "order_id": oid,
-                "reason": reason,
-                "rsi": round(float(rsi_val), 2) if rsi_val is not None else None,
-                "dry_run": False,
-            }
-            target_map = buy_by_sym if stream == "BUY" else sell_by_sym
-            target_map.setdefault(sym, []).append(ev_obj)
+        for sym_k, evs in fb.items():
+            buy_by_sym.setdefault(sym_k, []).extend(evs)
+        for sym_k, evs in fs.items():
+            sell_by_sym.setdefault(sym_k, []).extend(evs)
+        for sym_k, evs in fc.items():
+            cancel_by_sym.setdefault(sym_k, []).extend(evs)
 
     for sym_map in (buy_by_sym, sell_by_sym, cancel_by_sym):
-        for s_k, evs in sym_map.items():
+        for _s_k, evs in sym_map.items():
             evs.sort(key=lambda e: str(e.get("canceled_at_utc") or e.get("executed_at_utc") or e.get("minute_utc") or ""))
 
     with _TRADE_LOG_EVENTS_LOCK:
@@ -687,36 +808,46 @@ def _read_logged_submitted_trade_events(include_cancels=False):
         _TRADE_LOG_EVENTS_CACHE["sell"] = {k: list(v) for k, v in sell_by_sym.items()}
         _TRADE_LOG_EVENTS_CACHE["cancel"] = {k: list(v) for k, v in cancel_by_sym.items()}
 
+    if clean_target:
+        b_out = {clean_target: list(buy_by_sym.get(clean_target, ()))}
+        s_out = {clean_target: list(sell_by_sym.get(clean_target, ()))}
+        if include_cancels:
+            c_out = {clean_target: list(cancel_by_sym.get(clean_target, ()))}
+            return b_out, s_out, c_out
+        return b_out, s_out
+
     if include_cancels:
         return buy_by_sym, sell_by_sym, cancel_by_sym
     return buy_by_sym, sell_by_sym
 
 
-def _gather_symbol_trade_events(coordinator, symbol, include_cancels=False):
-    """Merge live coordinator events, broker-backfilled option_history, and log events chronologically."""
-    target_sym = str(symbol or "").strip().upper()
-    if not target_sym:
-        return ([], [], []) if include_cancels else ([], [])
-
-    log_buys, log_sells, log_cancels = _read_logged_submitted_trade_events(include_cancels=True)
+def _build_trade_events_preindex(coordinator):
+    """Snapshot log, broker history, and coordinator trade events once across all symbols."""
+    log_buys, log_sells, log_cancels = _read_logged_submitted_trade_events(
+        include_cancels=True,
+        target_symbol=None,
+    )
     opt_hist = getattr(coordinator, "option_history", None)
 
-    hist_buys = []
-    hist_sells = []
-    hist_cancels = []
+    hist_buys_by_sym = {}
+    hist_sells_by_sym = {}
+    hist_cancels_by_sym = {}
     filled_oids = set()
     if opt_hist is not None:
         with opt_hist._lock:
             for fo in getattr(opt_hist, "filled_orders_history", []) or []:
+                if not isinstance(fo, dict):
+                    continue
                 fo_oid = str(fo.get("order_id") or "").strip()
                 if fo_oid and (float(fo.get("qty") or 0) > 0):
                     filled_oids.add(fo_oid)
                 fo_sym = str(fo.get("symbol") or "").strip().upper()
                 fo_con = str(fo.get("contract") or "").strip().upper()
-                if fo_sym != target_sym and _parse_occ_contract(fo_con)[1] != target_sym:
+                sym_u = fo_sym or _parse_occ_contract(fo_con)[1]
+                if not sym_u:
                     continue
                 ev_item = {
-                    "symbol": target_sym,
+                    "symbol": sym_u,
                     "minute_utc": fo.get("minute_utc"),
                     "executed_at_utc": fo.get("executed_at_utc") or fo.get("minute_utc"),
                     "trigger_minute_utc": None,
@@ -728,22 +859,56 @@ def _gather_symbol_trade_events(coordinator, symbol, include_cancels=False):
                     "dry_run": False,
                 }
                 if fo.get("side") == "buy":
-                    hist_buys.append(ev_item)
+                    hist_buys_by_sym.setdefault(sym_u, []).append(ev_item)
                 elif fo.get("side") == "sell":
-                    hist_sells.append(ev_item)
+                    hist_sells_by_sym.setdefault(sym_u, []).append(ev_item)
+
+            for oo in getattr(opt_hist, "open_orders_history", []) or []:
+                if not isinstance(oo, dict) or oo.get("dry_run"):
+                    continue
+                if str(oo.get("side") or "buy").strip().lower() != "buy":
+                    continue
+                oo_sym = str(oo.get("symbol") or "").strip().upper()
+                oo_con = str(oo.get("contract") or "").strip().upper()
+                sym_u = oo_sym or _parse_occ_contract(oo_con)[1]
+                if not sym_u:
+                    continue
+                sub_iso = oo.get("submitted_at_utc") or oo.get("executed_at_utc") or oo.get("minute_utc")
+                sub_dt = _opt_parse_utc(sub_iso)
+                if sub_dt is None:
+                    continue
+                hist_buys_by_sym.setdefault(sym_u, []).append(
+                    {
+                        "symbol": sym_u,
+                        "minute_utc": oo.get("minute_utc") or minute_utc(sub_dt).isoformat(),
+                        "submitted_at_utc": sub_dt.isoformat(),
+                        "executed_at_utc": sub_dt.isoformat(),
+                        "trigger_minute_utc": None,
+                        "contract": oo_con or None,
+                        "qty": oo.get("qty") or 1,
+                        "order_id": oo.get("order_id"),
+                        "order_status": str(oo.get("status") or "open").strip().lower(),
+                        "reason": oo.get("reason") or f"open_order({oo.get('status') or 'working'})",
+                        "submitted_only": True,
+                        "rsi": None,
+                        "dry_run": False,
+                    }
+                )
 
             for co in getattr(opt_hist, "canceled_orders_history", []) or []:
                 if not isinstance(co, dict) or co.get("dry_run"):
                     continue
                 co_sym = str(co.get("symbol") or "").strip().upper()
                 co_con = str(co.get("contract") or "").strip().upper()
-                if co_sym != target_sym and _parse_occ_contract(co_con)[1] != target_sym:
+                sym_u = co_sym or _parse_occ_contract(co_con)[1]
+                if not sym_u:
                     continue
-                hist_cancels.append(
+                hist_cancels_by_sym.setdefault(sym_u, []).append(
                     {
-                        "symbol": target_sym,
+                        "symbol": sym_u,
                         "side": str(co.get("side") or "buy").strip().lower(),
                         "minute_utc": co.get("minute_utc"),
+                        "submitted_at_utc": co.get("submitted_at_utc"),
                         "executed_at_utc": co.get("canceled_at_utc") or co.get("executed_at_utc") or co.get("minute_utc"),
                         "canceled_at_utc": co.get("canceled_at_utc") or co.get("executed_at_utc") or co.get("minute_utc"),
                         "trigger_minute_utc": co.get("trigger_minute_utc"),
@@ -759,17 +924,18 @@ def _gather_symbol_trade_events(coordinator, symbol, include_cancels=False):
                 )
 
             for c in list(opt_hist.open_contracts.values()) + list(opt_hist.closed_contracts):
-                if c.get("dry_run"):
+                if not isinstance(c, dict) or c.get("dry_run"):
                     continue
                 c_und = str(c.get("underlying") or "").strip().upper()
                 c_con = str(c.get("contract") or "").strip().upper()
-                if c_und != target_sym and _parse_occ_contract(c_con)[1] != target_sym and c_con != target_sym:
+                sym_u = c_und or _parse_occ_contract(c_con)[1] or (c_con if c_con else "")
+                if not sym_u:
                     continue
                 p_dt = _opt_parse_utc(c.get("purchased_at_utc"))
                 if p_dt is not None:
-                    hist_buys.append(
+                    hist_buys_by_sym.setdefault(sym_u, []).append(
                         {
-                            "symbol": target_sym,
+                            "symbol": sym_u,
                             "minute_utc": minute_utc(p_dt).isoformat(),
                             "executed_at_utc": p_dt.isoformat(),
                             "trigger_minute_utc": None,
@@ -783,9 +949,9 @@ def _gather_symbol_trade_events(coordinator, symbol, include_cancels=False):
                     )
                 s_dt = _opt_parse_utc(c.get("sold_at_utc"))
                 if s_dt is not None:
-                    hist_sells.append(
+                    hist_sells_by_sym.setdefault(sym_u, []).append(
                         {
-                            "symbol": target_sym,
+                            "symbol": sym_u,
                             "minute_utc": minute_utc(s_dt).isoformat(),
                             "executed_at_utc": s_dt.isoformat(),
                             "trigger_minute_utc": None,
@@ -798,21 +964,201 @@ def _gather_symbol_trade_events(coordinator, symbol, include_cancels=False):
                         }
                     )
 
-    live_buys = [
-        dict(e)
-        for e in (getattr(coordinator, "option_buy_events", {}) or {}).get(target_sym, [])
-        if isinstance(e, dict) and not e.get("dry_run")
-    ]
-    live_sells = [
-        dict(e)
-        for e in (getattr(coordinator, "option_sell_events", {}) or {}).get(target_sym, [])
-        if isinstance(e, dict) and not e.get("dry_run")
-    ]
-    live_cancels = [
-        dict(e)
-        for e in (getattr(coordinator, "option_cancel_events", {}) or {}).get(target_sym, [])
-        if isinstance(e, dict) and not e.get("dry_run")
-    ]
+    live_buys_map = {
+        str(k or "").strip().upper(): [dict(e) for e in _snapshot_seq(v) if isinstance(e, dict) and not e.get("dry_run")]
+        for k, v in _snapshot_dict_items(getattr(coordinator, "option_buy_events", None))
+    }
+    live_sells_map = {
+        str(k or "").strip().upper(): [dict(e) for e in _snapshot_seq(v) if isinstance(e, dict) and not e.get("dry_run")]
+        for k, v in _snapshot_dict_items(getattr(coordinator, "option_sell_events", None))
+    }
+    live_cancels_map = {
+        str(k or "").strip().upper(): [dict(e) for e in _snapshot_seq(v) if isinstance(e, dict) and not e.get("dry_run")]
+        for k, v in _snapshot_dict_items(getattr(coordinator, "option_cancel_events", None))
+    }
+
+    return {
+        "log_buys": log_buys,
+        "log_sells": log_sells,
+        "log_cancels": log_cancels,
+        "filled_oids": filled_oids,
+        "hist_buys": hist_buys_by_sym,
+        "hist_sells": hist_sells_by_sym,
+        "hist_cancels": hist_cancels_by_sym,
+        "live_buys": live_buys_map,
+        "live_sells": live_sells_map,
+        "live_cancels": live_cancels_map,
+    }
+
+
+def _gather_symbol_trade_events(coordinator, symbol, include_cancels=False, _preindex=None):
+    """Merge live coordinator events, broker-backfilled option_history, and log events chronologically."""
+    target_sym = str(symbol or "").strip().upper()
+    if not target_sym:
+        return ([], [], []) if include_cancels else ([], [])
+
+    if isinstance(_preindex, dict):
+        log_buys = _preindex["log_buys"]
+        log_sells = _preindex["log_sells"]
+        log_cancels = _preindex["log_cancels"]
+        filled_oids = _preindex["filled_oids"]
+        hist_buys = list(_preindex["hist_buys"].get(target_sym, ()))
+        hist_sells = list(_preindex["hist_sells"].get(target_sym, ()))
+        hist_cancels = list(_preindex["hist_cancels"].get(target_sym, ()))
+        live_buys = list(_preindex["live_buys"].get(target_sym, ()))
+        live_sells = list(_preindex["live_sells"].get(target_sym, ()))
+        live_cancels = list(_preindex["live_cancels"].get(target_sym, ()))
+    else:
+        log_buys, log_sells, log_cancels = _read_logged_submitted_trade_events(
+            include_cancels=True,
+            target_symbol=target_sym,
+        )
+        opt_hist = getattr(coordinator, "option_history", None)
+
+        hist_buys = []
+        hist_sells = []
+        hist_cancels = []
+        filled_oids = set()
+        if opt_hist is not None:
+            with opt_hist._lock:
+                for fo in getattr(opt_hist, "filled_orders_history", []) or []:
+                    fo_oid = str(fo.get("order_id") or "").strip()
+                    if fo_oid and (float(fo.get("qty") or 0) > 0):
+                        filled_oids.add(fo_oid)
+                    fo_sym = str(fo.get("symbol") or "").strip().upper()
+                    fo_con = str(fo.get("contract") or "").strip().upper()
+                    if fo_sym != target_sym and _parse_occ_contract(fo_con)[1] != target_sym:
+                        continue
+                    ev_item = {
+                        "symbol": target_sym,
+                        "minute_utc": fo.get("minute_utc"),
+                        "executed_at_utc": fo.get("executed_at_utc") or fo.get("minute_utc"),
+                        "trigger_minute_utc": None,
+                        "contract": fo_con or None,
+                        "qty": fo.get("qty") or 1,
+                        "order_id": fo.get("order_id"),
+                        "reason": f"filled_{fo.get('side')}",
+                        "rsi": None,
+                        "dry_run": False,
+                    }
+                    if fo.get("side") == "buy":
+                        hist_buys.append(ev_item)
+                    elif fo.get("side") == "sell":
+                        hist_sells.append(ev_item)
+
+                for oo in getattr(opt_hist, "open_orders_history", []) or []:
+                    if not isinstance(oo, dict) or oo.get("dry_run"):
+                        continue
+                    if str(oo.get("side") or "buy").strip().lower() != "buy":
+                        continue
+                    oo_sym = str(oo.get("symbol") or "").strip().upper()
+                    oo_con = str(oo.get("contract") or "").strip().upper()
+                    if oo_sym != target_sym and _parse_occ_contract(oo_con)[1] != target_sym:
+                        continue
+                    sub_iso = oo.get("submitted_at_utc") or oo.get("executed_at_utc") or oo.get("minute_utc")
+                    sub_dt = _opt_parse_utc(sub_iso)
+                    if sub_dt is None:
+                        continue
+                    hist_buys.append(
+                        {
+                            "symbol": target_sym,
+                            "minute_utc": oo.get("minute_utc") or minute_utc(sub_dt).isoformat(),
+                            "submitted_at_utc": sub_dt.isoformat(),
+                            "executed_at_utc": sub_dt.isoformat(),
+                            "trigger_minute_utc": None,
+                            "contract": oo_con or None,
+                            "qty": oo.get("qty") or 1,
+                            "order_id": oo.get("order_id"),
+                            "order_status": str(oo.get("status") or "open").strip().lower(),
+                            "reason": oo.get("reason") or f"open_order({oo.get('status') or 'working'})",
+                            "submitted_only": True,
+                            "rsi": None,
+                            "dry_run": False,
+                        }
+                    )
+
+                for co in getattr(opt_hist, "canceled_orders_history", []) or []:
+                    if not isinstance(co, dict) or co.get("dry_run"):
+                        continue
+                    co_sym = str(co.get("symbol") or "").strip().upper()
+                    co_con = str(co.get("contract") or "").strip().upper()
+                    if co_sym != target_sym and _parse_occ_contract(co_con)[1] != target_sym:
+                        continue
+                    hist_cancels.append(
+                        {
+                            "symbol": target_sym,
+                            "side": str(co.get("side") or "buy").strip().lower(),
+                            "minute_utc": co.get("minute_utc"),
+                            "submitted_at_utc": co.get("submitted_at_utc"),
+                            "executed_at_utc": co.get("canceled_at_utc") or co.get("executed_at_utc") or co.get("minute_utc"),
+                            "canceled_at_utc": co.get("canceled_at_utc") or co.get("executed_at_utc") or co.get("minute_utc"),
+                            "trigger_minute_utc": co.get("trigger_minute_utc"),
+                            "contract": co_con or None,
+                            "qty": co.get("qty") or 1,
+                            "filled_qty": co.get("filled_qty") or 0,
+                            "partial_fill": bool(co.get("partial_fill")),
+                            "order_id": co.get("order_id"),
+                            "reason": co.get("reason") or f"broker_{co.get('status') or 'canceled'}",
+                            "status": str(co.get("status") or "canceled").strip().lower(),
+                            "dry_run": False,
+                        }
+                    )
+
+                for c in list(opt_hist.open_contracts.values()) + list(opt_hist.closed_contracts):
+                    if c.get("dry_run"):
+                        continue
+                    c_und = str(c.get("underlying") or "").strip().upper()
+                    c_con = str(c.get("contract") or "").strip().upper()
+                    if c_und != target_sym and _parse_occ_contract(c_con)[1] != target_sym and c_con != target_sym:
+                        continue
+                    p_dt = _opt_parse_utc(c.get("purchased_at_utc"))
+                    if p_dt is not None:
+                        hist_buys.append(
+                            {
+                                "symbol": target_sym,
+                                "minute_utc": minute_utc(p_dt).isoformat(),
+                                "executed_at_utc": p_dt.isoformat(),
+                                "trigger_minute_utc": None,
+                                "contract": c_con or None,
+                                "qty": c.get("qty") or 1,
+                                "order_id": c.get("buy_order_id") or c.get("order_id"),
+                                "reason": c.get("buy_reason") or "position_entry",
+                                "rsi": None,
+                                "dry_run": False,
+                            }
+                        )
+                    s_dt = _opt_parse_utc(c.get("sold_at_utc"))
+                    if s_dt is not None:
+                        hist_sells.append(
+                            {
+                                "symbol": target_sym,
+                                "minute_utc": minute_utc(s_dt).isoformat(),
+                                "executed_at_utc": s_dt.isoformat(),
+                                "trigger_minute_utc": None,
+                                "contract": c_con or None,
+                                "qty": c.get("qty") or 1,
+                                "order_id": c.get("sell_order_id") or c.get("trade_id"),
+                                "reason": c.get("reason") or "position_exit",
+                                "rsi": None,
+                                "dry_run": False,
+                            }
+                        )
+
+        live_buys = [
+            dict(e)
+            for e in _snapshot_seq((getattr(coordinator, "option_buy_events", {}) or {}).get(target_sym))
+            if isinstance(e, dict) and not e.get("dry_run")
+        ]
+        live_sells = [
+            dict(e)
+            for e in _snapshot_seq((getattr(coordinator, "option_sell_events", {}) or {}).get(target_sym))
+            if isinstance(e, dict) and not e.get("dry_run")
+        ]
+        live_cancels = [
+            dict(e)
+            for e in _snapshot_seq((getattr(coordinator, "option_cancel_events", {}) or {}).get(target_sym))
+            if isinstance(e, dict) and not e.get("dry_run")
+        ]
 
     def _merge_stream(sources_low_to_high, is_cancel=False):
         merged = []
@@ -831,11 +1177,15 @@ def _gather_symbol_trade_events(coordinator, symbol, include_cancels=False):
                 norm_ev = {
                     "symbol": target_sym,
                     "minute_utc": ev.get("minute_utc") or minute_utc(ev_dt).isoformat(),
+                    "submitted_at_utc": ev.get("submitted_at_utc"),
                     "executed_at_utc": ev_dt.isoformat(),
                     "trigger_minute_utc": ev.get("trigger_minute_utc"),
                     "contract": con,
                     "qty": ev.get("qty") or 1,
                     "order_id": oid,
+                    "order_status": ev.get("order_status"),
+                    "submitted_only": bool(ev.get("submitted_only")),
+                    "canceled": bool(ev.get("canceled")),
                     "reason": ev.get("reason"),
                     "rsi": ev.get("rsi"),
                     "dry_run": False,
@@ -873,10 +1223,12 @@ def _gather_symbol_trade_events(coordinator, symbol, include_cancels=False):
                     cur = merged[match_idx]
                     for k, v in norm_ev.items():
                         if v is not None and (
-                            k in {"executed_at_utc", "canceled_at_utc", "minute_utc", "reason", "order_id", "status"}
+                            k in {"executed_at_utc", "canceled_at_utc", "minute_utc", "submitted_at_utc", "reason", "order_id", "status", "order_status"}
                             or cur.get(k) is None
                         ):
                             cur[k] = v
+                    if norm_ev.get("submitted_only") and cur.get("submitted_only") is False:
+                        cur["submitted_only"] = False
                     if oid:
                         by_oid[oid] = match_idx
         merged.sort(
@@ -887,26 +1239,94 @@ def _gather_symbol_trade_events(coordinator, symbol, include_cancels=False):
     cancels = _merge_stream(
         [log_cancels.get(target_sym, []), hist_cancels, live_cancels], is_cancel=True
     )
-    unfilled_canceled_oids = set()
+    unfilled_canceled_sell_oids = set()
+    canceled_buy_by_oid = {}
     for ce in cancels:
         c_oid = str(ce.get("order_id") or "").strip()
-        if not c_oid:
-            continue
-        if c_oid in filled_oids:
+        c_side = str(ce.get("side") or "buy").strip().lower()
+        is_part = bool(ce.get("partial_fill") or (float(ce.get("filled_qty") or 0) > 1e-9))
+        if c_oid and c_oid in filled_oids:
             ce["partial_fill"] = True
-            continue
-        if not ce.get("partial_fill") and float(ce.get("filled_qty") or 0) <= 1e-9:
-            unfilled_canceled_oids.add(c_oid)
+            is_part = True
+        if c_side == "buy":
+            if c_oid:
+                canceled_buy_by_oid[c_oid] = ce
+        elif c_oid and not is_part:
+            unfilled_canceled_sell_oids.add(c_oid)
 
-    buys = [
-        ev
-        for ev in _merge_stream([log_buys.get(target_sym, []), hist_buys, live_buys])
-        if not (ev.get("order_id") and str(ev.get("order_id")).strip() in unfilled_canceled_oids)
-    ]
+    buys = _merge_stream([log_buys.get(target_sym, []), hist_buys, live_buys])
+    matched_cancel_oids = set()
+    for bev in buys:
+        b_oid = str(bev.get("order_id") or "").strip()
+        if b_oid and b_oid in canceled_buy_by_oid:
+            ce = canceled_buy_by_oid[b_oid]
+            matched_cancel_oids.add(b_oid)
+            if not ce.get("partial_fill") and b_oid not in filled_oids:
+                bev["submitted_only"] = True
+                bev["canceled"] = True
+                bev["order_status"] = ce.get("status") or "canceled"
+    for ce in cancels:
+        if str(ce.get("side") or "buy").strip().lower() != "buy":
+            continue
+        c_oid = str(ce.get("order_id") or "").strip()
+        if c_oid and c_oid in matched_cancel_oids:
+            continue
+        sub_iso = (
+            ce.get("submitted_at_utc")
+            or ce.get("trigger_minute_utc")
+            or ce.get("executed_at_utc")
+            or ce.get("minute_utc")
+        )
+        sub_dt = _opt_parse_utc(sub_iso)
+        if sub_dt is None:
+            continue
+        c_con = ce.get("contract")
+        already_present = False
+        for bev in buys:
+            if c_oid and bev.get("order_id") and str(bev.get("order_id")).strip() == c_oid:
+                already_present = True
+                break
+            b_con = bev.get("contract")
+            if c_con and b_con and c_con != b_con:
+                continue
+            b_dt = _opt_parse_utc(
+                bev.get("submitted_at_utc")
+                or bev.get("executed_at_utc")
+                or bev.get("minute_utc")
+            )
+            if b_dt is not None and abs((sub_dt - b_dt).total_seconds()) <= 90.0:
+                if not ce.get("partial_fill") and (not c_oid or c_oid not in filled_oids):
+                    bev["canceled"] = True
+                    bev["order_status"] = ce.get("status") or "canceled"
+                already_present = True
+                break
+        if not already_present:
+            is_unfilled = (not ce.get("partial_fill")) and (not c_oid or c_oid not in filled_oids)
+            buys.append(
+                {
+                    "symbol": target_sym,
+                    "minute_utc": minute_utc(sub_dt).isoformat(),
+                    "submitted_at_utc": sub_dt.isoformat(),
+                    "executed_at_utc": sub_dt.isoformat(),
+                    "trigger_minute_utc": ce.get("trigger_minute_utc"),
+                    "contract": c_con,
+                    "qty": ce.get("qty") or 1,
+                    "order_id": c_oid or None,
+                    "order_status": ce.get("status") or "canceled",
+                    "submitted_only": bool(is_unfilled),
+                    "canceled": bool(is_unfilled),
+                    "reason": ce.get("reason") or f"buy_{ce.get('status') or 'canceled'}",
+                    "rsi": ce.get("rsi"),
+                    "dry_run": False,
+                }
+            )
+    buys.sort(
+        key=lambda e: str(e.get("submitted_at_utc") or e.get("executed_at_utc") or e.get("minute_utc") or "")
+    )
     sells = [
         ev
         for ev in _merge_stream([log_sells.get(target_sym, []), hist_sells, live_sells])
-        if not (ev.get("order_id") and str(ev.get("order_id")).strip() in unfilled_canceled_oids)
+        if not (ev.get("order_id") and str(ev.get("order_id")).strip() in unfilled_canceled_sell_oids)
     ]
     if include_cancels:
         return buys, sells, cancels
@@ -919,39 +1339,43 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20, include_live_t
     records_flat = []
     symbols_map = {}
     hist_cap = max(2, int(history_limit or 20))
-    configured_providers = list(getattr(coordinator, "providers", ()) or ())
-    connected_map = getattr(coordinator, "connected", {}) or {}
+    configured_providers = _snapshot_seq(getattr(coordinator, "providers", ()))
+    connected_map = dict(_snapshot_dict_items(getattr(coordinator, "connected", None)))
 
     # Index latest closed/pending candidate per (provider, symbol) so newly received
     # TradingView webhooks appear immediately instead of waiting up to +45s finalization.
     latest_pending = {}
-    for (p_prov, p_sym, p_min), p_cand in list(
-        getattr(coordinator, "pending", {}).items()
+    for (p_prov, p_sym, p_min), p_cand in _snapshot_dict_items(
+        getattr(coordinator, "pending", None)
     ):
         existing = latest_pending.get((p_prov, p_sym))
         if existing is None or p_min > existing[0]:
             latest_pending[(p_prov, p_sym)] = (p_min, p_cand)
 
-    live_quotes_map = (
-        coordinator.get_all_live_quotes()
-        if include_live_ticks and hasattr(coordinator, "get_all_live_quotes")
-        else {}
-    )
+    try:
+        live_quotes_map = (
+            coordinator.get_all_live_quotes()
+            if include_live_ticks and hasattr(coordinator, "get_all_live_quotes")
+            else {}
+        )
+    except Exception:
+        live_quotes_map = {}
 
     tv_entry = _get_provider_registry().get("TRADINGVIEW", {})
     tv_router = tv_entry.get("router") if isinstance(tv_entry, dict) else None
-    tv_latest_map = getattr(tv_router, "latest", {}) if tv_router is not None else {}
+    tv_latest_map = dict(_snapshot_dict_items(getattr(tv_router, "latest", None))) if tv_router is not None else {}
 
+    kin_hist_map = getattr(coordinator, "kinematics_history", None) or {}
     all_stream_keys = list(
         dict.fromkeys(
-            list(coordinator.kinematics_history.keys())
+            _snapshot_dict_keys(kin_hist_map)
             + list(latest_pending.keys())
             + list(live_quotes_map.keys())
         )
     )
 
     for provider, symbol in all_stream_keys:
-        hist = list(coordinator.kinematics_history.get((provider, symbol), []) or [])
+        hist = _snapshot_seq(kin_hist_map.get((provider, symbol)))
         pending_pair = latest_pending.get((provider, symbol))
         live_quote_entry = live_quotes_map.get((provider, symbol))
         feed_status = "LIVE"
@@ -1024,7 +1448,7 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20, include_live_t
         if entry.get("is_live_tick"):
             sym_group["has_live_tick"] = True
         window_slice = eff_hist[-hist_cap:]
-        window_rsi_count = sum(1 for h in window_slice if h.get("rsi") is not None)
+        window_rsi_count = sum(1 for h in window_slice if _finite_float(h.get("rsi")) is not None)
         window_last_ts = (
             str(window_slice[-1].get("timestamp") or "") if window_slice else ""
         )
@@ -1041,14 +1465,14 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20, include_live_t
                 {
                     "timestamp": h.get("timestamp"),
                     "tick_time_utc": h.get("tick_time_utc"),
-                    "close": h.get("close"),
-                    "smoothed_close": h.get("smoothed_close"),
-                    "price_velocity": h.get("price_velocity"),
-                    "price_acceleration": h.get("price_acceleration"),
-                    "smoothed_velocity": h.get("smoothed_velocity"),
-                    "smoothed_acceleration": h.get("smoothed_acceleration"),
-                    "rsi": h.get("rsi"),
-                    "rsi_30d": h.get("rsi_30d"),
+                    "close": _finite_float(h.get("close")),
+                    "smoothed_close": _finite_float(h.get("smoothed_close")),
+                    "price_velocity": _finite_float(h.get("price_velocity")),
+                    "price_acceleration": _finite_float(h.get("price_acceleration")),
+                    "smoothed_velocity": _finite_float(h.get("smoothed_velocity")),
+                    "smoothed_acceleration": _finite_float(h.get("smoothed_acceleration")),
+                    "rsi": _finite_float(h.get("rsi")),
+                    "rsi_30d": _finite_float(h.get("rsi_30d")),
                     "crossover_signal": h.get("crossover_signal"),
                     "is_live_tick": bool(h.get("is_live_tick")),
                 }
@@ -1096,7 +1520,9 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20, include_live_t
     )
     tv_reporting_symbols = sorted(list(latest.get("TRADINGVIEW", {}).keys()))
     tv_reporting_count = len(tv_reporting_symbols)
-    tv_configured_count = len(coordinator.symbols)
+    configured_symbols = _snapshot_seq(getattr(coordinator, "symbols", ()))
+    tv_configured_count = len(configured_symbols)
+    trade_events_preindex = _build_trade_events_preindex(coordinator)
 
     for sym, g in sorted(symbols_map.items()):
         c_close = _median_or_none(g["closes"])
@@ -1197,7 +1623,7 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20, include_live_t
             )
 
         merged_buys, merged_sells, merged_cancels = _gather_symbol_trade_events(
-            coordinator, sym, include_cancels=True
+            coordinator, sym, include_cancels=True, _preindex=trade_events_preindex
         )
         latest_ts = max(g["latest_timestamps"]) if g["latest_timestamps"] else None
         latest_tick_ts = max(g["tick_timestamps"]) if g["tick_timestamps"] else latest_ts
@@ -1211,20 +1637,18 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20, include_live_t
                 "latest_bar_timestamp": latest_ts,
                 "latest_tick_time_utc": latest_tick_ts,
                 "has_live_tick": bool(g["has_live_tick"]),
-                "close": round(c_close, 2) if c_close is not None else None,
-                "smoothed_close": round(c_smooth, 2) if c_smooth is not None else None,
-                "rsi": round(c_rsi, 2) if c_rsi is not None else None,
-                "rsi_30d": round(c_rsi_30d, 2) if c_rsi_30d is not None else None,
-                "price_velocity": round(c_pv, 2) if c_pv is not None else None,
-                "price_velocity_pct": (
-                    round(c_pv_pct, 4) if c_pv_pct is not None else None
-                ),
-                "price_acceleration": round(c_pa, 2) if c_pa is not None else None,
-                "smoothed_velocity": round(c_sv, 2) if c_sv is not None else None,
-                "smoothed_acceleration": round(c_sa, 2) if c_sa is not None else None,
-                "rsi_velocity": round(c_rv, 2) if c_rv is not None else None,
-                "rsi_acceleration": round(c_ra, 2) if c_ra is not None else None,
-                "momentum_3m_pct": round(c_mom, 2) if c_mom is not None else None,
+                "close": _safe_round(c_close, 2),
+                "smoothed_close": _safe_round(c_smooth, 2),
+                "rsi": _safe_round(c_rsi, 2),
+                "rsi_30d": _safe_round(c_rsi_30d, 2),
+                "price_velocity": _safe_round(c_pv, 2),
+                "price_velocity_pct": _safe_round(c_pv_pct, 4),
+                "price_acceleration": _safe_round(c_pa, 2),
+                "smoothed_velocity": _safe_round(c_sv, 2),
+                "smoothed_acceleration": _safe_round(c_sa, 2),
+                "rsi_velocity": _safe_round(c_rv, 2),
+                "rsi_acceleration": _safe_round(c_ra, 2),
+                "momentum_3m_pct": _safe_round(c_mom, 2),
                 "projected_price_next": c_forecast["projected_price_next"],
                 "projected_delta": c_forecast["projected_delta"],
                 "projected_delta_pct": c_forecast["projected_delta_pct"],
@@ -1245,16 +1669,15 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20, include_live_t
             }
         )
 
+    late_counts_map = dict(_snapshot_dict_items(getattr(coordinator, "late_counts", None)))
     provider_coverage = {}
     for prov in configured_providers:
         cov = {
             "reporting_symbols": sorted(list(latest.get(prov, {}).keys())),
             "reporting_count": len(latest.get(prov, {})),
-            "configured_count": len(coordinator.symbols),
+            "configured_count": len(configured_symbols),
             "connected": bool(connected_map.get(prov, False)),
-            "late_count": int(
-                (getattr(coordinator, "late_counts", {}) or {}).get(prov, 0)
-            ),
+            "late_count": int(late_counts_map.get(prov, 0) or 0),
         }
         if prov == "TRADINGVIEW" and tv_stats:
             cov.update(
@@ -1268,8 +1691,26 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20, include_live_t
                 }
             )
         provider_coverage[prov] = cov
-    total_late = sum(
-        int(v or 0) for v in (getattr(coordinator, "late_counts", {}) or {}).values()
+    total_late = sum(int(v or 0) for v in late_counts_map.values())
+
+    def _safe_tracker_status(tracker_obj):
+        if tracker_obj is None or not hasattr(tracker_obj, "get_status"):
+            return None
+        try:
+            return tracker_obj.get_status()
+        except Exception as exc:
+            logging.warning("TRACKER_STATUS_ERR detail=%s", exc)
+            return None
+
+    nasdaq_mkt_status = _safe_tracker_status(getattr(coordinator, "nasdaq_tracker", None))
+    sqqq_trk_obj = (
+        getattr(coordinator, "sqqq_tracker", None)
+        or getattr(coordinator, "nasdaq_tracker", None)
+    )
+    sqqq_mkt_status = (
+        nasdaq_mkt_status
+        if sqqq_trk_obj is getattr(coordinator, "nasdaq_tracker", None)
+        else _safe_tracker_status(sqqq_trk_obj)
     )
 
     now_utc = datetime.now(UTC)
@@ -1278,7 +1719,7 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20, include_live_t
     return {
         "total_unique_symbols": len(consolidated_symbols),
         "total_provider_streams": len(records_flat),
-        "configured_symbols": list(coordinator.symbols),
+        "configured_symbols": configured_symbols,
         "configured_providers": configured_providers,
         "provider_coverage": provider_coverage,
         "total_late_records": total_late,
@@ -1312,11 +1753,23 @@ def build_kinematics_snapshot_data(coordinator, history_limit=20, include_live_t
                 _cfg.OPTION_BUY_EVAL_15S_CONFIRM_TICKS or 2
             ),
         },
-        "nasdaq_market": (
-            coordinator.nasdaq_tracker.get_status()
-            if getattr(coordinator, "nasdaq_tracker", None) is not None
-            else None
-        ),
+        "nasdaq_market": nasdaq_mkt_status,
+        "sqqq_tracking_market": sqqq_mkt_status,
+        "sqqq_buyer_config": {
+            "enabled": bool(getattr(_cfg, "SQQQ_BUY_ENABLED", False)),
+            "tracking_symbol": (
+                str(getattr(_cfg, "SQQQ_BUY_TRACKING_SYMBOL", "QQQ") or "QQQ")
+                .strip()
+                .upper()
+                or "QQQ"
+            ),
+            "purchase_symbol": (
+                str(getattr(_cfg, "SQQQ_BUY_PURCHASE_SYMBOL", "SQQQ") or "SQQQ")
+                .strip()
+                .upper()
+                or "SQQQ"
+            ),
+        },
         "history_max_bars": _cfg.KINEMATICS_HISTORY_MAX_BARS,
         "regime_counts": regime_counts,
         "display_timezone": {
@@ -1354,8 +1807,8 @@ def build_symbol_kinematics_history(coordinator, symbol, history_limit=None, inc
         }
 
     latest_pending = {}
-    for (p_prov, p_sym, p_min), p_cand in list(
-        getattr(coordinator, "pending", {}).items()
+    for (p_prov, p_sym, p_min), p_cand in _snapshot_dict_items(
+        getattr(coordinator, "pending", None)
     ):
         if str(p_sym or "").strip().upper() != target_sym:
             continue
@@ -1363,17 +1816,21 @@ def build_symbol_kinematics_history(coordinator, symbol, history_limit=None, inc
         if existing is None or p_min > existing[0]:
             latest_pending[p_prov] = (p_min, p_cand)
 
-    live_quotes_sym = (
-        coordinator.get_all_live_quotes(symbol=target_sym)
-        if include_live_ticks and hasattr(coordinator, "get_all_live_quotes")
-        else {}
-    )
+    try:
+        live_quotes_sym = (
+            coordinator.get_all_live_quotes(symbol=target_sym)
+            if include_live_ticks and hasattr(coordinator, "get_all_live_quotes")
+            else {}
+        )
+    except Exception:
+        live_quotes_sym = {}
 
+    kin_hist_map = getattr(coordinator, "kinematics_history", None) or {}
     stream_providers = list(
         dict.fromkeys(
             [
                 prov
-                for (prov, sym) in coordinator.kinematics_history.keys()
+                for (prov, sym) in _snapshot_dict_keys(kin_hist_map)
                 if str(sym or "").strip().upper() == target_sym
             ]
             + list(latest_pending.keys())
@@ -1386,7 +1843,7 @@ def build_symbol_kinematics_history(coordinator, symbol, history_limit=None, inc
     best_eff_hist = []
 
     for prov in stream_providers:
-        hist = list(coordinator.kinematics_history.get((prov, target_sym), []) or [])
+        hist = _snapshot_seq(kin_hist_map.get((prov, target_sym)))
         eff_hist = hist
         pending_pair = latest_pending.get(prov)
         live_quote_entry = live_quotes_sym.get((prov, target_sym))
@@ -1411,7 +1868,7 @@ def build_symbol_kinematics_history(coordinator, symbol, history_limit=None, inc
             continue
 
         tail_20 = eff_hist[-20:]
-        rsi_count_tail = sum(1 for h in tail_20 if h.get("rsi") is not None)
+        rsi_count_tail = sum(1 for h in tail_20 if _finite_float(h.get("rsi")) is not None)
         last_ts = str(eff_hist[-1].get("timestamp") or "")
         last_tick_ts = str(eff_hist[-1].get("tick_time_utc") or last_ts)
         score = (rsi_count_tail, len(eff_hist), len(tail_20), last_ts, last_tick_ts)
@@ -1425,14 +1882,14 @@ def build_symbol_kinematics_history(coordinator, symbol, history_limit=None, inc
         {
             "timestamp": h.get("timestamp"),
             "tick_time_utc": h.get("tick_time_utc"),
-            "close": h.get("close"),
-            "smoothed_close": h.get("smoothed_close"),
-            "price_velocity": h.get("price_velocity"),
-            "price_acceleration": h.get("price_acceleration"),
-            "smoothed_velocity": h.get("smoothed_velocity"),
-            "smoothed_acceleration": h.get("smoothed_acceleration"),
-            "rsi": h.get("rsi"),
-            "rsi_30d": h.get("rsi_30d"),
+            "close": _finite_float(h.get("close")),
+            "smoothed_close": _finite_float(h.get("smoothed_close")),
+            "price_velocity": _finite_float(h.get("price_velocity")),
+            "price_acceleration": _finite_float(h.get("price_acceleration")),
+            "smoothed_velocity": _finite_float(h.get("smoothed_velocity")),
+            "smoothed_acceleration": _finite_float(h.get("smoothed_acceleration")),
+            "rsi": _finite_float(h.get("rsi")),
+            "rsi_30d": _finite_float(h.get("rsi_30d")),
             "crossover_signal": h.get("crossover_signal"),
             "is_live_tick": bool(h.get("is_live_tick")),
         }

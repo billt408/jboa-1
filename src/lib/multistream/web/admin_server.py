@@ -825,6 +825,14 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 except (TypeError, ValueError):
                     eff_start_ep = today_start_ep
 
+            sqqq_enabled = bool(getattr(_cfg, "SQQQ_BUY_ENABLED", False))
+            sqqq_pur_sym = (
+                str(getattr(_cfg, "SQQQ_BUY_PURCHASE_SYMBOL", "SQQQ") or "SQQQ")
+                .strip()
+                .upper()
+                or "SQQQ"
+            )
+
             payload = {
                 "provider": str(_cfg.OPTION_TRANSACTION_PROVIDER or "alpaca").strip().upper() or "ALPACA",
                 "start_epoch": eff_start_ep,
@@ -839,7 +847,14 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 )
                 if isinstance(disk_res, dict):
                     payload.update(disk_res)
-                    payload["entries"] = dict(disk_res.get("entries") or {})
+                    disk_entries = dict(disk_res.get("entries") or {})
+                    if sqqq_enabled and sqqq_pur_sym and sqqq_pur_sym in disk_entries:
+                        rec_src = str(
+                            (disk_entries.get(sqqq_pur_sym) or {}).get("buyer_source") or ""
+                        ).strip().upper()
+                        if rec_src != "SQQQ_BUYER":
+                            disk_entries.pop(sqqq_pur_sym, None)
+                    payload["entries"] = disk_entries
             except Exception as disk_exc:
                 logging.warning("CANDIDATE_BUY_LOG_DISK_READ_ERR err=%s", disk_exc)
 
@@ -854,6 +869,14 @@ class AdminCliProvider(AdminTlsAuthMixin):
                             start_epoch=eff_start_ep,
                         )
                         for sym, mem_rec in (mem_entries or {}).items():
+                            sym_u = str(sym or "").strip().upper()
+                            if (
+                                sqqq_enabled
+                                and sqqq_pur_sym
+                                and router_key == "OPTION_BUYER"
+                                and sym_u == sqqq_pur_sym
+                            ):
+                                continue
                             cur = merged.get(sym)
                             mem_ep = int(mem_rec.get("timestamp_epoch_ms") or 0)
                             cur_ep = int(cur.get("timestamp_epoch_ms") or 0) if isinstance(cur, dict) else -1
@@ -869,72 +892,139 @@ class AdminCliProvider(AdminTlsAuthMixin):
         @app.get("/api/kinematics")
         def get_kinematics():
             try:
-                raw_limit = request.args.get("history_limit", "20")
-                hist_limit = max(2, min(_cfg.KINEMATICS_HISTORY_MAX_BARS, int(raw_limit)))
-            except (TypeError, ValueError):
-                hist_limit = 20
-            inc_live = str(request.args.get("include_live_ticks") or "").strip().lower() in {
-                "1", "true", "yes", "on", "5s"
-            }
-            inc_cand_logs = str(request.args.get("include_candidate_logs") or "").strip().lower() in {
-                "1", "true", "yes", "on"
-            }
-            snap = build_kinematics_snapshot_data(
-                self.coordinator,
-                history_limit=hist_limit,
-                include_live_ticks=inc_live,
-            )
-            snap["today_start_ms"] = int(round(display_today_start_epoch() * 1000.0))
-            if inc_cand_logs:
-                if not (snap.get("market_status") or {}).get("is_regular_open"):
-                    snap["latest_buy_decisions"] = {}
-                else:
-                    rsi_low = float(_cfg.OPTION_CHAIN_RSI_LOW)
-                    cand_syms = set()
-                    for row in (snap.get("consolidated_symbols") or []):
-                        r_val = _safe_cand_float(row.get("rsi"))
-                        if r_val is not None and r_val <= rsi_low and row.get("symbol"):
-                            cand_syms.add(str(row["symbol"]).strip().upper())
-                    for row in (snap.get("instruments") or []):
-                        r_val = _safe_cand_float(row.get("rsi"))
-                        if r_val is not None and r_val <= rsi_low and row.get("symbol"):
-                            cand_syms.add(str(row["symbol"]).strip().upper())
-                    try:
-                        cand_start_epoch = _parse_option_log_bound_epoch(
-                            raw_ms=request.args.get("cand_start_ms"),
-                            raw_iso=request.args.get("cand_start"),
-                            is_stop=False,
-                        )
-                        buy_res = _read_merged_latest_buy_decisions(
-                            cand_syms=cand_syms,
-                            start_epoch=cand_start_epoch,
-                        )
-                        snap["latest_buy_decisions"] = buy_res.get("entries") or {}
-                    except Exception as cand_exc:
-                        logging.warning("CANDIDATE_BUY_LOG_KINEMATICS_ERR err=%s", cand_exc)
+                try:
+                    raw_limit = request.args.get("history_limit", "20")
+                    hist_limit = max(2, min(_cfg.KINEMATICS_HISTORY_MAX_BARS, int(raw_limit)))
+                except (TypeError, ValueError):
+                    hist_limit = 20
+                inc_live = str(request.args.get("include_live_ticks") or "").strip().lower() in {
+                    "1", "true", "yes", "on", "5s"
+                }
+                inc_cand_logs = str(request.args.get("include_candidate_logs") or "").strip().lower() in {
+                    "1", "true", "yes", "on"
+                }
+                snap = build_kinematics_snapshot_data(
+                    self.coordinator,
+                    history_limit=hist_limit,
+                    include_live_ticks=inc_live,
+                )
+                try:
+                    snap["today_start_ms"] = int(round(display_today_start_epoch() * 1000.0))
+                except Exception:
+                    snap["today_start_ms"] = int(time.time() * 1000.0)
+                if inc_cand_logs:
+                    if not (snap.get("market_status") or {}).get("is_regular_open"):
                         snap["latest_buy_decisions"] = {}
-            return jsonify(status="ok", run_id=_get_run_id(), **snap), 200
+                    else:
+                        rsi_low = float(_cfg.OPTION_CHAIN_RSI_LOW)
+                        sqqq_enabled = bool(getattr(_cfg, "SQQQ_BUY_ENABLED", False))
+                        sqqq_pur_sym = (
+                            str(getattr(_cfg, "SQQQ_BUY_PURCHASE_SYMBOL", "SQQQ") or "SQQQ")
+                            .strip()
+                            .upper()
+                            or "SQQQ"
+                        )
+                        sqqq_cand_allowed = False
+                        if sqqq_enabled:
+                            sq_trk = (
+                                getattr(self.coordinator, "sqqq_tracker", None)
+                                or getattr(self.coordinator, "nasdaq_tracker", None)
+                            )
+                            if sq_trk is not None and hasattr(sq_trk, "evaluate_negative_buy_gate"):
+                                try:
+                                    sq_ok, _sq_reason, _sq_snap = sq_trk.evaluate_negative_buy_gate()
+                                    sqqq_cand_allowed = bool(sq_ok)
+                                except Exception:
+                                    sqqq_cand_allowed = False
+                            elif isinstance(snap.get("sqqq_tracking_market"), dict):
+                                sq_mkt = snap["sqqq_tracking_market"]
+                                sq_diff = _safe_cand_float(sq_mkt.get("diff"))
+                                sqqq_cand_allowed = (
+                                    sq_mkt.get("prev_close") is not None
+                                    and sq_mkt.get("current_price") is not None
+                                    and sq_diff is not None
+                                    and sq_diff < 0.0
+                                )
+                        cand_syms = set()
+                        for row in (snap.get("consolidated_symbols") or []):
+                            r_val = _safe_cand_float(row.get("rsi"))
+                            sym_u = str(row.get("symbol") or "").strip().upper()
+                            if r_val is not None and r_val <= rsi_low and sym_u:
+                                if sqqq_enabled and sym_u == sqqq_pur_sym and not sqqq_cand_allowed:
+                                    continue
+                                cand_syms.add(sym_u)
+                        for row in (snap.get("instruments") or []):
+                            r_val = _safe_cand_float(row.get("rsi"))
+                            sym_u = str(row.get("symbol") or "").strip().upper()
+                            if r_val is not None and r_val <= rsi_low and sym_u:
+                                if sqqq_enabled and sym_u == sqqq_pur_sym and not sqqq_cand_allowed:
+                                    continue
+                                cand_syms.add(sym_u)
+                        try:
+                            cand_start_epoch = _parse_option_log_bound_epoch(
+                                raw_ms=request.args.get("cand_start_ms"),
+                                raw_iso=request.args.get("cand_start"),
+                                is_stop=False,
+                            )
+                            buy_res = _read_merged_latest_buy_decisions(
+                                cand_syms=cand_syms,
+                                start_epoch=cand_start_epoch,
+                            )
+                            snap["latest_buy_decisions"] = buy_res.get("entries") or {}
+                        except Exception as cand_exc:
+                            logging.warning("CANDIDATE_BUY_LOG_KINEMATICS_ERR err=%s", cand_exc)
+                            snap["latest_buy_decisions"] = {}
+                safe_payload = _sanitize_json_payload({"status": "ok", "run_id": _get_run_id(), **snap})
+                resp = make_response(jsonify(**safe_payload), 200)
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
+            except Exception as exc:
+                logging.exception("API_KINEMATICS_ERR detail=%s", exc)
+                resp = make_response(
+                    jsonify(
+                        status="error",
+                        message=f"Kinematics snapshot error ({type(exc).__name__}): {exc}",
+                    ),
+                    500,
+                )
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
 
         @app.get("/api/kinematics/history")
         def get_kinematics_symbol_history():
-            symbol = str(request.args.get("symbol") or "").strip().upper()
-            if not symbol:
-                return jsonify(status="error", message="Missing symbol parameter"), 400
             try:
-                raw_limit = request.args.get("limit", str(_cfg.KINEMATICS_HISTORY_MAX_BARS))
-                hist_limit = max(2, min(_cfg.KINEMATICS_HISTORY_MAX_BARS, int(raw_limit)))
-            except (TypeError, ValueError):
-                hist_limit = _cfg.KINEMATICS_HISTORY_MAX_BARS
-            inc_live = str(request.args.get("include_live_ticks") or "").strip().lower() in {
-                "1", "true", "yes", "on", "5s"
-            }
-            payload = build_symbol_kinematics_history(
-                self.coordinator,
-                symbol,
-                history_limit=hist_limit,
-                include_live_ticks=inc_live,
-            )
-            return jsonify(status="ok", run_id=_get_run_id(), **payload), 200
+                symbol = str(request.args.get("symbol") or "").strip().upper()
+                if not symbol:
+                    return jsonify(status="error", message="Missing symbol parameter"), 400
+                try:
+                    raw_limit = request.args.get("limit", str(_cfg.KINEMATICS_HISTORY_MAX_BARS))
+                    hist_limit = max(2, min(_cfg.KINEMATICS_HISTORY_MAX_BARS, int(raw_limit)))
+                except (TypeError, ValueError):
+                    hist_limit = _cfg.KINEMATICS_HISTORY_MAX_BARS
+                inc_live = str(request.args.get("include_live_ticks") or "").strip().lower() in {
+                    "1", "true", "yes", "on", "5s"
+                }
+                payload = build_symbol_kinematics_history(
+                    self.coordinator,
+                    symbol,
+                    history_limit=hist_limit,
+                    include_live_ticks=inc_live,
+                )
+                safe_payload = _sanitize_json_payload({"status": "ok", "run_id": _get_run_id(), **payload})
+                resp = make_response(jsonify(**safe_payload), 200)
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
+            except Exception as exc:
+                logging.exception("API_KINEMATICS_HISTORY_ERR detail=%s", exc)
+                resp = make_response(
+                    jsonify(
+                        status="error",
+                        message=f"Kinematics history error ({type(exc).__name__}): {exc}",
+                    ),
+                    500,
+                )
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
 
         @app.get("/api/visualize-buy")
         def get_visualize_buy():
@@ -943,7 +1033,17 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     build_visualize_buy_payload,
                 )
 
+                sqqq_mode = str(request.args.get("mode") or "").strip().lower() in {
+                    "sqqq", "sqqq_buyer"
+                }
                 symbol = str(request.args.get("symbol") or "").strip().upper()
+                if sqqq_mode and not symbol:
+                    symbol = (
+                        str(getattr(_cfg, "SQQQ_BUY_PURCHASE_SYMBOL", "SQQQ") or "SQQQ")
+                        .strip()
+                        .upper()
+                        or "SQQQ"
+                    )
                 if not symbol:
                     return jsonify(status="error", message="Missing symbol parameter"), 400
                 try:
@@ -959,9 +1059,57 @@ class AdminCliProvider(AdminTlsAuthMixin):
                     "1", "true", "yes", "on"
                 }
                 reg = _get_provider_registry()
-                ob = _pick_buy_router_for_symbol(symbol)
+                ob = (
+                    ((reg.get("SQQQ_BUYER") or {}).get("router") or _pick_buy_router_for_symbol(symbol))
+                    if sqqq_mode
+                    else _pick_buy_router_for_symbol(symbol)
+                )
                 pm = (reg.get("POSITIONS_MONITOR") or {}).get("router")
                 payload = build_visualize_buy_payload(
+                    self.coordinator,
+                    symbol,
+                    history_limit=hist_limit,
+                    include_live_ticks=inc_live,
+                    option_buyer=ob,
+                    position_monitor=pm,
+                    target_date=target_date,
+                    dates_only=dates_only,
+                    sqqq_mode=sqqq_mode,
+                )
+                return jsonify(status="ok", run_id=_get_run_id(), **payload), 200
+            except Exception as exc:
+                return jsonify(status="error", message=str(exc)), 500
+
+        @app.get("/api/visualize-sqqq")
+        def get_visualize_sqqq():
+            try:
+                from lib.multistream.analytics.visualize_buy import (
+                    build_visualize_sqqq_payload,
+                )
+
+                default_sqqq = (
+                    str(getattr(_cfg, "SQQQ_BUY_PURCHASE_SYMBOL", "SQQQ") or "SQQQ")
+                    .strip()
+                    .upper()
+                    or "SQQQ"
+                )
+                symbol = str(request.args.get("symbol") or default_sqqq).strip().upper() or default_sqqq
+                try:
+                    raw_limit = request.args.get("limit", "240")
+                    hist_limit = max(2, min(_cfg.KINEMATICS_HISTORY_MAX_BARS, int(raw_limit)))
+                except (TypeError, ValueError):
+                    hist_limit = 240
+                inc_live = str(request.args.get("include_live_ticks") or "").strip().lower() in {
+                    "1", "true", "yes", "on", "5s"
+                }
+                target_date = str(request.args.get("date") or "").strip() or None
+                dates_only = str(request.args.get("dates_only") or "").strip().lower() in {
+                    "1", "true", "yes", "on"
+                }
+                reg = _get_provider_registry()
+                ob = (reg.get("SQQQ_BUYER") or {}).get("router") or _pick_buy_router_for_symbol(symbol)
+                pm = (reg.get("POSITIONS_MONITOR") or {}).get("router")
+                payload = build_visualize_sqqq_payload(
                     self.coordinator,
                     symbol,
                     history_limit=hist_limit,
@@ -2262,7 +2410,16 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 "history_summary": seller_hist_summary,
             }
             latest_kinematics = {}
-            for (provider, symbol), hist in self.coordinator.kinematics_history.items():
+            kin_items = []
+            kin_map = getattr(self.coordinator, "kinematics_history", None) or {}
+            if isinstance(kin_map, dict):
+                for _attempt in range(4):
+                    try:
+                        kin_items = list(kin_map.items())
+                        break
+                    except RuntimeError:
+                        kin_items = []
+            for (provider, symbol), hist in kin_items:
                 if hist:
                     latest = hist[-1]
                     reg = latest.get("regime")
@@ -2443,7 +2600,7 @@ class AdminCliProvider(AdminTlsAuthMixin):
                 ),
                 "latest_kinematics": latest_kinematics,
             }
-            return jsonify(status="ok", metrics=status_report), 200
+            return jsonify(status="ok", metrics=_sanitize_json_payload(status_report)), 200
 
         @app.route("/cli/chart-capture", methods=["GET", "POST"])
         def control_chart_capture():

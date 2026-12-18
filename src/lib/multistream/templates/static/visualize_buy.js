@@ -8,6 +8,7 @@
 
     const state = {
         isOpen: false,
+        viewMode: 'buy', // 'buy' | 'sqqq'
         stage: 'date_prompt', // 'date_prompt' | 'view'
         symbol: '',
         selectedDate: '',
@@ -80,6 +81,109 @@
         }
         const m = String(raw).match(/(\d{2}:\d{2}(?::\d{2})?)/);
         return m ? m[1] : String(raw);
+    }
+
+    function _displayTzAbbr(cfg) {
+        const dc = (typeof window !== 'undefined' && window.__DASHBOARD_CONFIG__) ? window.__DASHBOARD_CONFIG__ : {};
+        return String((cfg && (cfg.entry_window_display_tz || cfg.display_tz_label)) || dc.displayTzLabel || 'PST').trim() || 'PST';
+    }
+
+    function _fmtBarEtClock(bar, withSec = false) {
+        if (!bar) return '';
+        const raw = bar.is_live_tick ? (bar.tick_time_utc || bar.timestamp) : (bar.timestamp || bar.tick_time_utc);
+        if (!raw) return '';
+        const d = new Date(raw);
+        if (Number.isNaN(d.getTime())) return '';
+        try {
+            const opts = withSec
+                ? { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, hourCycle: 'h23' }
+                : { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hour12: false, hourCycle: 'h23' };
+            return `${new Intl.DateTimeFormat('en-US', opts).format(d)} ET`;
+        } catch (_e) {
+            return '';
+        }
+    }
+
+    function _fmtBarDualClock(bar, cfg, withSec = false) {
+        if (!bar) return '--';
+        const dispClock = _fmtBarClock(bar, withSec);
+        const abbr = _displayTzAbbr(cfg);
+        const upperAbbr = abbr.toUpperCase();
+        if (upperAbbr === 'ET' || upperAbbr === 'EST' || upperAbbr === 'EDT') {
+            return `${dispClock} ${abbr}`;
+        }
+        const etClock = _fmtBarEtClock(bar, withSec);
+        return etClock ? `${dispClock} ${abbr} (${etClock})` : `${dispClock} ${abbr}`;
+    }
+
+    function _convertEtHhmmToDisplayTz(etHhmm, refDateStr) {
+        const m = String(etHhmm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+        if (!m) return '';
+        const hh = Number(m[1]);
+        const mm = Number(m[2]);
+        if (!Number.isFinite(hh) || !Number.isFinite(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) return '';
+        const dc = (typeof window !== 'undefined' && window.__DASHBOARD_CONFIG__) ? window.__DASHBOARD_CONFIG__ : {};
+        const targetTz = dc.displayTzIana || 'America/Los_Angeles';
+        const dateTxt = String(refDateStr || state.selectedDate || state.todayDate || _localTodayIso()).slice(0, 10);
+        const dm = dateTxt.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        const refY = dm ? Number(dm[1]) : new Date().getUTCFullYear();
+        const refM = dm ? Number(dm[2]) : (new Date().getUTCMonth() + 1);
+        const refD = dm ? Number(dm[3]) : new Date().getUTCDate();
+        try {
+            let utcMs = Date.UTC(refY, refM - 1, refD, hh, mm, 0, 0);
+            const nyFmt = new Intl.DateTimeFormat('en-US', {
+                timeZone: 'America/New_York',
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+                hourCycle: 'h23',
+            });
+            for (let iter = 0; iter < 2; iter++) {
+                const parts = nyFmt.formatToParts(new Date(utcMs));
+                const mp = {};
+                for (const pt of parts) mp[pt.type] = pt.value;
+                const nyAsUtc = Date.UTC(Number(mp.year), Number(mp.month) - 1, Number(mp.day), Number(mp.hour) % 24, Number(mp.minute), 0, 0);
+                const targetAsUtc = Date.UTC(refY, refM - 1, refD, hh, mm, 0, 0);
+                const delta = targetAsUtc - nyAsUtc;
+                if (delta === 0) break;
+                utcMs += delta;
+            }
+            return new Intl.DateTimeFormat('en-US', {
+                timeZone: targetTz,
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: false,
+                hourCycle: 'h23',
+            }).format(new Date(utcMs));
+        } catch (_e) {
+            return '';
+        }
+    }
+
+    function _getEntryWindowSummary(cfg) {
+        const c = cfg || {};
+        const startEt = String(c.entry_window_start_et || '').trim();
+        const endEt = String(c.entry_window_end_et || '').trim();
+        const abbr = _displayTzAbbr(c);
+        if (!startEt && !endEt) {
+            return { enabled: false, abbr, displayRange: '', etRange: '', combined: 'Unrestricted' };
+        }
+        const etRange = String(c.entry_window_et_range || `${startEt || '*'}–${endEt || '*'} ET`).trim();
+        let displayRange = String(c.entry_window_display_range || '').trim();
+        if (!displayRange) {
+            const upperAbbr = abbr.toUpperCase();
+            if (upperAbbr !== 'ET' && upperAbbr !== 'EST' && upperAbbr !== 'EDT') {
+                const ds = startEt ? _convertEtHhmmToDisplayTz(startEt) : '*';
+                const de = endEt ? _convertEtHhmmToDisplayTz(endEt) : '*';
+                if ((startEt && ds) || (endEt && de)) {
+                    displayRange = `${ds || '*'}–${de || '*'} ${abbr}`;
+                }
+            }
+        }
+        const combined = displayRange ? `${displayRange} (${etRange})` : etRange;
+        return { enabled: true, abbr, displayRange, etRange, combined };
     }
 
     function _fmtBarDateShort(bar) {
@@ -172,8 +276,8 @@
                         <div class="flex flex-wrap items-center gap-3 min-w-0">
                             <div>
                                 <h3 class="text-sm font-bold text-white flex flex-wrap items-center gap-2">
-                                    <span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
-                                    <span>Visualize Buy &amp; Active parms.ini Map</span>
+                                    <span id="vizBuyTitleDot" class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
+                                    <span id="vizBuyTitleText">Visualize Buy &amp; Active parms.ini Map</span>
                                     <span id="vizBuyModeBadge" class="inline-flex items-center px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-dashed border-slate-500/75 text-[10px] mono font-semibold uppercase tracking-wide whitespace-nowrap">--</span>
                                     <span id="vizBuyNasdaqChip" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>QQQ --</span></span>
                                     <span id="vizBuyNasdaqOpenChip" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] mono font-semibold bg-slate-800/85 text-slate-200 border border-slate-600/75 whitespace-nowrap" title="NASDAQ Intraday Open / Gap-Fade tracker vs today's 09:30 ET open"><span class="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span><span>vs Open --</span></span>
@@ -232,7 +336,22 @@
         const p = state.payload;
         const cfg = (p && p.buy_config) ? p.buy_config : {};
 
-        const isSqqq = Boolean(cfg.is_sqqq_buyer);
+        const isSqqq = (state.viewMode === 'sqqq') || Boolean(cfg.is_sqqq_buyer);
+        const effTodayChrome = state.todayDate || (p && p.today_date) || _localTodayIso();
+        const effSelChrome = state.selectedDate || (p && p.selected_date) || effTodayChrome;
+        const isLiveSqqqChrome = isSqqq && state.stage === 'view' && (!effSelChrome || effSelChrome === effTodayChrome);
+        const titleDot = document.getElementById('vizBuyTitleDot');
+        if (titleDot) {
+            titleDot.className = isSqqq
+                ? (isLiveSqqqChrome ? 'w-2.5 h-2.5 rounded-full bg-violet-400 animate-pulse' : 'w-2.5 h-2.5 rounded-full bg-violet-400')
+                : 'w-2.5 h-2.5 rounded-full bg-emerald-400';
+        }
+        const titleTxt = document.getElementById('vizBuyTitleText');
+        if (titleTxt) {
+            titleTxt.textContent = isSqqq
+                ? 'Visualize SQQQ & Active [sqqq_buyer] Map'
+                : 'Visualize Buy & Active parms.ini Map';
+        }
         const modeBadge = document.getElementById('vizBuyModeBadge');
         if (modeBadge) {
             if (isSqqq) {
@@ -259,8 +378,11 @@
         }
         const subEl = document.getElementById('vizBuySubtitle');
         if (subEl) {
+            const dc = (typeof window !== 'undefined' && window.__DASHBOARD_CONFIG__) ? window.__DASHBOARD_CONFIG__ : {};
+            const trkSym = cfg.sqqq_tracking_symbol || dc.sqqqBuyerTrackingSymbol || cfg.nasdaq_symbol || 'QQQ';
+            const purSym = cfg.sqqq_purchase_symbol || dc.sqqqBuyerPurchaseSymbol || state.symbol || 'SQQQ';
             subEl.textContent = isSqqq
-                ? `Minute-by-minute [sqqq_buyer] (${cfg.sqqq_purchase_symbol || 'SQQQ'} via inverse ${cfg.sqqq_tracking_symbol || cfg.nasdaq_symbol || 'QQQ'} < 0) + [option_buyer] parms.ini map`
+                ? `Minute-by-minute [sqqq_buyer] (Buy ${purSym} via inverse ${trkSym} < 0 · ignores open gate) + [option_buyer] parms.ini map`
                 : 'Minute-by-minute [option_buyer] parms.ini map, enabled status, gate proximity & Inspect kinematics';
         }
 
@@ -527,6 +649,38 @@
             els.push(`<text x="${PL + PLOT_W + 4}" y="${sellLabelY.toFixed(1)}" fill="#fb7185" font-size="8.5" font-weight="700" font-family="monospace">SELL ${rsiHigh.toFixed(0)}</text>`);
         }
 
+        // Shade out-of-entry-window spans (Gate 1: entry_window_start_et..entry_window_end_et)
+        const winSummarySvg = _getEntryWindowSummary(cfg);
+        if (winSummarySvg.enabled && n > 0) {
+            const halfStep = (PLOT_W / Math.max(1, totalSlots)) * 0.5;
+            let segStart = null;
+            const flushOutSeg = (segEnd) => {
+                if (segStart === null) return;
+                const x1 = Math.max(PL + 1, xOf(segStart) - halfStep);
+                const x2 = Math.min(PL + PLOT_W - 1, xOf(segEnd) + halfStep);
+                const w = Math.max(1.5, x2 - x1);
+                const tipTxt = `Outside Entry Window · Allowed: ${winSummarySvg.combined}`;
+                els.push(`<rect class="vb-chart-gate" data-vb-gate="entry_window" x="${x1.toFixed(1)}" y="${B1_TOP + 1}" width="${w.toFixed(1)}" height="${(B4_BOT - B1_TOP - 2).toFixed(1)}" fill="#f43f5e" fill-opacity="0.055"><title>${_esc(tipTxt)}</title></rect>`);
+                if (segStart > 0) {
+                    els.push(`<line class="vb-chart-gate" data-vb-gate="entry_window" x1="${x1.toFixed(1)}" y1="${B1_TOP + 1}" x2="${x1.toFixed(1)}" y2="${B4_BOT - 1}" stroke="#fb7185" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="3 3"/>`);
+                }
+                if (segEnd < n - 1) {
+                    els.push(`<line class="vb-chart-gate" data-vb-gate="entry_window" x1="${x2.toFixed(1)}" y1="${B1_TOP + 1}" x2="${x2.toFixed(1)}" y2="${B4_BOT - 1}" stroke="#fb7185" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="3 3"/>`);
+                }
+                segStart = null;
+            };
+            visibleBars.forEach((b, i) => {
+                const gw = b && b.gates ? b.gates.entry_window : null;
+                const isOut = Boolean(gw && gw.enabled && gw.status !== 'PASS');
+                if (isOut) {
+                    if (segStart === null) segStart = i;
+                } else {
+                    flushOutSeg(i - 1);
+                }
+            });
+            flushOutSeg(n - 1);
+        }
+
         // Build polylines + columns
         const pricePts = [], smoothPts = [], velPts = [], accPts = [], rsiPts = [];
         const cols = [];
@@ -715,7 +869,7 @@
             }
         });
 
-        // Draw vertical guides & Band-1 stars for Buy (red), Close/Sell (amber), and Cancel (slate)
+        // Draw vertical guides & Band-1 markers for Buy (solid red star), Close/Sell (amber star), and Cancel (hollow bright red ⊘)
         const _colStagger = (colIdx, kind) => {
             const kinds = [];
             if (buyColSet.has(colIdx)) kinds.push('buy');
@@ -725,7 +879,7 @@
             const step = kinds.indexOf(kind) - (kinds.length - 1) / 2;
             return { dx: step * 2.8, dy: step * 5.2 };
         };
-        const _drawStarList = (list, colorHex, strokeHex, label, kind) => {
+        const _drawEventMarkers = (list, colorHex, strokeHex, label, kind) => {
             list.forEach(({ ev, colIdx }) => {
                 const col = cols[colIdx];
                 if (!col) return;
@@ -738,14 +892,24 @@
                 const qtyTxt = ev.qty ? ` x${ev.qty}` : '';
                 const conTxt = ev.contract ? `${ev.contract}${qtyTxt}` : (ev.symbol || state.symbol || '');
                 const rsnTxt = ev.reason ? ` · ${String(ev.reason).slice(0, 72)}` : '';
-                const tip = `${label}: ${conTxt} @ ${clk}${rsnTxt}`;
-                els.push(`<line x1="${drawX.toFixed(1)}" y1="${B1_TOP}" x2="${drawX.toFixed(1)}" y2="${B4_BOT}" stroke="${colorHex}" stroke-opacity="0.45" stroke-dasharray="2.5 2.5" stroke-width="1.2"/>`);
-                els.push(`<polygon points="${_starPts(drawX, drawY, 6.4, 2.7)}" fill="${colorHex}" stroke="${strokeHex}" stroke-width="0.9"><title>${_esc(tip)}</title></polygon>`);
+                const effLabel = (kind === 'buy' && ev && ev.canceled)
+                    ? 'BUY SUBMITTED (CANCELED)'
+                    : ((kind === 'buy' && ev && ev.submitted_only && !ev.canceled) ? 'BUY WORKING (OPEN)' : label);
+                const tip = `${effLabel}: ${conTxt} @ ${clk}${rsnTxt}`;
+                if (kind === 'cancel') {
+                    const rC = 3.6;
+                    const dOff = 2.45;
+                    els.push(`<line x1="${drawX.toFixed(1)}" y1="${B1_TOP}" x2="${drawX.toFixed(1)}" y2="${B4_BOT}" stroke="${colorHex}" stroke-opacity="0.40" stroke-dasharray="2.5 2.5" stroke-width="1.05"/>`);
+                    els.push(`<g data-vb-marker="cancel"><circle cx="${drawX.toFixed(1)}" cy="${drawY.toFixed(1)}" r="6.5" fill="transparent"/><circle cx="${drawX.toFixed(1)}" cy="${drawY.toFixed(1)}" r="${rC}" fill="#020617" fill-opacity="0.72" stroke="${colorHex}" stroke-width="1.4"/><line x1="${(drawX - dOff).toFixed(1)}" y1="${(drawY + dOff).toFixed(1)}" x2="${(drawX + dOff).toFixed(1)}" y2="${(drawY - dOff).toFixed(1)}" stroke="${colorHex}" stroke-width="1.4" stroke-linecap="round"/><title>${_esc(tip)}</title></g>`);
+                } else {
+                    els.push(`<line x1="${drawX.toFixed(1)}" y1="${B1_TOP}" x2="${drawX.toFixed(1)}" y2="${B4_BOT}" stroke="${colorHex}" stroke-opacity="0.45" stroke-dasharray="2.5 2.5" stroke-width="1.2"/>`);
+                    els.push(`<polygon points="${_starPts(drawX, drawY, 6.4, 2.7)}" fill="${colorHex}" stroke="${strokeHex}" stroke-width="0.9"><title>${_esc(tip)}</title></polygon>`);
+                }
             });
         };
-        _drawStarList(placedCancels, '#94a3b8', '#020617', 'CANCELED', 'cancel');
-        _drawStarList(placedBuys, '#ef4444', '#ffffff', 'BUY SUBMITTED / EXECUTED', 'buy');
-        _drawStarList(placedSells, '#f59e0b', '#020617', 'CLOSE / SELL EXECUTED', 'sell');
+        _drawEventMarkers(placedCancels, '#ff3b30', '#020617', 'CANCELED', 'cancel');
+        _drawEventMarkers(placedBuys, '#ef4444', '#ffffff', 'BUY SUBMITTED / EXECUTED', 'buy');
+        _drawEventMarkers(placedSells, '#f59e0b', '#020617', 'CLOSE / SELL EXECUTED', 'sell');
 
         // X-axis tick labels
         const tickCount = Math.min(6, n);
@@ -809,7 +973,11 @@
         });
 
         // GATE 1: Entry Time Window
-        const gWin = g.entry_window || { enabled: Boolean(cfg.entry_window_start_et || cfg.entry_window_end_et), status: (cfg.entry_window_start_et || cfg.entry_window_end_et) ? 'N/A' : 'DISABLED', proximity_pct: 100, detail: '' };
+        const winMeta = _getEntryWindowSummary(cfg);
+        const gWin = g.entry_window || { enabled: winMeta.enabled, status: winMeta.enabled ? 'N/A' : 'DISABLED', proximity_pct: 100, detail: '' };
+        const winDisplaySub = winMeta.enabled
+            ? ` · <span class="text-cyan-300 font-semibold mono">${_esc(winMeta.displayRange || winMeta.etRange)}</span>${winMeta.displayRange ? ` <span class="text-slate-400 mono">(${_esc(winMeta.etRange)})</span>` : ''}`
+            : '';
         cards.push({
             id: 'entry_window',
             code: 'GATE 1',
@@ -818,7 +986,7 @@
             status: gWin.status,
             proximity: gWin.proximity_pct,
             cadence: gWin.enabled ? '15s + 1m' : 'OFF',
-            detail: `${_pTag('entry_window_start_et', cfg.entry_window_start_et || 'blank')} · ${_pTag('entry_window_end_et', cfg.entry_window_end_et || 'blank')}<div class="text-[10px] text-slate-300 mt-0.5">${_esc(gWin.detail || '')}</div>`,
+            detail: `${_pTag('entry_window_start_et', cfg.entry_window_start_et || 'blank')} · ${_pTag('entry_window_end_et', cfg.entry_window_end_et || 'blank')}${winDisplaySub}<div class="text-[10px] text-slate-300 mt-0.5">${_esc(gWin.detail || '')}</div>`,
             actualSummary: gWin.actual || '--',
         });
 
@@ -921,14 +1089,16 @@
         });
 
         // GATE 8: Portfolio, Exposure & Cooldown
-        const openN = Number(portfolio.open_option_count || 0);
+        const gPortRaw = g.portfolio || null;
+        const openN = Number((gPortRaw && gPortRaw.open_at_bar !== undefined && gPortRaw.open_at_bar !== null) ? gPortRaw.open_at_bar : (portfolio.open_option_count || 0));
         const maxOpen = Number(cfg.max_open_contracts || 1);
-        const cdRem = Number(portfolio.cooldown_remaining_sec || 0);
-        const dupBlocked = Boolean(!cfg.allow_duplicate_underlying && portfolio.holding_this_underlying);
+        const cdRem = Number((gPortRaw && gPortRaw.cooldown_at_bar !== undefined && gPortRaw.cooldown_at_bar !== null) ? gPortRaw.cooldown_at_bar : (portfolio.cooldown_remaining_sec || 0));
+        const holdingBar = (gPortRaw && gPortRaw.holding_at_bar !== undefined && gPortRaw.holding_at_bar !== null) ? Boolean(gPortRaw.holding_at_bar) : Boolean(portfolio.holding_this_underlying);
+        const dupBlocked = Boolean(!cfg.allow_duplicate_underlying && holdingBar);
         const capBlocked = openN >= maxOpen;
         const portFail = dupBlocked || capBlocked || cdRem > 0;
         const portClose = !portFail && (openN === maxOpen - 1);
-        const gPort = g.portfolio || {
+        const gPort = gPortRaw || {
             enabled: true,
             status: portFail ? 'FAIL' : (portClose ? 'CLOSE' : 'PASS'),
             proximity_pct: portFail ? 20 : (portClose ? 80 : 100),
@@ -965,6 +1135,7 @@
         };
         const oiEn = (cfg.contract_min_open_interest || 0) > 0;
         const volEn = (cfg.contract_min_volume || 0) > 0;
+        const chainPickPrefix = (gCont.is_live_edge === false) ? 'Current live chain:' : 'Cached chain pick:';
         cards.push({
             id: 'contract_sel',
             code: 'GATE 9',
@@ -973,7 +1144,7 @@
             status: gCont.status,
             proximity: gCont.proximity_pct,
             cadence: cfg.contract_selection_mode || 'plus2_otm',
-            detail: `${_pTag('contract_selection_mode', cfg.contract_selection_mode)} · ${_pTag('max_spread_pct', `${maxSpr.toFixed(1)}%`)} · ${_pTag('require_right_match', cfg.require_right_match)} · ${_pTag('max_single_trade_dollars', `$${Number(cfg.max_single_trade_dollars).toFixed(0)}`)} · ${_pTag('invest_buffer_withhold_pct', `${cfg.invest_buffer_withhold_pct}%`)} · ${_pTag('contract_min_open_interest', oiEn ? cfg.contract_min_open_interest : '0 (off)')} · ${_pTag('contract_min_volume', volEn ? cfg.contract_min_volume : '0 (off)')}${gCont.detail ? `<div class="text-[10px] text-slate-300 mt-0.5">${_esc(gCont.detail)}</div>` : ''}${cc && cc.contract ? `<div class="text-[10px] text-cyan-300 mt-0.5">Cached chain pick: <strong>${_esc(cc.contract)}</strong>${spreadPct !== null ? ` · spread ${spreadPct.toFixed(2)}%` : ''}</div>` : ''}`,
+            detail: `${_pTag('contract_selection_mode', cfg.contract_selection_mode)} · ${_pTag('max_spread_pct', `${maxSpr.toFixed(1)}%`)} · ${_pTag('require_right_match', cfg.require_right_match)} · ${_pTag('max_single_trade_dollars', `$${Number(cfg.max_single_trade_dollars).toFixed(0)}`)} · ${_pTag('invest_buffer_withhold_pct', `${cfg.invest_buffer_withhold_pct}%`)} · ${_pTag('contract_min_open_interest', oiEn ? cfg.contract_min_open_interest : '0 (off)')} · ${_pTag('contract_min_volume', volEn ? cfg.contract_min_volume : '0 (off)')}${gCont.detail ? `<div class="text-[10px] text-slate-300 mt-0.5">${_esc(gCont.detail)}</div>` : ''}${cc && cc.contract ? `<div class="text-[10px] text-cyan-300 mt-0.5">${chainPickPrefix} <strong>${_esc(cc.contract)}</strong>${spreadPct !== null ? ` · spread ${spreadPct.toFixed(2)}%` : ''}</div>` : ''}`,
             actualSummary: gCont.actual || (spreadPct !== null ? `Spr ${spreadPct.toFixed(1)}%` : (cfg.contract_selection_mode || '--')),
         });
 
@@ -1057,8 +1228,10 @@
     function _renderMinuteTableRows(bars, cfg, p) {
         const buyMinSet = new Set();
         const sellMinSet = new Set();
+        const cancelMinSet = new Set();
         ((p && p.buy_events) || []).forEach((ev) => { const m = _eventMinIdx(ev, false); if (m !== null) buyMinSet.add(m); });
         ((p && p.sell_events) || []).forEach((ev) => { const m = _eventMinIdx(ev, false); if (m !== null) sellMinSet.add(m); });
+        ((p && p.cancel_events) || []).forEach((ev) => { const m = _eventMinIdx(ev, true); if (m !== null) cancelMinSet.add(m); });
 
         let filtered = bars.map((b, i) => ({ b, idx: i })).reverse();
         if (state.tableFilter === 'close_or_pass') {
@@ -1137,11 +1310,13 @@
             const bm = _statusBadgeMeta(b.overall_status, true);
             const tally = _formatGateTally(b);
             const barMin = _toMinIdx(b && (b.timestamp || b.minute));
+            const hasCancelMark = barMin !== null && cancelMinSet.has(barMin);
             const hasBuyStar = (barMin !== null && buyMinSet.has(barMin)) || _isBuySubmitDecision(b.logged_decision);
             const hasSellStar = barMin !== null && sellMinSet.has(barMin);
             const starBadges = [
                 hasBuyStar ? `<span class="px-1 py-0.2 rounded border text-[9px] font-bold bg-red-500/20 text-red-300 border-red-400/50 mr-1" title="BUY submitted / executed">&#9733; BUY</span>` : '',
                 hasSellStar ? `<span class="px-1 py-0.2 rounded border text-[9px] font-bold bg-amber-500/20 text-amber-300 border-amber-400/50 mr-1" title="Option CLOSE / SELL executed">&#9733; CLOSE</span>` : '',
+                hasCancelMark ? `<span class="px-1 py-0.2 rounded border text-[9px] font-bold bg-red-500/15 text-red-400 border-red-500/55 mr-1" title="Order canceled / unfilled">&#8856; CANCELED</span>` : '',
             ].join('');
             const logBadge = b.logged_decision
                 ? `<span class="px-1 py-0.2 rounded border text-[9px] font-bold bg-indigo-500/20 text-indigo-200 border-indigo-400/45 mr-1">LOG: ${_esc(b.logged_decision)}</span>`
@@ -1186,7 +1361,7 @@
         const bmTop = _statusBadgeMeta(activeBar ? activeBar.overall_status : 'REJECTED', cfg.enabled);
         const topTally = _formatGateTally(activeBar);
         const pDelta = _num(activeBar && activeBar.projected_delta);
-        const viewClock = activeBar ? `${_fmtBarDateShort(activeBar)} ${_fmtBarClock(activeBar, Boolean(activeBar.is_live_tick))}` : '--';
+        const viewClock = activeBar ? `${_fmtBarDateShort(activeBar)} ${_fmtBarDualClock(activeBar, cfg, Boolean(activeBar.is_live_tick))}` : '--';
         const isPinned = state.pinnedBarIdx !== null && activeBar;
         const isHover = !isPinned && state.hoverBarIdx !== null && activeBar;
         const crossTxt = String((activeBar && activeBar.crossover_signal) || 'none').replace(/_/g, ' ');
@@ -1213,17 +1388,31 @@
         `;
     }
 
+    function _renderChartWindowBadgeHtml(cfg) {
+        const winMeta = _getEntryWindowSummary(cfg);
+        if (!winMeta.enabled) {
+            return `Window: <span class="text-slate-400">Unrestricted</span>`;
+        }
+        if (winMeta.displayRange) {
+            return `Window: <strong class="text-cyan-300">${_esc(winMeta.displayRange)}</strong> <span class="text-slate-400">(${_esc(winMeta.etRange)})</span>`;
+        }
+        return `Window: <strong class="text-cyan-300">${_esc(winMeta.etRange)}</strong>`;
+    }
+
     function _renderReadoutHtml(activeBar, p) {
-        const viewClock = activeBar ? `${_fmtBarDateShort(activeBar)} ${_fmtBarClock(activeBar, Boolean(activeBar.is_live_tick))}` : '--';
+        const cfg = (p && p.buy_config) || {};
+        const viewClock = activeBar ? `${_fmtBarDateShort(activeBar)} ${_fmtBarDualClock(activeBar, cfg, Boolean(activeBar.is_live_tick))}` : '--';
         const activeReason = (activeBar && (activeBar.logged_reason || activeBar.composite_reason)) || 'Awaiting bar telemetry...';
         const activeLogDec = activeBar && activeBar.logged_decision ? `[${activeBar.logged_decision}] ` : '';
         const barMin = _toMinIdx(activeBar && (activeBar.timestamp || activeBar.minute));
+        const hasCancel = barMin !== null && ((p && p.cancel_events) || []).some((ev) => _eventMinIdx(ev, true) === barMin);
         const hasBuy = (barMin !== null && ((p && p.buy_events) || []).some((ev) => _eventMinIdx(ev, false) === barMin))
             || _isBuySubmitDecision(activeBar && activeBar.logged_decision);
         const hasSell = barMin !== null && ((p && p.sell_events) || []).some((ev) => _eventMinIdx(ev, false) === barMin);
         const evTag = [
             hasBuy ? `<span class="px-1 py-0.2 rounded bg-red-500/20 text-red-300 border border-red-400/45 text-[9.5px] font-bold">&#9733; BUY</span>` : '',
             hasSell ? `<span class="px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-400/45 text-[9.5px] font-bold">&#9733; CLOSE/SELL</span>` : '',
+            hasCancel ? `<span class="px-1 py-0.2 rounded bg-red-500/15 text-red-400 border border-red-500/55 text-[9.5px] font-bold">&#8856; CANCELED</span>` : '',
         ].filter(Boolean).join(' ');
         const reasonCls = activeReason === 'Awaiting bar telemetry...' && !activeBar ? 'temp-info-blink' : 'text-slate-300';
         return `<span class="inline-flex flex-wrap items-center gap-1.5"><strong class="text-cyan-300">${_esc(viewClock)}</strong>${evTag ? ` ${evTag}` : ''} · Close ${_esc(_px(activeBar && activeBar.close))} · v ${_fmtSigned(activeBar && (activeBar.smoothed_velocity ?? activeBar.price_velocity), 3)} · a ${_fmtSigned(activeBar && (activeBar.smoothed_acceleration ?? activeBar.price_acceleration), 3)}</span><span class="${reasonCls} truncate max-w-[430px]">${_esc(activeLogDec + activeReason)}</span>`;
@@ -1244,7 +1433,7 @@
 
         _syncRightGateCards(activeBar, cfg, p.portfolio_state || {}, p.nasdaq_market);
 
-        const viewClock = activeBar ? `${_fmtBarDateShort(activeBar)} ${_fmtBarClock(activeBar, Boolean(activeBar.is_live_tick))}` : '--';
+        const viewClock = activeBar ? `${_fmtBarDateShort(activeBar)} ${_fmtBarDualClock(activeBar, cfg, Boolean(activeBar.is_live_tick))}` : '--';
         const rightHintEl = document.getElementById('vizBuyRightHint');
         if (rightHintEl) {
             rightHintEl.innerHTML = `Shows enabled/disabled status and proximity at <strong class="text-cyan-300">${_esc(viewClock)}</strong> (hover chart or click row to inspect)`;
@@ -1355,12 +1544,18 @@
         const defDate = state.selectedDate || state.defaultDate || today;
         const dates = Array.isArray(state.availableDates) ? state.availableDates : [];
 
+        const isSqqqPrompt = (state.viewMode === 'sqqq');
+        const promptTitle = isSqqqPrompt ? 'Visualize SQQQ · Lookback Date Prompt' : 'Visualize Buy · Lookback Date Prompt';
+        const promptBtnTxt = isSqqqPrompt ? 'Open Visualize SQQQ &rarr;' : 'Open Visualize Buy &rarr;';
+        const promptAccent = isSqqqPrompt ? 'text-violet-300' : 'text-cyan-300';
+        const promptDot = isSqqqPrompt ? 'bg-violet-400' : 'bg-cyan-400';
+
         const chipsHtml = state.datesLoading && dates.length === 0
-            ? `<div class="text-xs mono py-6 text-center temp-info-blink">Scanning available trading sessions &amp; option_buyer logs for ${_esc(state.symbol)}...</div>`
+            ? `<div class="text-xs mono py-6 text-center temp-info-blink">Scanning available trading sessions &amp; ${isSqqqPrompt ? 'sqqq_buyer' : 'option_buyer'} logs for ${_esc(state.symbol)}...</div>`
             : (dates.length
                 ? dates.map((d) => {
                     const isSel = d.date === defDate;
-                    const hasData = (d.bars_count || 0) > 0 || (d.logs_count || 0) > 0;
+                    const hasData = (d.bars_count || 0) > 0 || (d.logs_count || 0) > 0 || (d.buy_events_count || 0) > 0 || (d.cancel_events_count || 0) > 0;
                     const badgeCls = d.is_today
                         ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/45'
                         : 'bg-amber-500/15 text-amber-200 border-amber-400/45';
@@ -1375,10 +1570,10 @@
                                     <span class="text-[9.5px] px-1.5 py-0.5 rounded border font-semibold mono ${badgeCls}">${d.is_today ? 'REALTIME' : 'LOOKBACK'}</span>
                                 </div>
                                 <div class="text-[10.5px] text-slate-400 mono mt-0.5">
-                                    ${Number(d.bars_count || 0)} bars · ${Number(d.logs_count || 0)} BUY logs${d.buy_events_count ? ` · ${Number(d.buy_events_count)} filled buys` : ''}
+                                    ${Number(d.bars_count || 0)} bars · ${Number(d.logs_count || 0)} ${isSqqqPrompt ? 'SQQQ ' : ''}BUY logs${d.buy_events_count ? ` · ${Number(d.buy_events_count)} buys` : ''}${d.cancel_events_count ? ` · ${Number(d.cancel_events_count)} canceled` : ''}
                                 </div>
                             </div>
-                            <span class="text-[11px] font-semibold text-cyan-300 mono shrink-0">Open &rarr;</span>
+                            <span class="text-[11px] font-semibold ${promptAccent} mono shrink-0">Open &rarr;</span>
                         </button>
                     `;
                 }).join('')
@@ -1388,13 +1583,13 @@
             <div class="max-w-2xl mx-auto my-4 bg-slate-950/85 border border-slate-700/90 rounded-2xl p-5 sm:p-6 shadow-2xl space-y-5">
                 <div class="flex items-start justify-between gap-3">
                     <div>
-                        <div class="inline-flex items-center gap-2 text-[10.5px] uppercase tracking-wider font-bold text-cyan-300 mono mb-1">
-                            <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
-                            <span>Visualize Buy · Lookback Date Prompt</span>
+                        <div class="inline-flex items-center gap-2 text-[10.5px] uppercase tracking-wider font-bold ${promptAccent} mono mb-1">
+                            <span class="w-2 h-2 rounded-full ${promptDot}"></span>
+                            <span>${promptTitle}</span>
                         </div>
-                        <h4 class="text-base font-extrabold text-white">Select Trading Date for <span class="text-cyan-300">${_esc(state.symbol || '--')}</span></h4>
+                        <h4 class="text-base font-extrabold text-white">Select Trading Date for <span class="${promptAccent}">${_esc(state.symbol || '--')}</span></h4>
                         <p class="text-xs text-slate-400 mt-1 leading-relaxed">
-                            Inspect &amp; symbol tracker log rows stay strictly realtime (today only). Pick <strong class="text-slate-200">Today</strong> for live monitoring or choose a prior session below to look back at historical gates, RSI proximity, and BUY logs.
+                            Inspect &amp; symbol tracker log rows stay strictly realtime (today only). Pick <strong class="text-slate-200">Today</strong> for live monitoring or choose a prior session below to look back at historical gates, RSI proximity, and ${isSqqqPrompt ? 'SQQQ Buyer ' : ''}BUY logs.
                         </p>
                     </div>
                 </div>
@@ -1404,8 +1599,8 @@
                         <label for="vizBuyPromptDateInput" class="block text-[10.5px] uppercase tracking-wider text-slate-400 font-semibold mono mb-1">Session / Lookback Date</label>
                         <input id="vizBuyPromptDateInput" type="date" value="${_esc(defDate)}" max="${_esc(today)}" class="w-full bg-slate-950 border border-slate-700 focus:border-cyan-400 rounded-lg px-3 py-2 text-xs text-white mono focus:outline-none" />
                     </div>
-                    <button type="submit" class="px-4 py-2 rounded-lg bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white text-xs font-bold mono shadow-md transition cursor-pointer">
-                        Open Visualize Buy &rarr;
+                    <button type="submit" class="px-4 py-2 rounded-lg bg-gradient-to-r ${isSqqqPrompt ? 'from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500' : 'from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500'} text-white text-xs font-bold mono shadow-md transition cursor-pointer">
+                        ${promptBtnTxt}
                     </button>
                 </form>
 
@@ -1442,6 +1637,7 @@
             <span class="inline-flex items-center gap-1 text-amber-300" title="RSI within +5 of BUY threshold (CLOSE ~ gate) on Band 3"><span class="w-2 h-2 rounded-full bg-amber-400 inline-block"></span>Near Buy</span>
             <span class="inline-flex items-center gap-1 text-red-400" title="Submitted or filled option BUY on Band 1 Price">&#9733; Buy</span>
             <span class="inline-flex items-center gap-1 text-amber-300" title="Executed or submitted option CLOSE / SELL on Band 1 Price">&#9733; Close/Sell</span>
+            <span class="inline-flex items-center gap-1 text-red-400" title="Canceled, expired, or rejected option order on Band 1 Price (unfilled)"><svg viewBox="0 0 14 14" class="w-2.5 h-2.5 inline-block shrink-0" aria-hidden="true"><circle cx="7" cy="7" r="4.2" fill="none" stroke="#ff3b30" stroke-width="1.45"/><line x1="4.1" y1="9.9" x2="9.9" y2="4.1" stroke="#ff3b30" stroke-width="1.45" stroke-linecap="round"/></svg><span>Canceled</span></span>
             ${sellLegendExtra}
         `;
     }
@@ -1539,6 +1735,7 @@
                                 <div class="flex flex-wrap items-center gap-2">
                                     <span class="text-[11px] font-bold uppercase tracking-wider text-slate-200">Inspect Kinematics &amp; Minute Buy-Threshold Overlay</span>
                                     <div id="vizBuyWindowGroup" class="inline-flex items-center rounded-lg border border-slate-700/80 bg-slate-900/90 p-0.5 text-[10px] mono"></div>
+                                    <span id="vizBuyChartWindowBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900/90 border border-slate-700/80 text-[10px] mono text-slate-300" title="Gate 1 trading window in active display timezone and US/Eastern"></span>
                                 </div>
                                 <button id="btnVizBuyNow" type="button" onclick="window._vizBuyOpenBuyNow()" class="buy-now-urgent-btn inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-gradient-to-r from-emerald-600 via-green-500 to-emerald-600 hover:from-emerald-500 hover:via-green-400 hover:to-emerald-500 text-white border border-emerald-300/90 text-[11px] font-extrabold tracking-wide shadow-md transition disabled:opacity-35 disabled:cursor-not-allowed disabled:shadow-none cursor-pointer shrink-0" title="Instant LIMIT or MARKET Option Buy for symbol">
                                     <svg class="buy-now-bolt-icon w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -1616,7 +1813,7 @@
         const closeCnt = bars.filter((b) => b.overall_status === 'CLOSE').length;
         const qualCnt = bars.filter((b) => b.overall_status === 'QUALIFIED').length;
         const logCnt = bars.filter((b) => Boolean(b.logged_decision)).length;
-        const viewClock = activeBar ? `${_fmtBarDateShort(activeBar)} ${_fmtBarClock(activeBar, Boolean(activeBar.is_live_tick))}` : '--';
+        const viewClock = activeBar ? `${_fmtBarDateShort(activeBar)} ${_fmtBarDualClock(activeBar, cfg, Boolean(activeBar.is_live_tick))}` : '--';
 
         const buyEvents = Array.isArray(p.buy_events) ? p.buy_events : [];
         const sellEvents = Array.isArray(p.sell_events) ? p.sell_events : [];
@@ -1637,6 +1834,7 @@
         _setHtmlIfChanged(document.getElementById('vizBuyBuyNowBanner'), _renderBuyNowBannerHtml());
         _setHtmlIfChanged(document.getElementById('vizBuySummaryBanner'), _renderSummaryBannerHtml(p, cfg, bars, activeBar));
         _setHtmlIfChanged(document.getElementById('vizBuyWindowGroup'), _renderWindowGroupHtml());
+        _setHtmlIfChanged(document.getElementById('vizBuyChartWindowBadge'), _renderChartWindowBadgeHtml(cfg));
         _syncVizBuyNowButton(cfg);
         _setHtmlIfChanged(document.getElementById('vizBuyChartLegend'), _renderChartLegendHtml(cfg, sellLegendExtra));
         _setHtmlIfChanged(document.getElementById('vizBuyHoverReadout'), _renderReadoutHtml(activeBar, p));
@@ -1691,11 +1889,13 @@
             return;
         }
         if (state.loading && !state.payload) {
-            body.innerHTML = `<div class="text-xs text-center py-12 mono temp-info-blink">Loading [option_buyer] parms.ini map and telemetry for ${_esc(state.symbol)} (${_esc(state.selectedDate || 'today')})...</div>`;
+            const secLbl = state.viewMode === 'sqqq' ? '[sqqq_buyer]' : '[option_buyer]';
+            body.innerHTML = `<div class="text-xs text-center py-12 mono temp-info-blink">Loading ${secLbl} parms.ini map and telemetry for ${_esc(state.symbol)} (${_esc(state.selectedDate || 'today')})...</div>`;
             return;
         }
         if (state.error && !state.payload) {
-            body.innerHTML = `<div class="p-4 rounded-xl bg-rose-950/40 border border-rose-500/50 text-xs mono text-rose-200">Failed to load Visualize Buy telemetry: ${_esc(state.error)}</div>`;
+            const viewLbl = state.viewMode === 'sqqq' ? 'Visualize SQQQ' : 'Visualize Buy';
+            body.innerHTML = `<div class="p-4 rounded-xl bg-rose-950/40 border border-rose-500/50 text-xs mono text-rose-200">Failed to load ${viewLbl} telemetry: ${_esc(state.error)}</div>`;
             return;
         }
         const p = state.payload;
@@ -1724,7 +1924,8 @@
     }
 
     function _vizCacheKey(sym, dateStr, cad) {
-        return `${String(sym || '').trim().toUpperCase()}|${String(dateStr || '').trim()}|${cad === '5s' ? '5s' : '1m'}`;
+        const modeTag = state.viewMode === 'sqqq' ? 'sqqq' : 'buy';
+        return `${modeTag}|${String(sym || '').trim().toUpperCase()}|${String(dateStr || '').trim()}|${cad === '5s' ? '5s' : '1m'}`;
     }
 
     function _getCachedVizPayload(sym, dateStr, cad, maxAgeMs = 20000) {
@@ -1757,7 +1958,8 @@
         state.datesLoading = true;
         _renderBody();
         try {
-            const url = `/api/visualize-buy?symbol=${encodeURIComponent(state.symbol)}&dates_only=1&_ts=${Date.now()}`;
+            const ep = state.viewMode === 'sqqq' ? '/api/visualize-sqqq' : '/api/visualize-buy';
+            const url = `${ep}?symbol=${encodeURIComponent(state.symbol)}&dates_only=1&_ts=${Date.now()}`;
             const fetchOpts = { cache: 'no-store' };
             if (ctrl) fetchOpts.signal = ctrl.signal;
             const resp = await fetch(url, fetchOpts);
@@ -1803,6 +2005,7 @@
         const reqSym = state.symbol;
         const reqDate = state.selectedDate || '';
         const reqCad = state.cadence;
+        const reqMode = state.viewMode;
         state.viewInFlight = true;
         if (showLoader && (!state.payload || !Array.isArray(state.payload.history))) {
             state.loading = true;
@@ -1812,7 +2015,8 @@
             const limit = Math.max(390, state.windowBars || 60);
             const isToday = !reqDate || !state.todayDate || reqDate === state.todayDate;
             const dateQ = reqDate ? `&date=${encodeURIComponent(reqDate)}` : '';
-            const url = `/api/visualize-buy?symbol=${encodeURIComponent(reqSym)}&limit=${limit}&include_live_ticks=${(isToday && reqCad === '5s') ? '1' : '0'}${dateQ}&_ts=${Date.now()}`;
+            const ep = reqMode === 'sqqq' ? '/api/visualize-sqqq' : '/api/visualize-buy';
+            const url = `${ep}?symbol=${encodeURIComponent(reqSym)}&limit=${limit}&include_live_ticks=${(isToday && reqCad === '5s') ? '1' : '0'}${dateQ}&_ts=${Date.now()}`;
             const fetchOpts = { cache: 'no-store' };
             if (ctrl) fetchOpts.signal = ctrl.signal;
             const resp = await fetch(url, fetchOpts);
@@ -1866,6 +2070,7 @@
         if (state.datesAbortCtrl) { try { state.datesAbortCtrl.abort(); } catch (_) {} state.datesAbortCtrl = null; }
         if (state.viewAbortCtrl) { try { state.viewAbortCtrl.abort(); } catch (_) {} state.viewAbortCtrl = null; }
         state.viewInFlight = false;
+        state.viewMode = (typeof _isSqqqBuyerSymbol === 'function' && _isSqqqBuyerSymbol(cleanSym)) ? 'sqqq' : 'buy';
         state.symbol = cleanSym;
         state.stage = 'date_prompt';
         state.selectedDate = '';
@@ -1886,6 +2091,48 @@
         _fetchAvailableDates();
     };
 
+    window.openVisualizeSqqqModal = function (optsOrSym) {
+        const dc = (typeof window !== 'undefined' && window.__DASHBOARD_CONFIG__) ? window.__DASHBOARD_CONFIG__ : {};
+        const defaultSqqqSym = String(dc.sqqqBuyerPurchaseSymbol || 'SQQQ').trim().toUpperCase() || 'SQQQ';
+        let reqSym = defaultSqqqSym;
+        let reqDate = '';
+        if (typeof optsOrSym === 'string' && optsOrSym.trim()) {
+            reqSym = optsOrSym.trim().toUpperCase();
+        } else if (optsOrSym && typeof optsOrSym === 'object') {
+            if (optsOrSym.symbol && String(optsOrSym.symbol).trim()) {
+                reqSym = String(optsOrSym.symbol).trim().toUpperCase();
+            }
+            if (optsOrSym.date && String(optsOrSym.date).trim()) {
+                reqDate = String(optsOrSym.date).trim().slice(0, 10);
+            }
+        }
+        const modal = _ensureModalDom();
+        if (state.datesAbortCtrl) { try { state.datesAbortCtrl.abort(); } catch (_) {} state.datesAbortCtrl = null; }
+        if (state.viewAbortCtrl) { try { state.viewAbortCtrl.abort(); } catch (_) {} state.viewAbortCtrl = null; }
+        state.viewInFlight = false;
+        state.viewMode = 'sqqq';
+        state.symbol = reqSym;
+        state.stage = 'view';
+        state.todayDate = _localTodayIso();
+        state.defaultDate = state.todayDate;
+        state.selectedDate = reqDate || state.todayDate;
+        state.availableDates = [];
+        state.hoverBarIdx = null;
+        state.pinnedBarIdx = null;
+        state.error = null;
+        if (typeof window !== 'undefined' && (window._trackerUpdateCadence === '5s' || window._trackerUpdateCadence === '1m')) {
+            state.cadence = window._trackerUpdateCadence;
+        }
+        const cached = _getCachedVizPayload(reqSym, state.selectedDate, state.cadence);
+        state.payload = cached || null;
+        state.isOpen = true;
+        modal.classList.remove('hidden');
+        _syncHeaderChrome();
+        if (cached) _renderBody();
+        _startTimers();
+        _fetchVisualizeBuy(!cached);
+    };
+
     window.closeVisualizeBuyModal = function () {
         const modal = document.getElementById('visualizeBuyModal');
         if (modal) modal.classList.add('hidden');
@@ -1895,6 +2142,7 @@
         if (state.viewAbortCtrl) { try { state.viewAbortCtrl.abort(); } catch (_) {} state.viewAbortCtrl = null; }
         _stopTimers();
     };
+    window.closeVisualizeSqqqModal = window.closeVisualizeBuyModal;
 
     window._vizBuyOpenDatePrompt = function () {
         if (state.viewAbortCtrl) { try { state.viewAbortCtrl.abort(); } catch (_) {} state.viewAbortCtrl = null; }
@@ -1932,19 +2180,19 @@
         const s = String(sym || '').trim().toUpperCase();
         if (!s || s === state.symbol) return;
         state.symbol = s;
+        state.viewMode = (typeof _isSqqqBuyerSymbol === 'function' && _isSqqqBuyerSymbol(s)) ? 'sqqq' : 'buy';
         state.hoverBarIdx = null;
         state.pinnedBarIdx = null;
         state.error = null;
         if (state.stage === 'date_prompt') {
             state.payload = null;
+            _syncHeaderChrome();
             _fetchAvailableDates();
         } else {
             const cached = _getCachedVizPayload(s, state.selectedDate || state.todayDate, state.cadence);
             state.payload = cached || null;
-            if (cached) {
-                _syncHeaderChrome();
-                _renderBody();
-            }
+            _syncHeaderChrome();
+            if (cached) _renderBody();
             _fetchVisualizeBuy(!cached);
         }
     };
@@ -1983,7 +2231,12 @@
 
     window._vizBuyOpenLogs = function () {
         if (typeof openOptionLogsPanel === 'function') {
-            openOptionLogsPanel(state.symbol || '');
+            const isSqqq = (state.viewMode === 'sqqq') || Boolean(state.payload && state.payload.buy_config && state.payload.buy_config.is_sqqq_buyer);
+            if (isSqqq) {
+                openOptionLogsPanel(state.symbol || '', { streamFilter: 'SQQQ', resetFilters: true });
+            } else {
+                openOptionLogsPanel(state.symbol || '');
+            }
         }
     };
 

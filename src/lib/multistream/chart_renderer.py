@@ -1165,9 +1165,30 @@ def render_kinematics_chart_png(
                         gap=3,
                         alpha=0.55,
                     )
-                canvas.draw_star(
-                    draw_bx, draw_by, 7.5, 3.2, star_color, border_color=(2, 6, 23)
-                )
+                if slot_kind == "cancel":
+                    canvas.draw_circle(
+                        draw_bx,
+                        draw_by,
+                        2.7,
+                        (2, 6, 23),
+                        border_color=star_color,
+                        border_width=1.35,
+                        alpha=0.92,
+                    )
+                    d_off = 2.0
+                    canvas.draw_line(
+                        draw_bx - d_off,
+                        draw_by + d_off,
+                        draw_bx + d_off,
+                        draw_by - d_off,
+                        star_color,
+                        width=1.35,
+                        alpha=1.0,
+                    )
+                else:
+                    canvas.draw_star(
+                        draw_bx, draw_by, 7.5, 3.2, star_color, border_color=(2, 6, 23)
+                    )
                 place_below = len(col_kinds) > 1 and slot_kind in col_kinds and col_kinds.index(slot_kind) > 0
                 lbl_y = (
                     min(p1_bot - 10, draw_by + 11)
@@ -1185,7 +1206,7 @@ def render_kinematics_chart_png(
                     bold=True,
                 )
 
-        _draw_trade_events(cancel_events, C_MUTED, "CXL", slot_kind="cancel")
+        _draw_trade_events(cancel_events, (255, 59, 48), "CXL", slot_kind="cancel")
         _draw_trade_events(buy_events, C_RED, "BUY", slot_kind="buy")
         _draw_trade_events(sell_events, C_AMBER, "SELL", slot_kind="sell")
 

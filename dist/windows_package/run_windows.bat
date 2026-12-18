@@ -21,13 +21,22 @@ if not exist "parms.ini" (
     exit /b 1
 )
 
-echo [1/3] Loading image multistream-rsi:9.8 using %CTR_BIN%...
-%CTR_BIN% load -i "multistream-rsi-9.8-windows-amd64.tar"
+if not exist "multistream-rsi-9.8-windows-amd64.tar" (
+    echo ERROR: multistream-rsi-9.8-windows-amd64.tar not found in %~dp0
+    pause
+    exit /b 1
+)
 
-echo [2/3] Removing any previous container instance...
+echo [1/4] Removing any previous container instance...
 %CTR_BIN% rm -f multistream-rsi >nul 2>&1
 
-echo [3/3] Starting multistream-rsi container on ports 5000 and 5001...
+echo [2/4] Removing old cached image using %CTR_BIN%...
+%CTR_BIN% rmi -f localhost/multistream-rsi:9.8 multistream-rsi:9.8 >nul 2>&1
+
+echo [3/4] Loading image multistream-rsi:9.8 using %CTR_BIN%...
+%CTR_BIN% load -i "multistream-rsi-9.8-windows-amd64.tar"
+
+echo [4/4] Starting multistream-rsi container on ports 5000 and 5001...
 %CTR_BIN% run -d ^
   --name multistream-rsi ^
   --restart unless-stopped ^
@@ -42,5 +51,6 @@ echo [3/3] Starting multistream-rsi container on ports 5000 and 5001...
 
 echo.
 echo Container started! Dashboard available at https://localhost:5001 (or http://localhost:5001)
+%CTR_BIN% images multistream-rsi
 %CTR_BIN% ps --filter "name=multistream-rsi"
 pause

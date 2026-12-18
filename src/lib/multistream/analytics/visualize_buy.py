@@ -36,10 +36,11 @@ from lib.multistream.time_utils import (
     _is_within_entry_window_et,
     _opt_parse_utc,
     as_utc,
+    display_tz_abbr,
     minute_utc,
 )
 
-__all__ = ["build_visualize_buy_payload"]
+__all__ = ["build_visualize_buy_payload", "build_visualize_sqqq_payload"]
 
 
 def _display_tz():
@@ -62,11 +63,92 @@ def _parse_hhmm_minutes(raw: Optional[str]) -> Optional[int]:
     return hh * 60 + mm
 
 
+def _convert_et_hhmm_to_display(
+    hhmm_str: Optional[str],
+    ref_date_str: Optional[str] = None,
+) -> tuple[str, str]:
+    """Convert an HH:MM US/Eastern clock string on ``ref_date_str`` to active DISPLAY_TZ."""
+    mins = _parse_hhmm_minutes(hhmm_str)
+    disp_tz = _display_tz()
+    fallback_abbr = str(getattr(_cfg, "DISPLAY_TIMEZONE_SETTING", "") or "PST").strip().upper() or "PST"
+    if mins is None:
+        try:
+            ref_d = (
+                datetime.strptime(str(ref_date_str or "").strip()[:10], "%Y-%m-%d")
+                if ref_date_str
+                else datetime.now(disp_tz)
+            )
+            sample = datetime(ref_d.year, ref_d.month, ref_d.day, 12, 0, tzinfo=MARKET_TZ).astimezone(disp_tz)
+            return "", (sample.tzname() or fallback_abbr)
+        except Exception:
+            return "", fallback_abbr
+    hh, mm = divmod(mins, 60)
+    try:
+        ref_d = (
+            datetime.strptime(str(ref_date_str or "").strip()[:10], "%Y-%m-%d")
+            if ref_date_str
+            else datetime.now(disp_tz)
+        )
+        et_dt = datetime(ref_d.year, ref_d.month, ref_d.day, hh, mm, tzinfo=MARKET_TZ)
+        disp_dt = et_dt.astimezone(disp_tz)
+        return disp_dt.strftime("%H:%M"), (disp_dt.tzname() or fallback_abbr)
+    except Exception:
+        return "", fallback_abbr
+
+
+def _format_entry_window_labels(
+    win_start: Optional[str],
+    win_end: Optional[str],
+    ref_date_str: Optional[str] = None,
+) -> dict[str, Any]:
+    """Build synchronized display-timezone (e.g. PST) and US/Eastern entry window strings."""
+    s_et = str(win_start or "").strip()
+    e_et = str(win_end or "").strip()
+    disp_s, abbr_s = _convert_et_hhmm_to_display(s_et, ref_date_str)
+    disp_e, abbr_e = _convert_et_hhmm_to_display(e_et, ref_date_str)
+    disp_tz_lbl = abbr_s or abbr_e or str(display_tz_abbr() or "PST")
+    if not s_et and not e_et:
+        return {
+            "display_tz_label": disp_tz_lbl,
+            "display_start": "",
+            "display_end": "",
+            "display_range": "",
+            "et_range": "",
+            "combined_range": "",
+            "is_different_tz": False,
+        }
+    et_range = f"{s_et or '*'}–{e_et or '*'} ET"
+    disp_tz = _display_tz()
+    same_tz = False
+    try:
+        ref_d = (
+            datetime.strptime(str(ref_date_str or "").strip()[:10], "%Y-%m-%d")
+            if ref_date_str
+            else datetime.now(disp_tz)
+        )
+        probe_et = datetime(ref_d.year, ref_d.month, ref_d.day, 12, 0, tzinfo=MARKET_TZ)
+        probe_disp = probe_et.astimezone(disp_tz)
+        same_tz = (probe_disp.utcoffset() == probe_et.utcoffset())
+    except Exception:
+        same_tz = False
+    disp_range = "" if same_tz else f"{disp_s or '*'}–{disp_e or '*'} {disp_tz_lbl}"
+    combined_range = f"{disp_range} ({et_range})" if disp_range else et_range
+    return {
+        "display_tz_label": disp_tz_lbl,
+        "display_start": disp_s,
+        "display_end": disp_e,
+        "display_range": disp_range,
+        "et_range": et_range,
+        "combined_range": combined_range,
+        "is_different_tz": not same_tz,
+    }
+
+
 @lru_cache(maxsize=16384)
 def _ts_meta_cached(
     ts_str: str, tz_key: str
-) -> Optional[tuple[float, str, str, str, int]]:
-    """Parse ISO timestamp once per (ts_str, tz_key) -> (min_epoch, min_iso, disp_date, et_hhmm, et_mod)."""
+) -> Optional[tuple[float, str, str, str, int, str, str]]:
+    """Parse ISO timestamp once per (ts_str, tz_key) -> (min_epoch, min_iso, disp_date, et_hhmm, et_mod, disp_hhmm, disp_abbr)."""
     dt = _opt_parse_utc(ts_str)
     if dt is None:
         return None
@@ -74,16 +156,19 @@ def _ts_meta_cached(
     min_dt = minute_utc(utc_dt)
     disp_dt = utc_dt.astimezone(_display_tz())
     et_dt = utc_dt.astimezone(MARKET_TZ)
+    disp_abbr = disp_dt.tzname() or str(getattr(_cfg, "DISPLAY_TIMEZONE_SETTING", "") or "PST")
     return (
         min_dt.timestamp(),
         min_dt.isoformat(),
         disp_dt.strftime("%Y-%m-%d"),
         et_dt.strftime("%H:%M"),
         et_dt.hour * 60 + et_dt.minute,
+        disp_dt.strftime("%H:%M"),
+        disp_abbr,
     )
 
 
-def _ts_meta(raw_ts: Any) -> Optional[tuple[float, str, str, str, int]]:
+def _ts_meta(raw_ts: Any) -> Optional[tuple[float, str, str, str, int, str, str]]:
     if not raw_ts:
         return None
     tz_key = str(_display_tz())
@@ -97,12 +182,15 @@ def _ts_meta(raw_ts: Any) -> Optional[tuple[float, str, str, str, int]]:
         min_dt = minute_utc(utc_dt)
         disp_dt = utc_dt.astimezone(_display_tz())
         et_dt = utc_dt.astimezone(MARKET_TZ)
+        disp_abbr = disp_dt.tzname() or str(getattr(_cfg, "DISPLAY_TIMEZONE_SETTING", "") or "PST")
         return (
             min_dt.timestamp(),
             min_dt.isoformat(),
             disp_dt.strftime("%Y-%m-%d"),
             et_dt.strftime("%H:%M"),
             et_dt.hour * 60 + et_dt.minute,
+            disp_dt.strftime("%H:%M"),
+            disp_abbr,
         )
     s = str(raw_ts).strip()
     return _ts_meta_cached(s, tz_key) if s else None
@@ -195,7 +283,10 @@ def _is_sqqq_buyer_symbol(symbol: Optional[str]) -> bool:
     return bool(sqqq_sym and sym_u == sqqq_sym)
 
 
-def _build_buy_config_payload(is_sqqq_buyer: bool = False) -> dict[str, Any]:
+def _build_buy_config_payload(
+    is_sqqq_buyer: bool = False,
+    target_date: Optional[str] = None,
+) -> dict[str, Any]:
     """Snapshot active buy-related parms.ini values with zero schema additions."""
     sqqq_enabled = bool(getattr(_cfg, "SQQQ_BUY_ENABLED", False))
     sqqq_track_sym = str(getattr(_cfg, "SQQQ_BUY_TRACKING_SYMBOL", "QQQ") or "QQQ").strip().upper() or "QQQ"
@@ -203,6 +294,9 @@ def _build_buy_config_payload(is_sqqq_buyer: bool = False) -> dict[str, Any]:
     eff_nq_sym = sqqq_track_sym if is_sqqq_buyer else (str(_cfg.NASDAQ_SYMBOL or "QQQ").strip().upper() or "QQQ")
     eff_nq_dir_on = True if is_sqqq_buyer else bool(_cfg.NASDAQ_MUST_BE_POSITIVE)
     eff_nq_open_on = False if is_sqqq_buyer else bool(getattr(_cfg, "NASDAQ_MUST_BE_ABOVE_OPEN", False))
+    win_start_et = str(_cfg.OPTION_BUY_ENTRY_WINDOW_START_ET or "").strip()
+    win_end_et = str(_cfg.OPTION_BUY_ENTRY_WINDOW_END_ET or "").strip()
+    win_labels = _format_entry_window_labels(win_start_et, win_end_et, target_date)
     return {
         "parms_snapshot_id": str(getattr(_cfg, "_ACTIVE_PARMS_SNAPSHOT_ID", "") or ""),
         "is_sqqq_buyer": bool(is_sqqq_buyer),
@@ -226,8 +320,15 @@ def _build_buy_config_payload(is_sqqq_buyer: bool = False) -> dict[str, Any]:
         "require_projection_alignment": bool(_cfg.OPTION_BUY_REQUIRE_PROJECTION_ALIGNMENT),
         "require_right_match": bool(_cfg.OPTION_BUY_REQUIRE_RIGHT_MATCH),
         "allowed_forecasts": sorted(list(_cfg.OPTION_BUY_ALLOWED_FORECASTS or ())),
-        "entry_window_start_et": str(_cfg.OPTION_BUY_ENTRY_WINDOW_START_ET or "").strip(),
-        "entry_window_end_et": str(_cfg.OPTION_BUY_ENTRY_WINDOW_END_ET or "").strip(),
+        "entry_window_start_et": win_start_et,
+        "entry_window_end_et": win_end_et,
+        "display_tz_label": win_labels["display_tz_label"],
+        "entry_window_display_start": win_labels["display_start"],
+        "entry_window_display_end": win_labels["display_end"],
+        "entry_window_display_tz": win_labels["display_tz_label"],
+        "entry_window_display_range": win_labels["display_range"],
+        "entry_window_et_range": win_labels["et_range"],
+        "entry_window_combined": win_labels["combined_range"],
         "cooldown_minutes": int(_cfg.OPTION_BUY_COOLDOWN_MINUTES or 0),
         "max_open_contracts": int(_cfg.OPTION_BUY_MAX_OPEN_CONTRACTS or 1),
         "allow_duplicate_underlying": bool(_cfg.OPTION_BUY_ALLOW_DUPLICATE_UNDERLYING),
@@ -718,6 +819,7 @@ def _build_nasdaq_minute_map(
     *,
     target_date: Optional[str] = None,
     date_logs: Optional[list[dict[str, Any]]] = None,
+    tracker_override: Any = None,
 ) -> tuple[Optional[float], Optional[float], dict[str, dict[str, Any]]]:
     """Return (prev_close, open_price, {minute_iso: {...}}) for NASDAQ proxy.
 
@@ -834,8 +936,14 @@ def _build_nasdaq_minute_map(
                                 "is_above_open": entry.get("is_above_open") if entry.get("is_above_open") is not None else prev_entry.get("is_above_open"),
                             }
 
-    # 3. Live in-memory nasdaq_tracker (scoped to target_date when specified)
-    nq_tracker = getattr(coordinator, "nasdaq_tracker", None) if coordinator is not None else None
+    # 3. Live in-memory nasdaq_tracker / sqqq_tracker (scoped to target_date when specified)
+    nq_tracker = tracker_override
+    if nq_tracker is None and coordinator is not None:
+        sq_t = getattr(coordinator, "sqqq_tracker", None)
+        if sq_t is not None and str(getattr(sq_t, "symbol", "") or "").strip().upper() == nq_sym:
+            nq_tracker = sq_t
+        else:
+            nq_tracker = getattr(coordinator, "nasdaq_tracker", None)
     if nq_tracker is not None and hasattr(nq_tracker, "get_status"):
         try:
             live_snap = nq_tracker.get_status()
@@ -1011,10 +1119,13 @@ def _evaluate_bar_gates(
     gates: dict[str, dict[str, Any]] = {}
     reason_tokens: list[str] = []
 
-    # 1. Entry Time Window (US/Eastern)
+    # 1. Entry Time Window (US/Eastern + Display TZ)
     win_start = cfg["entry_window_start_et"]
     win_end = cfg["entry_window_end_et"]
     has_win = bool(win_start or win_end)
+    disp_range = str(cfg.get("entry_window_display_range") or "").strip()
+    et_range = str(cfg.get("entry_window_et_range") or f"{win_start or '*'}–{win_end or '*'} ET").strip()
+    win_target_str = f"{disp_range} ({et_range})" if disp_range else et_range
     if not has_win:
         gates["entry_window"] = {
             "enabled": False,
@@ -1027,10 +1138,12 @@ def _evaluate_bar_gates(
     else:
         start_m = _parse_hhmm_minutes(win_start)
         end_m = _parse_hhmm_minutes(win_end)
+        disp_clock = ""
         if ts_meta is not None and (start_m is not None or end_m is not None):
             et_label = ts_meta[3]
             et_clock = f"{et_label} ET"
             et_mod = ts_meta[4]
+            disp_clock = f"{ts_meta[5]} {ts_meta[6]}" if disp_range else ""
             win_label = f"{win_start or '*'}-{win_end or '*'}"
             if start_m is not None and end_m is not None and start_m > end_m:
                 win_ok = et_mod >= start_m or et_mod <= end_m
@@ -1043,17 +1156,27 @@ def _evaluate_bar_gates(
             et_mod = None
             dt = _opt_parse_utc(ts_raw)
             if dt is not None:
-                et_dt = as_utc(dt).astimezone(MARKET_TZ)
+                utc_dt = as_utc(dt)
+                et_dt = utc_dt.astimezone(MARKET_TZ)
                 et_clock = et_dt.strftime("%H:%M ET")
                 et_mod = et_dt.hour * 60 + et_dt.minute
+                if disp_range:
+                    disp_dt = utc_dt.astimezone(_display_tz())
+                    d_abbr = disp_dt.tzname() or str(cfg.get("display_tz_label") or "PST")
+                    disp_clock = f"{disp_dt.strftime('%H:%M')} {d_abbr}"
+        dual_actual = f"{disp_clock} / {et_clock}" if disp_clock else et_clock
+        bracket_lbl = f"[{disp_range} · {et_range}]" if disp_range else f"[{et_range}]"
+        clock_lbl = f"{disp_clock} ({et_clock})" if disp_clock else et_clock
         if win_ok:
             gates["entry_window"] = {
                 "enabled": True,
                 "status": "PASS",
                 "proximity_pct": 100,
-                "actual": et_clock,
-                "target": f"{win_start or '*'}..{win_end or '*'} ET",
-                "detail": f"{et_clock} inside [{win_start or '*'}..{win_end or '*'}]",
+                "actual": dual_actual,
+                "display_actual": disp_clock or None,
+                "et_actual": et_clock,
+                "target": win_target_str,
+                "detail": f"{clock_lbl} inside {bracket_lbl}",
             }
         else:
             close_to_win = bool(et_mod is not None and start_m is not None and 0 < (start_m - et_mod) <= 15)
@@ -1061,9 +1184,11 @@ def _evaluate_bar_gates(
                 "enabled": True,
                 "status": "CLOSE" if close_to_win else "FAIL",
                 "proximity_pct": 75 if close_to_win else 0,
-                "actual": et_clock,
-                "target": f"{win_start or '*'}..{win_end or '*'} ET",
-                "detail": win_reject or f"Outside {win_start or '*'}..{win_end or '*'} ET",
+                "actual": dual_actual,
+                "display_actual": disp_clock or None,
+                "et_actual": et_clock,
+                "target": win_target_str,
+                "detail": f"{clock_lbl} outside {bracket_lbl}",
             }
             if win_reject:
                 reason_tokens.append(win_reject)
@@ -1549,20 +1674,67 @@ def _evaluate_bar_gates(
 
     # 8. Portfolio Caps, Cooldown & Order Sizing (GATE 8)
     p_ctx = portfolio_ctx or {}
-    open_n = int(p_ctx.get("open_option_count") or 0)
+    bar_min_ep = ts_meta[0] if ts_meta is not None else None
+    is_live_edge = bool(is_today and idx == len(bars) - 1)
     max_open = max(1, int(cfg.get("max_open_contracts") or 1))
-    cd_rem = int(p_ctx.get("cooldown_remaining_sec") or 0) if is_today else 0
-    dup_blocked = bool(
-        is_today
-        and not cfg.get("allow_duplicate_underlying")
-        and p_ctx.get("holding_this_underlying")
-    )
-    cap_blocked = bool(is_today and open_n >= max_open)
+    cd_min = float(cfg.get("cooldown_minutes") or 0.0)
     log_dec_u = str((log_rec or {}).get("decision") or "").upper()
     log_reason_l = str((log_rec or {}).get("reason") or "").lower()
+    log_buy_submitted = any(
+        tok in log_dec_u
+        for tok in ("QUALIFIED_SUBMITTED", "QUALIFIED_DRY_RUN", "ORDER_SUBMITTED", "DRY_RUN_ORDER")
+    )
+    sub_min_epochs = p_ctx.get("submitted_buy_min_epochs") or ()
+    bar_executed_buy = bool(bar_min_ep is not None and bar_min_ep in sub_min_epochs)
+    timeline_intervals = p_ctx.get("timeline_intervals") or ()
+    has_hist_timeline = bool(p_ctx.get("has_timeline"))
+
+    if is_live_edge:
+        open_n = int(p_ctx.get("open_option_count") or 0)
+        holding_at_bar = bool(p_ctx.get("holding_this_underlying"))
+        cd_rem = int(p_ctx.get("cooldown_remaining_sec") or 0)
+    elif bar_min_ep is not None:
+        target_sym_u = str(p_ctx.get("symbol") or "").strip().upper()
+        open_n = 0
+        holding_at_bar = False
+        for iv_und, iv_buy_ep, iv_sell_ep in timeline_intervals:
+            if iv_buy_ep < bar_min_ep and (iv_sell_ep is None or iv_sell_ep >= bar_min_ep):
+                open_n += 1
+                if target_sym_u and iv_und == target_sym_u:
+                    holding_at_bar = True
+        cd_rem = 0
+        if cd_min > 0:
+            sym_buy_eps = p_ctx.get("sym_buy_min_epochs") or ()
+            prev_buys = [b_ep for b_ep in sym_buy_eps if b_ep < bar_min_ep]
+            if prev_buys:
+                elapsed_s = bar_min_ep - max(prev_buys)
+                rem_s = cd_min * 60.0 - elapsed_s
+                if rem_s > 0:
+                    cd_rem = int(math.ceil(rem_s))
+    else:
+        open_n = 0
+        holding_at_bar = False
+        cd_rem = 0
+
+    dup_blocked = bool(
+        (is_live_edge or has_hist_timeline)
+        and not cfg.get("allow_duplicate_underlying")
+        and holding_at_bar
+    )
+    cap_blocked = bool((is_live_edge or has_hist_timeline) and open_n >= max_open)
     port_log_reject = (
         ("REJECTED" in log_dec_u or "SKIPPED" in log_dec_u)
-        and any(tok in log_reason_l for tok in ("cooldown", "max_open", "duplicate", "max_buys_per_minute", "position_cap"))
+        and any(
+            tok in log_reason_l
+            for tok in (
+                "cooldown",
+                "max_open",
+                "duplicate",
+                "holding",
+                "max_buys_per_minute",
+                "position_cap",
+            )
+        )
     )
     if port_log_reject:
         gates["portfolio"] = {
@@ -1572,8 +1744,25 @@ def _evaluate_bar_gates(
             "actual": "blocked",
             "target": f"open<{max_open}, cd=0",
             "detail": f"Log blocked: {(log_rec or {}).get('reason')}",
+            "open_at_bar": open_n,
+            "cooldown_at_bar": cd_rem,
+            "holding_at_bar": holding_at_bar,
+            "is_live_edge": is_live_edge,
         }
         reason_tokens.append(str((log_rec or {}).get("reason")))
+    elif log_buy_submitted or bar_executed_buy:
+        gates["portfolio"] = {
+            "enabled": True,
+            "status": "PASS",
+            "proximity_pct": 100,
+            "actual": f"{open_n}/{max_open} open" if (is_live_edge or has_hist_timeline) else "submitted",
+            "target": f"open<{max_open}",
+            "detail": f"Order submitted at bar (prior open={open_n}/{max_open}, cooldown={cfg['cooldown_minutes']}m, qty={cfg['qty']})",
+            "open_at_bar": open_n,
+            "cooldown_at_bar": cd_rem,
+            "holding_at_bar": holding_at_bar,
+            "is_live_edge": is_live_edge,
+        }
     elif dup_blocked or cap_blocked or cd_rem > 0:
         why = []
         if dup_blocked:
@@ -1589,17 +1778,25 @@ def _evaluate_bar_gates(
             "actual": "HELD" if dup_blocked else (f"{cd_rem}s cd" if cd_rem > 0 else f"{open_n}/{max_open} open"),
             "target": f"open<{max_open}, cd=0",
             "detail": "Blocked: " + ", ".join(why),
+            "open_at_bar": open_n,
+            "cooldown_at_bar": cd_rem,
+            "holding_at_bar": holding_at_bar,
+            "is_live_edge": is_live_edge,
         }
         reason_tokens.append("portfolio_limit(" + ",".join(why) + ")")
     else:
-        port_close = is_today and open_n == max_open - 1
+        port_close = (is_live_edge or has_hist_timeline) and open_n == max_open - 1
         gates["portfolio"] = {
             "enabled": True,
             "status": "CLOSE" if port_close else "PASS",
             "proximity_pct": 80 if port_close else 100,
-            "actual": f"{open_n}/{max_open} open" if is_today else f"cap {max_open}",
+            "actual": f"{open_n}/{max_open} open" if (is_live_edge or has_hist_timeline) else f"cap {max_open}",
             "target": f"open<{max_open}",
             "detail": f"open={open_n}/{max_open}, cooldown={cfg['cooldown_minutes']}m, qty={cfg['qty']}",
+            "open_at_bar": open_n,
+            "cooldown_at_bar": cd_rem,
+            "holding_at_bar": holding_at_bar,
+            "is_live_edge": is_live_edge,
         }
 
     # 9. Option Strike Selection, Spread & Liquidity (GATE 9)
@@ -1621,9 +1818,20 @@ def _evaluate_bar_gates(
             "actual": "rejected",
             "target": f"{cfg['contract_selection_mode']} <= {max_spr:.1f}%",
             "detail": f"Log blocked: {(log_rec or {}).get('reason')}",
+            "is_live_edge": is_live_edge,
         }
         reason_tokens.append(str((log_rec or {}).get("reason")))
-    elif is_today and spr_pct is not None and max_spr > 0:
+    elif log_buy_submitted or bar_executed_buy:
+        gates["contract_sel"] = {
+            "enabled": True,
+            "status": "PASS",
+            "proximity_pct": 100,
+            "actual": cfg["contract_selection_mode"] or "plus2_otm",
+            "target": f"spread <= {max_spr:.1f}%",
+            "detail": f"Contract selected & order submitted at bar · mode={cfg['contract_selection_mode']}",
+            "is_live_edge": is_live_edge,
+        }
+    elif is_live_edge and spr_pct is not None and max_spr > 0:
         if spr_pct <= max_spr:
             c_st, c_prox = "PASS", 100
         elif spr_pct <= max_spr * 1.4:
@@ -1638,6 +1846,7 @@ def _evaluate_bar_gates(
             "actual": f"Spr {spr_pct:.1f}%",
             "target": f"<= {max_spr:.1f}%",
             "detail": f"{cc.get('contract') or cfg['contract_selection_mode']} · spread {spr_pct:.2f}% (max {max_spr:.1f}%)",
+            "is_live_edge": is_live_edge,
         }
     else:
         gates["contract_sel"] = {
@@ -1647,6 +1856,7 @@ def _evaluate_bar_gates(
             "actual": cfg["contract_selection_mode"] or "plus2_otm",
             "target": f"spread <= {max_spr:.1f}%",
             "detail": f"mode={cfg['contract_selection_mode']}, max_spread={max_spr:.1f}%, max_trade=${float(cfg['max_single_trade_dollars']):.0f}",
+            "is_live_edge": is_live_edge,
         }
 
     all_gate_vals = list(gates.values())
@@ -1758,19 +1968,29 @@ def build_visualize_buy_payload(
     position_monitor: Any = None,
     target_date: Optional[str] = None,
     dates_only: bool = False,
+    sqqq_mode: bool = False,
 ) -> dict[str, Any]:
     """Assemble buy-gate config, available lookback dates, and date-scoped minute telemetry."""
     symbols = list(getattr(coordinator, "symbols", []) or []) if coordinator is not None else []
     target_sym = str(symbol or "").strip().upper()
+    if sqqq_mode and not target_sym:
+        target_sym = (
+            str(getattr(_cfg, "SQQQ_BUY_PURCHASE_SYMBOL", "SQQQ") or "SQQQ")
+            .strip()
+            .upper()
+            or "SQQQ"
+        )
     if not target_sym and symbols:
         target_sym = str(symbols[0]).strip().upper()
 
-    is_sqqq = _is_sqqq_buyer_symbol(target_sym)
-    cfg = _build_buy_config_payload(is_sqqq_buyer=is_sqqq)
-    log_stream_filter = "SQQQ" if is_sqqq else "BUY"
-
     today_date = datetime.now(_display_tz()).strftime("%Y-%m-%d")
     clean_target_date = _normalize_target_date(target_date)
+    is_sqqq = True if sqqq_mode else _is_sqqq_buyer_symbol(target_sym)
+    cfg = _build_buy_config_payload(
+        is_sqqq_buyer=is_sqqq,
+        target_date=clean_target_date or today_date,
+    )
+    log_stream_filter = "SQQQ" if is_sqqq else "BUY"
     max_hist_cap = max(2, int(_cfg.KINEMATICS_HISTORY_MAX_BARS or 2400))
     cap = max(2, min(max_hist_cap, int(history_limit or 240)))
 
@@ -1813,19 +2033,30 @@ def build_visualize_buy_payload(
     if dates_only:
         bar_counts_by_date = _fast_count_bar_dates_for_symbol(coordinator, target_sym)
         buy_ev_counts_by_date: dict[str, int] = {}
+        cancel_ev_counts_by_date: dict[str, int] = {}
         if coordinator is not None and target_sym:
             try:
-                fast_buys, _fast_sells, _fast_cancels = _gather_symbol_trade_events(
+                fast_buys, _fast_sells, fast_cancels = _gather_symbol_trade_events(
                     coordinator, target_sym, include_cancels=True
                 )
                 for ev in fast_buys:
                     dk = _date_key_in_display_tz(_trade_event_ts(ev))
                     if dk:
                         buy_ev_counts_by_date[dk] = buy_ev_counts_by_date.get(dk, 0) + 1
+                for ev in fast_cancels:
+                    dk = _date_key_in_display_tz(_trade_event_ts(ev, is_cancel=True))
+                    if dk:
+                        cancel_ev_counts_by_date[dk] = cancel_ev_counts_by_date.get(dk, 0) + 1
             except Exception:
                 buy_ev_counts_by_date = {}
+                cancel_ev_counts_by_date = {}
 
-        date_keys = set(bar_counts_by_date.keys()) | set(log_counts_by_date.keys()) | set(buy_ev_counts_by_date.keys())
+        date_keys = (
+            set(bar_counts_by_date.keys())
+            | set(log_counts_by_date.keys())
+            | set(buy_ev_counts_by_date.keys())
+            | set(cancel_ev_counts_by_date.keys())
+        )
         date_keys.add(today_date)
         available_dates = [
             {
@@ -1834,17 +2065,24 @@ def build_visualize_buy_payload(
                 "bars_count": bar_counts_by_date.get(dk, 0),
                 "logs_count": log_counts_by_date.get(dk, 0),
                 "buy_events_count": buy_ev_counts_by_date.get(dk, 0),
+                "cancel_events_count": cancel_ev_counts_by_date.get(dk, 0),
                 "is_today": (dk == today_date),
             }
             for dk in sorted(date_keys, reverse=True)
         ]
         default_date = today_date
         for d_info in available_dates:
-            if d_info["bars_count"] > 0 or d_info["logs_count"] > 0:
+            if (
+                d_info["bars_count"] > 0
+                or d_info["logs_count"] > 0
+                or d_info["buy_events_count"] > 0
+                or d_info["cancel_events_count"] > 0
+            ):
                 default_date = d_info["date"]
                 break
         return {
             "symbol": target_sym,
+            "is_sqqq_view": bool(is_sqqq),
             "available_symbols": symbols,
             "today_date": today_date,
             "default_date": default_date,
@@ -1901,7 +2139,18 @@ def build_visualize_buy_payload(
         if dk:
             buy_ev_counts_by_date[dk] = buy_ev_counts_by_date.get(dk, 0) + 1
 
-    date_keys = set(bar_counts_by_date.keys()) | set(log_counts_by_date.keys()) | set(buy_ev_counts_by_date.keys())
+    cancel_ev_counts_by_date: dict[str, int] = {}
+    for ev in all_cancel_events:
+        dk = _date_key_in_display_tz(_trade_event_ts(ev, is_cancel=True))
+        if dk:
+            cancel_ev_counts_by_date[dk] = cancel_ev_counts_by_date.get(dk, 0) + 1
+
+    date_keys = (
+        set(bar_counts_by_date.keys())
+        | set(log_counts_by_date.keys())
+        | set(buy_ev_counts_by_date.keys())
+        | set(cancel_ev_counts_by_date.keys())
+    )
     date_keys.add(today_date)
     available_dates = [
         {
@@ -1910,6 +2159,7 @@ def build_visualize_buy_payload(
             "bars_count": bar_counts_by_date.get(dk, 0),
             "logs_count": log_counts_by_date.get(dk, 0),
             "buy_events_count": buy_ev_counts_by_date.get(dk, 0),
+            "cancel_events_count": cancel_ev_counts_by_date.get(dk, 0),
             "is_today": (dk == today_date),
         }
         for dk in sorted(date_keys, reverse=True)
@@ -1917,7 +2167,12 @@ def build_visualize_buy_payload(
 
     default_date = today_date
     for d_info in available_dates:
-        if d_info["bars_count"] > 0 or d_info["logs_count"] > 0:
+        if (
+            d_info["bars_count"] > 0
+            or d_info["logs_count"] > 0
+            or d_info["buy_events_count"] > 0
+            or d_info["cancel_events_count"] > 0
+        ):
             default_date = d_info["date"]
             break
 
@@ -2059,6 +2314,7 @@ def build_visualize_buy_payload(
         cfg["nasdaq_symbol"],
         target_date=sel_date,
         date_logs=date_logs,
+        tracker_override=nq_tracker,
     )
 
     effective_nq_market = nq_live_status
@@ -2150,13 +2406,60 @@ def build_visualize_buy_payload(
         except Exception:
             cached_contract_info = None
 
+    timeline_intervals: list[tuple[str, float, Optional[float]]] = []
+    sym_buy_min_epochs: set[float] = set()
+    submitted_buy_min_epochs: set[float] = set()
+    opt_hist = getattr(coordinator, "option_history", None) if coordinator is not None else None
+    if opt_hist is not None:
+        try:
+            with opt_hist._lock:
+                hist_items = list(opt_hist.open_contracts.values()) + list(opt_hist.closed_contracts)
+        except Exception:
+            hist_items = []
+        for item in hist_items:
+            if not isinstance(item, dict) or item.get("dry_run"):
+                continue
+            p_meta = _ts_meta(item.get("purchased_at_utc") or item.get("purchased_minute_utc"))
+            if p_meta is None:
+                continue
+            c_und = str(item.get("underlying") or "").strip().upper()
+            if not c_und:
+                c_con = str(item.get("contract") or "").strip().upper()
+                c_und = _parse_occ_contract(c_con)[1] or c_con
+            s_meta = _ts_meta(item.get("sold_at_utc"))
+            timeline_intervals.append((c_und, p_meta[0], s_meta[0] if s_meta is not None else None))
+            if target_sym and c_und == target_sym:
+                sym_buy_min_epochs.add(p_meta[0])
+                submitted_buy_min_epochs.add(p_meta[0])
+
+    for ev in date_buy_events:
+        b_meta = _ts_meta(_trade_event_ts(ev))
+        if b_meta is not None:
+            submitted_buy_min_epochs.add(b_meta[0])
+            if not ev.get("canceled"):
+                sym_buy_min_epochs.add(b_meta[0])
+
+    if is_today and option_buyer is not None and target_sym:
+        try:
+            lb_dt = (getattr(option_buyer, "last_buy_by_symbol", {}) or {}).get(target_sym)
+            lb_meta = _ts_meta(lb_dt)
+            if lb_meta is not None:
+                sym_buy_min_epochs.add(lb_meta[0])
+        except Exception:
+            pass
+
     portfolio_ctx = {
+        "symbol": target_sym,
         "open_option_count": open_option_count,
         "max_open_contracts": cfg["max_open_contracts"],
         "holding_this_underlying": holding_underlying,
         "allow_duplicate_underlying": cfg["allow_duplicate_underlying"],
         "cooldown_remaining_sec": cooldown_remaining_sec,
         "cached_contract": cached_contract_info,
+        "has_timeline": bool(timeline_intervals),
+        "timeline_intervals": tuple(timeline_intervals),
+        "sym_buy_min_epochs": tuple(sorted(sym_buy_min_epochs)),
+        "submitted_buy_min_epochs": frozenset(submitted_buy_min_epochs),
     }
 
     evaluated_bars: list[dict[str, Any]] = []
@@ -2296,6 +2599,7 @@ def build_visualize_buy_payload(
 
     return {
         "symbol": target_sym,
+        "is_sqqq_view": bool(is_sqqq),
         "available_symbols": symbols,
         "today_date": today_date,
         "default_date": default_date,
@@ -2316,3 +2620,28 @@ def build_visualize_buy_payload(
         "cancel_events": date_cancel_events,
         "recent_buy_logs": date_logs[:80],
     }
+
+
+def build_visualize_sqqq_payload(
+    coordinator: Any,
+    symbol: Optional[str] = None,
+    *,
+    history_limit: int = 240,
+    include_live_ticks: bool = False,
+    option_buyer: Any = None,
+    position_monitor: Any = None,
+    target_date: Optional[str] = None,
+    dates_only: bool = False,
+) -> dict[str, Any]:
+    """Assemble dedicated ``Visualize SQQQ`` telemetry & ``[sqqq_buyer]`` inverse gate breakdown."""
+    return build_visualize_buy_payload(
+        coordinator,
+        symbol=symbol,
+        history_limit=history_limit,
+        include_live_ticks=include_live_ticks,
+        option_buyer=option_buyer,
+        position_monitor=position_monitor,
+        target_date=target_date,
+        dates_only=dates_only,
+        sqqq_mode=True,
+    )

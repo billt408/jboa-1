@@ -696,6 +696,13 @@ let _analyzeDayAbortCtrl = null;
 let _analyzeDayReqSeq = 0;
 let _analyzeDayOverallBounds = null;
 let _analyzeDayLastDates = [];
+let _analyzeDayDailyPnlDates = [];
+function _getDailyPnlDatesDesc() {
+    if (Array.isArray(_analyzeDayDailyPnlDates) && _analyzeDayDailyPnlDates.length > 0) {
+        return _analyzeDayDailyPnlDates;
+    }
+    return Array.isArray(_analyzeDayLastDates) ? _analyzeDayLastDates : [];
+}
 let _analyzeDayParamCatalog = null;
 let _analyzeDaySelectedParms = null; // null => ALL parameters ON by default
 let _analyzeDayMinKeptPct = 40;
@@ -1245,7 +1252,7 @@ function _syncTradeAnalyzerActionUi(fromDate, toDate) {
     } else if (act === 'daily_pnl') {
         if (titleEl) titleEl.textContent = 'Analyze Daily P/L';
         if (sub) {
-            sub.textContent = 'Single-Day closed-trade P/L line chart across recorded US/Eastern trading days.';
+            sub.textContent = 'Daily closed-trade P/L line chart across recorded US/Eastern close days (same-day + overnight holds).';
         }
         if (runBtn) runBtn.classList.add('hidden');
         _syncDailyPnlParamButtons();
@@ -1333,13 +1340,13 @@ function renderTradeAnalyzerLanding() {
                     <div class="flex items-start justify-between gap-2">
                         <div>
                             <div class="text-xs font-bold text-white group-hover:text-amber-200 transition">Analyze &ndash; daily P/L</div>
-                            <div class="text-[10.5px] mono text-slate-400 mt-0.5">Single-Day Closed Trade P/L Line Chart</div>
+                            <div class="text-[10.5px] mono text-slate-400 mt-0.5">Daily Closed Trade P/L Line Chart (Same-Day + Overnight)</div>
                         </div>
                         <span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/35 text-[10px] font-semibold mono shrink-0">daily chart</span>
                     </div>
-                    <p class="text-[11px] text-slate-300 leading-relaxed">Plots daily or cumulative single-day closed-trade P/L progression with KPI cards and direct per-day Overall / Ratchet drilldowns.</p>
+                    <p class="text-[11px] text-slate-300 leading-relaxed">Plots daily or cumulative realized closed-trade P/L progression (including overnight/multi-day holds) with KPI cards, trade details, and Overall / Ratchet drilldowns.</p>
                     <div class="pt-2 border-t border-slate-800/80 text-[10px] mono text-slate-400 flex items-center justify-between gap-2">
-                        <span>Params: Ranges &middot; Single Days &middot; From / Through + Window / Metric</span>
+                        <span>Params: Ranges &middot; Closed Days &middot; From / Through + Window / Metric</span>
                         <span class="text-amber-300 font-semibold">Select &rarr;</span>
                     </div>
                 </button>
@@ -1412,9 +1419,10 @@ function renderTradeAnalyzerActionReady(actionName) {
     }
 
     if (actionName === 'daily_pnl') {
+        const dailyDatesCnt = _getDailyPnlDatesDesc().length;
         const winText = _dailyPnlWindow === 'range'
             ? `From\u2013Through (${spanLabel})`
-            : (_dailyPnlWindow === 'last10' ? 'Last 10 Trading Days' : `All Recorded Days (${_analyzeDayLastDates.length || '--'})`);
+            : (_dailyPnlWindow === 'last10' ? 'Last 10 Trading Days' : `All Recorded Days (${dailyDatesCnt})`);
         const metricText = _dailyPnlSeriesMode === 'cumulative' ? 'Cumulative P/L ($)' : 'Daily P/L ($)';
         pane.innerHTML = `
             <div class="max-w-2xl mx-auto my-8 rounded-2xl bg-slate-950/75 border border-amber-500/35 p-6 text-center space-y-4 mono">
@@ -1423,7 +1431,7 @@ function renderTradeAnalyzerActionReady(actionName) {
                     <span class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700/80 text-slate-300"><span class="text-slate-400">Window:</span> <strong class="text-slate-100">${escSvg(winText)}</strong></span>
                     <span class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700/80 text-slate-300"><span class="text-slate-400">Metric:</span> <strong class="text-slate-100">${escSvg(metricText)}</strong></span>
                 </div>
-                <p class="text-xs text-slate-400 font-sans">Pick a <strong class="text-slate-200">Window</strong> and <strong class="text-slate-200">Metric</strong>, or select <strong class="text-slate-200">Ranges / Single Days / From&ndash;Through</strong> and <strong class="text-slate-200">Metric</strong> above, then click below to plot.</p>
+                <p class="text-xs text-slate-400 font-sans">Pick a <strong class="text-slate-200">Window</strong> and <strong class="text-slate-200">Metric</strong>, or select <strong class="text-slate-200">Ranges / Closed Days / From&ndash;Through</strong> and <strong class="text-slate-200">Metric</strong> above, then click below to plot.</p>
                 <div>
                     <button type="button" onclick="runAnalyzeDailyPnl()" class="px-4 py-2 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-200 border border-cyan-400/60 text-xs font-bold transition cursor-pointer inline-flex items-center gap-2">
                         <span>Show Daily P/L Chart</span><span>&rarr;</span>
@@ -1524,6 +1532,7 @@ async function openAnalyzeDayModal() {
         if (res.ok && payload && payload.status === 'ok') {
             const dates = Array.isArray(payload.available_dates) ? payload.available_dates : [];
             _analyzeDayLastDates = dates;
+            _analyzeDayDailyPnlDates = Array.isArray(payload.daily_pnl_dates) ? payload.daily_pnl_dates : dates;
             _analyzeDayOverallBounds = payload.overall_date_bounds || null;
             if (payload.param_catalog && Array.isArray(payload.param_catalog.groups)) {
                 _analyzeDayParamCatalog = payload.param_catalog;
@@ -1572,7 +1581,7 @@ function _updateAnalyzeDayStagedBadge(fromDate, toDate) {
     }
     badge.classList.remove('hidden');
     if (_tradeAnalyzerSelectedAction === 'daily_pnl' && _dailyPnlWindow === 'all') {
-        badge.textContent = `All Recorded Days (${_analyzeDayLastDates.length || '--'})`;
+        badge.textContent = `All Recorded Days (${_getDailyPnlDatesDesc().length})`;
         return;
     }
     if (_tradeAnalyzerSelectedAction === 'daily_pnl' && _dailyPnlWindow === 'last10') {
@@ -1600,7 +1609,7 @@ function syncAnalyzeDayQuickDatesFromInputs() {
     }
     if (_tradeAnalyzerShowingReadyView && _tradeAnalyzerSelectedAction) {
         renderTradeAnalyzerActionReady(_tradeAnalyzerSelectedAction);
-    } else if (_tradeAnalyzerSelectedAction === 'daily_pnl' && _analyzeDayMode === 'daily_pnl' && _analyzeDayLastDates.length > 0) {
+    } else if (_tradeAnalyzerSelectedAction === 'daily_pnl' && _analyzeDayMode === 'daily_pnl') {
         renderAnalyzeDailyPnlModal();
     }
 }
@@ -1630,7 +1639,7 @@ function selectAnalyzeDayRange(fromStr, toStr) {
     _updateAnalyzeDayStagedBadge(f, t);
     if (_tradeAnalyzerShowingReadyView && _tradeAnalyzerSelectedAction) {
         renderTradeAnalyzerActionReady(_tradeAnalyzerSelectedAction);
-    } else if (_tradeAnalyzerSelectedAction === 'daily_pnl' && _analyzeDayMode === 'daily_pnl' && _analyzeDayLastDates.length > 0) {
+    } else if (_tradeAnalyzerSelectedAction === 'daily_pnl' && _analyzeDayMode === 'daily_pnl') {
         renderAnalyzeDailyPnlModal();
     }
 }
@@ -1767,18 +1776,27 @@ function renderAnalyzeDayQuickDates(dates, activeFrom, activeTo, overallBounds) 
     }
 
     let dayChipsHtml = '';
-    if (Array.isArray(useDates) && useDates.length > 0) {
-        const chips = useDates.slice(0, 10).map(d => {
-            const isAct = activeFrom === d.date && activeTo === d.date;
+    const isDailyPnlView = _tradeAnalyzerSelectedAction === 'daily_pnl';
+    const chipSource = isDailyPnlView ? _getDailyPnlDatesDesc() : useDates;
+    if (Array.isArray(chipSource) && chipSource.length > 0) {
+        const chips = chipSource.slice(0, 10).map(d => {
+            const cFrom = (d && d.range_from) ? d.range_from : d.date;
+            const cTo = (d && d.range_to) ? d.range_to : d.date;
+            const isAct = (activeFrom === cFrom && activeTo === cTo) || (activeFrom === d.date && activeTo === d.date);
             const pnl = Number(d.actual_pnl_dollars || 0);
             const pnlTxt = `${pnl >= 0 ? '+' : '-'}$${Math.abs(pnl).toFixed(0)}`;
             const pnlCls = pnl > 0 ? 'text-emerald-300' : (pnl < 0 ? 'text-rose-300' : 'text-slate-300');
             const btnCls = isAct
                 ? 'bg-amber-600/30 border-amber-400 text-white'
                 : 'bg-slate-900 border-slate-700/80 text-slate-300 hover:border-amber-500/50 hover:text-white';
-            return `<button type="button" onclick="selectAnalyzeDayDate('${escSvg(d.date)}')" class="px-2 py-0.5 rounded-md border text-[10px] transition ${btnCls}">${escSvg(d.date)} <span class="text-slate-400">(${d.trade_count})</span> <span class="${pnlCls}">${pnlTxt}</span></button>`;
+            const multiTag = Number(d.multiday_count || 0) > 0 ? ' · multi' : '';
+            const clickJs = isDailyPnlView
+                ? `selectAnalyzeDayRange('${escSvg(cFrom)}','${escSvg(cTo)}')`
+                : `selectAnalyzeDayDate('${escSvg(d.date)}')`;
+            return `<button type="button" onclick="${clickJs}" class="px-2 py-0.5 rounded-md border text-[10px] transition ${btnCls}">${escSvg(d.date)} <span class="text-slate-400">(${d.trade_count}${multiTag})</span> <span class="${pnlCls}">${pnlTxt}</span></button>`;
         }).join('');
-        dayChipsHtml = `<span class="text-slate-700 mx-1">|</span><span class="text-[10px] text-slate-500 uppercase font-bold mr-1">Single Days:</span>${chips}`;
+        const chipsTitle = isDailyPnlView ? 'Closed Days:' : 'Single Days:';
+        dayChipsHtml = `<span class="text-slate-700 mx-1">|</span><span class="text-[10px] text-slate-500 uppercase font-bold mr-1">${chipsTitle}</span>${chips}`;
     }
 
     bar.innerHTML = `<span class="text-[10px] text-slate-500 uppercase font-bold mr-1">Ranges:</span>${presetHtmlParts.join('')}${parmsBtnHtml}${dayChipsHtml}`;
@@ -1849,6 +1867,7 @@ async function runAnalyzeDay(explicitFrom, explicitTo) {
                 _analyzeDayParamCatalog = payload.param_catalog;
             }
             if (payload.overall_date_bounds) _analyzeDayOverallBounds = payload.overall_date_bounds;
+            if (Array.isArray(payload.daily_pnl_dates)) _analyzeDayDailyPnlDates = payload.daily_pnl_dates;
             const normFrom = payload.from_date || fromDate;
             const normTo = payload.to_date || toDate;
             if (fromInput) fromInput.value = normFrom;
@@ -5214,11 +5233,11 @@ async function runAnalyzeDailyPnl() {
     const pane = document.getElementById('analyzeDayPane');
     const sub = document.getElementById('analyzeDaySubtitle');
     if (sub) {
-        sub.textContent = 'Daily closed-trade P/L progression across recorded US/Eastern trading days (Single Days dataset).';
+        sub.textContent = 'Daily closed-trade P/L progression across recorded US/Eastern close days (same-day + overnight holds).';
     }
     _setAnalyzeDayActionsBusy('Loading...');
-    if (pane && (!Array.isArray(_analyzeDayLastDates) || _analyzeDayLastDates.length === 0)) {
-        pane.innerHTML = '<div class="text-xs text-center py-14 mono temp-info-blink">Loading Single-Day P/L history...</div>';
+    if (pane && _getDailyPnlDatesDesc().length === 0) {
+        pane.innerHTML = '<div class="text-xs text-center py-14 mono temp-info-blink">Loading Daily P/L history...</div>';
     }
     if (_analyzeDayAbortCtrl) {
         try { _analyzeDayAbortCtrl.abort(); } catch (_) {}
@@ -5240,6 +5259,7 @@ async function runAnalyzeDailyPnl() {
         if (reqSeq !== _analyzeDayReqSeq) return;
         if (res.ok && payload && payload.status === 'ok') {
             _analyzeDayLastDates = Array.isArray(payload.available_dates) ? payload.available_dates : [];
+            _analyzeDayDailyPnlDates = Array.isArray(payload.daily_pnl_dates) ? payload.daily_pnl_dates : _analyzeDayLastDates;
             if (payload.overall_date_bounds) _analyzeDayOverallBounds = payload.overall_date_bounds;
             const fromInput = document.getElementById('analyzeDayFromInput');
             const toInput = document.getElementById('analyzeDayToInput');
@@ -5461,10 +5481,12 @@ function onDailyPnlChartHover(evt) {
         const fmtDol = (v) => `${v >= 0 ? '+' : '-'}$${Math.abs(v).toFixed(2)}`;
         const dCls = dayVal > 0 ? 'text-emerald-400' : (dayVal < 0 ? 'text-rose-400' : 'text-slate-200');
         const cCls = cumVal > 0 ? 'text-emerald-300' : (cumVal < 0 ? 'text-rose-300' : 'text-slate-200');
+        const multiCnt = Number(best.multiday_count || 0);
+        const multiTag = multiCnt > 0 ? ` <span class="text-amber-300 text-[10px]">(${multiCnt} multi-day)</span>` : '';
         readout.innerHTML = `
             <strong class="text-white">${escSvg(best.date)}</strong>
             <span class="text-slate-500 mx-1">&middot;</span>
-            <span>Trades: <strong class="text-slate-200">${Number(best.trade_count || 0)}</strong></span>
+            <span>Trades: <strong class="text-slate-200">${Number(best.trade_count || 0)}</strong>${multiTag}</span>
             <span class="text-slate-500 mx-1">&middot;</span>
             <span>Daily P/L: <strong class="${dCls}">${fmtDol(dayVal)}</strong></span>
             <span class="text-slate-500 mx-1">&middot;</span>
@@ -5486,7 +5508,7 @@ function renderAnalyzeDailyPnlModal() {
     const sub = document.getElementById('analyzeDaySubtitle');
     if (!pane) return;
 
-    const allDatesDesc = Array.isArray(_analyzeDayLastDates) ? _analyzeDayLastDates : [];
+    const allDatesDesc = _getDailyPnlDatesDesc();
     const fromInput = document.getElementById('analyzeDayFromInput');
     const toInput = document.getElementById('analyzeDayToInput');
     const todayIso = _analyzeDayTodayIso(0);
@@ -5513,33 +5535,46 @@ function renderAnalyzeDailyPnlModal() {
     const series = chronological.map((item) => {
         const pnl = Number(item.actual_pnl_dollars || 0);
         runCum = Math.round((runCum + pnl) * 100) / 100;
+        const trCnt = Number(item.trade_count || 0);
+        const multiCnt = Number(item.multiday_count || 0);
+        const sameCnt = item.same_day_count !== undefined && item.same_day_count !== null
+            ? Number(item.same_day_count)
+            : Math.max(0, trCnt - multiCnt);
         return {
             date: String(item.date || ''),
-            trade_count: Number(item.trade_count || 0),
+            range_from: String(item.range_from || item.date || ''),
+            range_to: String(item.range_to || item.date || ''),
+            trade_count: trCnt,
+            same_day_count: sameCnt,
+            multiday_count: multiCnt,
             actual_pnl_dollars: pnl,
             cum_pnl_dollars: runCum,
+            trades: Array.isArray(item.trades) ? item.trades : [],
         };
     });
 
     const totalTrades = series.reduce((acc, s) => acc + s.trade_count, 0);
+    const sameTotal = series.reduce((acc, s) => acc + s.same_day_count, 0);
+    const multiTotal = series.reduce((acc, s) => acc + s.multiday_count, 0);
     if (badge) {
         const spanText = series.length > 0
             ? (series[0].date === series[series.length - 1].date ? series[0].date : `${series[0].date} \u2192 ${series[series.length - 1].date}`)
-            : 'No Single Days';
+            : 'No Closed Days';
         badge.textContent = `${spanText} \u00b7 ${series.length} day${series.length === 1 ? '' : 's'} \u00b7 ${totalTrades} trade${totalTrades === 1 ? '' : 's'}`;
     }
     if (sub) {
-        sub.textContent = `Analyze \u2013 Daily P/L \u00b7 Closed same-day trade P/L across ${series.length} trading day${series.length === 1 ? '' : 's'} (Single Days dataset).`;
+        const mixNote = multiTotal > 0 ? `${sameTotal} same-day + ${multiTotal} multi-day` : 'same-day + overnight holds';
+        sub.textContent = `Analyze \u2013 Daily P/L \u00b7 Realized closed-trade P/L across ${series.length} trading day${series.length === 1 ? '' : 's'} (${mixNote}).`;
     }
 
     if (series.length === 0) {
         const resetHint = allDatesDesc.length > 0
-            ? '<button type="button" onclick="setDailyPnlWindow(\'all\')" class="mt-2 px-3 py-1 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-400/50 text-cyan-200 text-xs mono cursor-pointer">Show All Single Days (' + allDatesDesc.length + ')</button>'
+            ? '<button type="button" onclick="setDailyPnlWindow(\'all\')" class="mt-2 px-3 py-1 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-400/50 text-cyan-200 text-xs mono cursor-pointer">Show All Closed Days (' + allDatesDesc.length + ')</button>'
             : '';
         pane.innerHTML = `
             <div class="rounded-xl bg-slate-950/70 border border-slate-800 p-8 text-center mono space-y-2">
-                <div class="text-sm font-bold text-slate-200">No Single-Day Closed Trades Found</div>
-                <div class="text-xs text-slate-400">${_dailyPnlWindow === 'range' ? `No single-day closed trades match ${escSvg(fDate)} \u2192 ${escSvg(tDate)}.` : 'No closed same-day trades are currently recorded in option_history.'}</div>
+                <div class="text-sm font-bold text-slate-200">No Closed Trades Found</div>
+                <div class="text-xs text-slate-400">${_dailyPnlWindow === 'range' ? `No closed trades settled between ${escSvg(fDate)} \u2192 ${escSvg(tDate)}.` : 'No closed trades are currently recorded in option_history.'}</div>
                 ${resetHint}
             </div>
         `;
@@ -5571,11 +5606,11 @@ function renderAnalyzeDailyPnlModal() {
     const kpiHtml = `
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mono">
             <div class="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
-                <div class="text-[10px] uppercase text-slate-400 font-bold">Total Single-Day P/L</div>
+                <div class="text-[10px] uppercase text-slate-400 font-bold">Total Realized P/L</div>
                 <div class="text-2xl font-extrabold mt-1 ${valCls(totalPnl)}">${fmtDol(totalPnl)}</div>
                 <div class="text-[11px] mt-0.5 flex items-center justify-between text-slate-400">
                     <span>${totalTrades} closed trade${totalTrades === 1 ? '' : 's'}</span>
-                    <span>${greenDays}G / ${redDays}R (${dayWinPct.toFixed(0)}%)</span>
+                    <span>${multiTotal > 0 ? `${sameTotal} 1d &middot; ${multiTotal} multi-day` : `${greenDays}G / ${redDays}R (${dayWinPct.toFixed(0)}%)`}</span>
                 </div>
             </div>
             <div class="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
@@ -5606,12 +5641,16 @@ function renderAnalyzeDailyPnlModal() {
     `;
 
     const chartSvgHtml = renderDailyPnlChartSvg(series);
+    const multiChipHtml = multiTotal > 0
+        ? `<span class="text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-200 border border-indigo-400/40">${multiTotal} Multi-Day Hold${multiTotal === 1 ? '' : 's'}</span>`
+        : '';
     const chartCardHtml = `
         <div class="rounded-xl bg-slate-950/75 border border-slate-800 p-3.5 space-y-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex flex-wrap items-center gap-2 mono">
                     <span class="text-xs font-bold text-white uppercase tracking-wider">Daily Closed-Trade P/L Chart</span>
-                    <span class="text-[10px] px-2 py-0.5 rounded bg-slate-900/90 text-amber-200 border border-dashed border-amber-500/50">${series.length} Single Day${series.length === 1 ? '' : 's'}</span>
+                    <span class="text-[10px] px-2 py-0.5 rounded bg-slate-900/90 text-amber-200 border border-dashed border-amber-500/50">${series.length} Trading Day${series.length === 1 ? '' : 's'}</span>
+                    ${multiChipHtml}
                 </div>
                 <div class="flex flex-wrap items-center gap-1.5">
                     <span class="text-[9.5px] uppercase text-slate-500 mono font-bold">Metric:</span>
@@ -5636,36 +5675,65 @@ function renderAnalyzeDailyPnlModal() {
         </div>
     `;
 
-    const tableRowsHtml = series.slice().reverse().map((s) => `
-        <tr class="border-b border-slate-800/50 hover:bg-slate-900/60">
-            <td class="px-3 py-2 font-bold text-white whitespace-nowrap">${escSvg(s.date)}</td>
-            <td class="px-3 py-2 text-right text-slate-300 whitespace-nowrap">${s.trade_count}</td>
+    const tableRowsHtml = series.slice().reverse().map((s) => {
+        const rowFrom = s.range_from || s.date;
+        const rowTo = s.date;
+        const tradesList = Array.isArray(s.trades) ? s.trades : [];
+        const detailsHtml = tradesList.length > 0
+            ? `<div class="mt-1 space-y-0.5">${tradesList.slice(0, 6).map((tr) => {
+                const symLbl = escSvg(tr.contract || tr.symbol || '--');
+                const spanTag = tr.is_multiday
+                    ? `<span class="px-1 py-0.2 rounded bg-indigo-500/15 text-indigo-200 border border-indigo-400/35 text-[9px]">${escSvg(tr.buy_date)} &rarr; ${escSvg(tr.sell_date)}</span>`
+                    : '';
+                const pxTag = (tr.entry_price != null && tr.exit_price != null)
+                    ? `<span class="text-slate-400">$${Number(tr.entry_price).toFixed(2)}&rarr;$${Number(tr.exit_price).toFixed(2)}</span>`
+                    : '';
+                const pctStr = tr.pnl_pct != null ? ` (${Number(tr.pnl_pct) >= 0 ? '+' : ''}${Number(tr.pnl_pct).toFixed(1)}%)` : '';
+                const rsnTag = tr.exit_reason ? `<span class="text-slate-500">&middot; ${escSvg(tr.exit_reason)}</span>` : '';
+                return `<div class="flex flex-wrap items-center gap-1.5 text-[10px]">
+                    <span class="text-cyan-200 font-semibold">${symLbl}</span>
+                    ${spanTag}
+                    ${pxTag}
+                    <span class="${valCls(tr.pnl_dollars)} font-semibold">${fmtDol(tr.pnl_dollars)}${pctStr}</span>
+                    ${rsnTag}
+                </div>`;
+            }).join('')}${tradesList.length > 6 ? `<div class="text-[9.5px] text-slate-500">+${tradesList.length - 6} more closed trade(s)</div>` : ''}</div>`
+            : '';
+        const spanHint = rowFrom !== rowTo
+            ? `<div class="text-[9.5px] text-indigo-300 mt-0.5">Hold span: ${escSvg(rowFrom)} &rarr; ${escSvg(rowTo)}</div>`
+            : '';
+        return `
+        <tr class="border-b border-slate-800/50 hover:bg-slate-900/60 align-top">
+            <td class="px-3 py-2 font-bold text-white whitespace-nowrap">${escSvg(s.date)}${spanHint}</td>
+            <td class="px-3 py-2 text-right text-slate-300 whitespace-nowrap">${s.trade_count}${s.multiday_count > 0 ? `<div class="text-[9.5px] text-indigo-300">${s.multiday_count} multi-day</div>` : ''}</td>
+            <td class="px-3 py-2 text-slate-300 min-w-[240px]">${detailsHtml || '<span class="text-slate-500">--</span>'}</td>
             <td class="px-3 py-2 text-right font-bold ${valCls(s.actual_pnl_dollars)} whitespace-nowrap">${fmtDol(s.actual_pnl_dollars)}</td>
             <td class="px-3 py-2 text-right font-semibold ${valCls(s.cum_pnl_dollars)} whitespace-nowrap">${fmtDol(s.cum_pnl_dollars)}</td>
             <td class="px-3 py-2 text-right whitespace-nowrap">
                 <div class="inline-flex items-center gap-1.5">
-                    <button type="button" onclick="selectAnalyzeDayRange('${escSvg(s.date)}','${escSvg(s.date)}'); runAnalyzeDay('${escSvg(s.date)}','${escSvg(s.date)}');" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition cursor-pointer">Overall &rarr;</button>
-                    <button type="button" onclick="selectAnalyzeDayRange('${escSvg(s.date)}','${escSvg(s.date)}'); openAnalyzeRatchetScopeModal('${escSvg(s.date)}','${escSvg(s.date)}');" class="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/35 text-[10px] font-semibold mono transition cursor-pointer">Ratchet &rarr;</button>
+                    <button type="button" onclick="selectAnalyzeDayRange('${escSvg(rowFrom)}','${escSvg(rowTo)}'); runAnalyzeDay('${escSvg(rowFrom)}','${escSvg(rowTo)}');" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 text-[10px] font-semibold mono transition cursor-pointer">Overall &rarr;</button>
+                    <button type="button" onclick="selectAnalyzeDayRange('${escSvg(rowFrom)}','${escSvg(rowTo)}'); openAnalyzeRatchetScopeModal('${escSvg(rowFrom)}','${escSvg(rowTo)}');" class="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/35 text-[10px] font-semibold mono transition cursor-pointer">Ratchet &rarr;</button>
                 </div>
             </td>
-        </tr>
-    `).join('');
+        </tr>`;
+    }).join('');
 
     const tableHtml = `
         <div class="rounded-xl bg-slate-950/60 border border-slate-800 overflow-hidden mono text-[11px]">
             <div class="px-3.5 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2">
-                <span class="text-[10.5px] font-bold uppercase text-slate-300">Single-Day Closed Trade P/L Breakdown (${series.length} Days)</span>
-                <span class="text-[10px] text-slate-500">Same-day closed US/Eastern trades</span>
+                <span class="text-[10.5px] font-bold uppercase text-slate-300">Daily Closed-Trade P/L Breakdown (${series.length} Day${series.length === 1 ? '' : 's'})</span>
+                <span class="text-[10px] text-slate-500">Realized P/L by US/Eastern close day (same-day + overnight holds)</span>
             </div>
             <div class="overflow-x-auto max-h-72 overflow-y-auto">
                 <table class="w-full text-left border-collapse">
                     <thead class="bg-slate-950/80 text-[9.5px] uppercase text-slate-400 border-b border-slate-800 sticky top-0">
                         <tr>
-                            <th class="px-3 py-2">Trading Day</th>
+                            <th class="px-3 py-2">Close Day</th>
                             <th class="px-3 py-2 text-right">Closed Trades</th>
+                            <th class="px-3 py-2">Closed Trade Details</th>
                             <th class="px-3 py-2 text-right">Daily P/L</th>
                             <th class="px-3 py-2 text-right">Cumulative P/L</th>
-                            <th class="px-3 py-2 text-right">Inspect Day</th>
+                            <th class="px-3 py-2 text-right">Inspect Range</th>
                         </tr>
                     </thead>
                     <tbody>${tableRowsHtml}</tbody>

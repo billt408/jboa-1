@@ -396,6 +396,10 @@ function _stopPollingTimers() {
         clearInterval(_idleWatchTimer);
         _idleWatchTimer = null;
     }
+    if (_kinematicsRetryTimer) {
+        clearTimeout(_kinematicsRetryTimer);
+        _kinematicsRetryTimer = null;
+    }
 }
 
 const _nativeFetch = window.fetch.bind(window);
@@ -554,6 +558,9 @@ const _CANDIDATE_BUY_FLASH_MS = 2900;
 let _serverTodayStartMs = null;
 let _nextKinReqSeq = 0;
 let _lastAppliedKinReqSeq = 0;
+let _kinematicsConsecutiveFailures = 0;
+let _kinematicsLastError = '';
+let _kinematicsRetryTimer = null;
 let _lastMissingCandLogFetchMs = 0;
 let selectedSymbol = null;
 let userSelectedSymbol = false;
@@ -581,9 +588,99 @@ let _latestSqqqTrackingState = {
     diffPct: null,
 };
 
-function _isSqqqBuyerSymbol(sym) {
+function _syncSqqqTrackingState(payload) {
+    if (!payload || typeof payload !== 'object') return false;
+    const prevNeg = _latestSqqqTrackingState ? _latestSqqqTrackingState.isNegative : null;
+    const prevGate = _latestSqqqTrackingState ? _latestSqqqTrackingState.gateOn : SQQQ_BUYER_ENABLED;
+    const sqCfg = (payload.sqqq_buyer && typeof payload.sqqq_buyer === 'object')
+        ? payload.sqqq_buyer
+        : ((payload.sqqq_buyer_config && typeof payload.sqqq_buyer_config === 'object') ? payload.sqqq_buyer_config : null);
+    const sqTrackingMkt = payload.sqqq_tracking_market || payload.nasdaq_market || null;
+    const nextGateOn = Boolean(
+        (sqCfg && sqCfg.enabled !== undefined)
+            ? sqCfg.enabled
+            : (_latestSqqqTrackingState ? _latestSqqqTrackingState.gateOn : SQQQ_BUYER_ENABLED)
+    );
+    const nextTrackSym = String(
+        (sqCfg && sqCfg.tracking_symbol)
+        || (sqTrackingMkt && sqTrackingMkt.symbol)
+        || (_latestSqqqTrackingState && _latestSqqqTrackingState.trackingSym)
+        || SQQQ_BUYER_TRACKING_SYMBOL
+    ).trim().toUpperCase() || 'QQQ';
+    const nextPurchaseSym = String(
+        (sqCfg && sqCfg.purchase_symbol)
+        || (_latestSqqqTrackingState && _latestSqqqTrackingState.purchaseSym)
+        || SQQQ_BUYER_PURCHASE_SYMBOL
+    ).trim().toUpperCase() || 'SQQQ';
+
+    if (sqTrackingMkt && typeof sqTrackingMkt === 'object') {
+        const sqDiff = safeNum(sqTrackingMkt.diff);
+        const sqDiffPct = safeNum(sqTrackingMkt.diff_pct);
+        const prevClose = safeNum(sqTrackingMkt.prev_close ?? sqTrackingMkt.reference_price);
+        const curPx = safeNum(sqTrackingMkt.current_price);
+        const hasPricePair = (
+            sqTrackingMkt.prev_close === undefined
+            && sqTrackingMkt.reference_price === undefined
+            && sqTrackingMkt.current_price === undefined
+        ) || (prevClose !== null && curPx !== null);
+        const isNeg = sqDiff !== null && sqDiff < 0 && hasPricePair;
+        const isWait = sqDiff === null || !hasPricePair;
+        _latestSqqqTrackingState = {
+            gateOn: nextGateOn,
+            isBlocked: !isNeg && !isWait,
+            isNegative: isWait ? null : isNeg,
+            trackingSym: nextTrackSym,
+            purchaseSym: nextPurchaseSym,
+            diff: sqDiff,
+            diffPct: sqDiffPct,
+        };
+    } else if (sqCfg) {
+        _latestSqqqTrackingState = {
+            ...(_latestSqqqTrackingState || {}),
+            gateOn: nextGateOn,
+            trackingSym: nextTrackSym,
+            purchaseSym: nextPurchaseSym,
+        };
+    }
+    return prevNeg !== _latestSqqqTrackingState.isNegative || prevGate !== _latestSqqqTrackingState.gateOn;
+}
+
+function _isSqqqBuyerSymbol(sym, explicitData = null) {
     const s = String(sym || '').trim().toUpperCase();
-    return Boolean(SQQQ_BUYER_ENABLED && s && s === SQQQ_BUYER_PURCHASE_SYMBOL);
+    if (!s) return false;
+    const cfg = explicitData && (explicitData.sqqq_buyer_config || explicitData.sqqq_buyer);
+    const enabled = (cfg && cfg.enabled !== undefined)
+        ? Boolean(cfg.enabled)
+        : (_latestSqqqTrackingState && _latestSqqqTrackingState.gateOn !== undefined ? Boolean(_latestSqqqTrackingState.gateOn) : SQQQ_BUYER_ENABLED);
+    const purchaseSym = String(
+        (cfg && cfg.purchase_symbol)
+        || (_latestSqqqTrackingState && _latestSqqqTrackingState.purchaseSym)
+        || SQQQ_BUYER_PURCHASE_SYMBOL
+        || 'SQQQ'
+    ).trim().toUpperCase();
+    return Boolean(enabled && purchaseSym && s === purchaseSym);
+}
+
+function _isSqqqCandidateAllowed(explicitData = null) {
+    const cfg = explicitData && (explicitData.sqqq_buyer_config || explicitData.sqqq_buyer);
+    const enabled = (cfg && cfg.enabled !== undefined)
+        ? Boolean(cfg.enabled)
+        : (_latestSqqqTrackingState && _latestSqqqTrackingState.gateOn !== undefined ? Boolean(_latestSqqqTrackingState.gateOn) : SQQQ_BUYER_ENABLED);
+    if (!enabled) return false;
+    if (explicitData && (explicitData.sqqq_tracking_market || explicitData.nasdaq_market)) {
+        const trk = explicitData.sqqq_tracking_market || explicitData.nasdaq_market;
+        if (!trk || typeof trk !== 'object') return false;
+        const diff = safeNum(trk.diff);
+        const prevClose = safeNum(trk.prev_close ?? trk.reference_price);
+        const curPx = safeNum(trk.current_price);
+        const hasPricePair = (
+            trk.prev_close === undefined
+            && trk.reference_price === undefined
+            && trk.current_price === undefined
+        ) || (prevClose !== null && curPx !== null);
+        return Boolean(diff !== null && diff < 0 && hasPricePair);
+    }
+    return Boolean(_latestSqqqTrackingState && _latestSqqqTrackingState.isNegative === true);
 }
 
 function _getBuyerStatusForSymbol(sym) {
@@ -1068,9 +1165,11 @@ function setFilter(regime) {
 }
 
 function _getBuyRsiThreshold() {
-    const cfgVal = latestData && latestData.buy_threshold_config && safeNum(latestData.buy_threshold_config.rsi_low);
-    if (cfgVal !== null) return cfgVal;
-    return OPTION_BUY_RSI_LOW;
+    const rawCfg = (latestData && latestData.buy_threshold_config && typeof latestData.buy_threshold_config === 'object')
+        ? latestData.buy_threshold_config.rsi_low
+        : null;
+    const cfgVal = safeNum(rawCfg);
+    return cfgVal !== null ? cfgVal : OPTION_BUY_RSI_LOW;
 }
 
 function _isMarketOpenForCandidates(explicitData = null) {
@@ -1095,6 +1194,10 @@ function _isMarketOpenForCandidates(explicitData = null) {
 function _isRsiBuyCandidate(item, explicitData = null) {
     if (!item) return false;
     if (!_isMarketOpenForCandidates(explicitData)) return false;
+    const sym = String(item.symbol || '').trim().toUpperCase();
+    if (_isSqqqBuyerSymbol(sym, explicitData) && !_isSqqqCandidateAllowed(explicitData)) {
+        return false;
+    }
     const barTs = item.latest_tick_time_utc || item.latest_bar_timestamp || item.timestamp;
     if (barTs) {
         const barMs = Date.parse(barTs);
@@ -1157,6 +1260,14 @@ function _syncTrackerCandidatesIndicators(explicitData = null) {
     const blockReasons = [];
     if (posBlocked) blockReasons.push(`nasdaq_must_be_positive=true (${nqSym} ${nqDiffLabel} vs prev close)`);
     if (openBlocked) blockReasons.push(`nasdaq_must_be_above_open=true (${nqSym} ${nqOpenDiffLabel} vs 09:30 open)`);
+    const sqCfg = (data && (data.sqqq_buyer_config || data.sqqq_buyer)) || null;
+    const sqEnabled = Boolean((sqCfg && sqCfg.enabled !== undefined) ? sqCfg.enabled : (_latestSqqqTrackingState ? _latestSqqqTrackingState.gateOn : SQQQ_BUYER_ENABLED));
+    const sqPurSym = String((sqCfg && sqCfg.purchase_symbol) || (_latestSqqqTrackingState && _latestSqqqTrackingState.purchaseSym) || SQQQ_BUYER_PURCHASE_SYMBOL).toUpperCase();
+    const sqTrkSym = String((sqCfg && sqCfg.tracking_symbol) || (_latestSqqqTrackingState && _latestSqqqTrackingState.trackingSym) || SQQQ_BUYER_TRACKING_SYMBOL).toUpperCase();
+    const sqqqActive = Boolean(mktOpen && sqEnabled && _isSqqqCandidateAllowed(data));
+    const sqqqNote = (mktOpen && sqEnabled)
+        ? (sqqqActive ? ` · ${sqPurSym} Active (${sqTrkSym} < 0)` : ` · ${sqPurSym} excluded unless ${sqTrkSym} < 0`)
+        : '';
     const blockNotice = nqBlocked
         ? ` · BLOCKED by ${blockReasons.join(' & ')} — auto-buys disabled`
         : '';
@@ -1166,8 +1277,8 @@ function _syncTrackerCandidatesIndicators(explicitData = null) {
     const candTip = !mktOpen
         ? `0 active buy candidates — US regular market is closed (prior session RSI <= ${rsiLow.toFixed(1)} rows shown for reference only)`
         : (candCount > 0
-            ? `${candCount} active candidate${candCount === 1 ? '' : 's'} (RSI <= ${rsiLow.toFixed(1)} · ${cadDesc} cadence${evalTimeStr}${blockNotice}): ${candSymbols.map(c => `${c.symbol} (${(safeNum(c.rsi) ?? 0).toFixed(1)})`).join(', ')}`
-            : `0 active candidates meeting RSI <= ${rsiLow.toFixed(1)} (${cadDesc} cadence${evalTimeStr}${blockNotice})`);
+            ? `${candCount} active candidate${candCount === 1 ? '' : 's'} (RSI <= ${rsiLow.toFixed(1)} · ${cadDesc} cadence${evalTimeStr}${blockNotice}${sqqqNote}): ${candSymbols.map(c => `${c.symbol} (${(safeNum(c.rsi) ?? 0).toFixed(1)})`).join(', ')}`
+            : `0 active candidates meeting RSI <= ${rsiLow.toFixed(1)} (${cadDesc} cadence${evalTimeStr}${blockNotice}${sqqqNote})`);
 
     ['hubTrackerCandidatesCount', 'wsTrackerCandidatesCount'].forEach(id => {
         const el = document.getElementById(id);
@@ -1241,14 +1352,16 @@ function syncCandidateToggleButton(explicitCount = null) {
     const nqOpenDiffLabel = (nqGate.openDiff !== null && nqGate.openDiff !== undefined)
         ? `${nqGate.openDiff >= 0 ? '+' : ''}${nqGate.openDiff.toFixed(2)}`
         : '<= 0';
+    const sqEnabled = Boolean(_latestSqqqTrackingState && _latestSqqqTrackingState.gateOn !== undefined ? _latestSqqqTrackingState.gateOn : SQQQ_BUYER_ENABLED);
+    const sqPurSym = (_latestSqqqTrackingState && _latestSqqqTrackingState.purchaseSym) || SQQQ_BUYER_PURCHASE_SYMBOL;
+    const sqTrkSym = (_latestSqqqTrackingState && _latestSqqqTrackingState.trackingSym) || SQQQ_BUYER_TRACKING_SYMBOL;
     const sqqqActive = Boolean(
         mktOpen
-        && SQQQ_BUYER_ENABLED
-        && _latestSqqqTrackingState
-        && _latestSqqqTrackingState.isNegative === true
+        && sqEnabled
+        && _isSqqqCandidateAllowed(latestData)
     );
-    const sqqqNote = sqqqActive
-        ? ` | ${SQQQ_BUYER_PURCHASE_SYMBOL} Active (${_latestSqqqTrackingState.trackingSym || SQQQ_BUYER_TRACKING_SYMBOL} < 0)`
+    const sqqqNote = sqEnabled
+        ? (sqqqActive ? ` | ${sqPurSym} Active (${sqTrkSym} < 0)` : ` | ${sqPurSym} excluded unless ${sqTrkSym} < 0`)
         : '';
     const blockReasons = [];
     if (posBlocked) blockReasons.push(`nasdaq_must_be_positive=true (${nqSym} ${nqDiffLabel} vs prev close)`);
@@ -1603,6 +1716,139 @@ function syncTrackerCadenceButtons() {
     if (b1m) b1m.className = !is5s ? act1mCls : idleCls;
 }
 
+async function _fetchJsonResponse(url, opts = {}, timeoutMs = 12000) {
+    try {
+        const res = await _fetchWithTimeout(url, opts, timeoutMs);
+        if (!res) {
+            return { ok: false, status: 0, data: null, error: 'No response from server' };
+        }
+        const rawText = await res.text();
+        let parsed = null;
+        if (rawText) {
+            try {
+                parsed = JSON.parse(rawText);
+            } catch (parseErr) {
+                const errMsg = res.ok
+                    ? `Invalid JSON payload (${parseErr && parseErr.message ? parseErr.message : 'parse error'})`
+                    : `HTTP ${res.status} (non-JSON response)`;
+                return { ok: false, status: res.status, data: null, error: errMsg };
+            }
+        }
+        if (!res.ok) {
+            const srvMsg = parsed && parsed.message ? String(parsed.message) : `HTTP ${res.status}`;
+            return { ok: false, status: res.status, data: parsed, error: srvMsg };
+        }
+        if (parsed && parsed.status === 'error') {
+            return {
+                ok: false,
+                status: res.status,
+                data: parsed,
+                error: String(parsed.message || 'Telemetry error'),
+            };
+        }
+        return { ok: true, status: res.status, data: parsed, error: '' };
+    } catch (err) {
+        const isTimeout = err && err.name === 'AbortError';
+        return {
+            ok: false,
+            status: 0,
+            data: null,
+            error: isTimeout
+                ? `Request timed out (${Math.round(timeoutMs / 1000)}s)`
+                : ((err && err.message) ? String(err.message) : 'Network error'),
+        };
+    }
+}
+
+function _renderKinematicsConnectionState(errorText, failureCount) {
+    if (latestData) return;
+    const tbody = document.getElementById('kinematicsTableBody');
+    const safeErr = escSvg(errorText || 'Telemetry unavailable');
+    if (tbody) {
+        _setTbodyHtmlPreservingScroll(tbody, `
+            <tr>
+                <td colspan="10" class="px-4 py-8 text-center">
+                    <div class="flex flex-col items-center justify-center gap-2.5 text-amber-300">
+                        <div class="text-xs font-semibold">Telemetry snapshot unavailable (${safeErr}) &mdash; retrying automatically${failureCount > 1 ? ` (attempt #${failureCount})` : ''}...</div>
+                        <button type="button" onclick="fetchAllData(true)" class="px-3 py-1 rounded-lg bg-indigo-600/80 hover:bg-indigo-500 text-white text-xs font-semibold border border-indigo-400/50 transition cursor-pointer">
+                            Retry Now
+                        </button>
+                    </div>
+                </td>
+            </tr>
+        `);
+    }
+    const sel = document.getElementById('bottomSymbolSelect');
+    if (sel && sel.options && sel.options.length <= 1 && (!sel.value || sel.value === '')) {
+        sel.innerHTML = '<option value="">No telemetry yet &mdash; retrying...</option>';
+    }
+}
+
+function _applyKinematicsResponse(kinOutcome, kinReqSeq, is5sCadence, manual) {
+    if (_idleRedirecting) return false;
+    const kinRes = kinOutcome && kinOutcome.ok ? kinOutcome.data : null;
+    if (!kinRes || kinRes.status !== 'ok') {
+        _kinematicsConsecutiveFailures += 1;
+        _kinematicsLastError = (kinOutcome && kinOutcome.error)
+            || (kinRes && kinRes.message)
+            || 'Invalid telemetry snapshot';
+        _renderKinematicsConnectionState(_kinematicsLastError, _kinematicsConsecutiveFailures);
+        if (!latestData && !is5sCadence && !_kinematicsRetryTimer) {
+            _kinematicsRetryTimer = setTimeout(() => {
+                _kinematicsRetryTimer = null;
+                if (!_idleRedirecting && !latestData) {
+                    fetchAllData(false);
+                }
+            }, 1200);
+        }
+        return false;
+    }
+
+    if (kinReqSeq < _lastAppliedKinReqSeq) {
+        return false;
+    }
+
+    _kinematicsConsecutiveFailures = 0;
+    _kinematicsLastError = '';
+    if (_kinematicsRetryTimer) {
+        clearTimeout(_kinematicsRetryTimer);
+        _kinematicsRetryTimer = null;
+    }
+    _lastAppliedKinReqSeq = kinReqSeq;
+    if (is5sCadence) _lastTracker5sKinFetchMs = Date.now();
+    _syncServerTodayStartMs(kinRes.today_start_ms);
+    _syncSqqqTrackingState(kinRes);
+    if (candidateBuyRowsEnabled && kinRes.latest_buy_decisions !== undefined) {
+        try {
+            _applyCandidateBuyDecisionsPayload(kinRes.latest_buy_decisions, {
+                activeSymbols: _extractCandidateSymbolsFromData(kinRes),
+                marketClosed: !_isMarketOpenForCandidates(kinRes),
+            });
+        } catch (candErr) {
+            console.error('Candidate buy decisions sync error:', candErr);
+        }
+    }
+    latestData = kinRes;
+    try {
+        renderKinematics(kinRes);
+    } catch (kinErr) {
+        console.error('Kinematics render error:', kinErr);
+    }
+    try {
+        renderSymbolDeepDive();
+    } catch (deepErr) {
+        console.error('Deep dive render error:', deepErr);
+    }
+    if (typeof refreshDetailBuySellMiniLog === 'function') {
+        try {
+            refreshDetailBuySellMiniLog(Boolean(manual));
+        } catch (miniErr) {
+            console.error('Detail mini-log refresh error:', miniErr);
+        }
+    }
+    return true;
+}
+
 async function _fetchTracker5sSnapshot(force = false) {
     if (_idleRedirecting) return;
     if (_kinematicsInFlight) {
@@ -1622,24 +1868,13 @@ async function _fetchTracker5sSnapshot(force = false) {
         }
         kinParams.push(`_ts=${Date.now()}`);
         const kinUrl = `/api/kinematics?${kinParams.join('&')}`;
-        const res = await _fetchWithTimeout(kinUrl, { cache: 'no-store' }, 10000);
-        const kinRes = (res && res.ok) ? await res.json().catch(() => null) : null;
+        const kinOutcome = await _fetchJsonResponse(kinUrl, { cache: 'no-store' }, 10000);
         if (_idleRedirecting) return;
-        if (kinRes && kinRes.status === 'ok' && kinReqSeq >= _lastAppliedKinReqSeq) {
-            _lastAppliedKinReqSeq = kinReqSeq;
-            _syncServerTodayStartMs(kinRes.today_start_ms);
-            if (candidateBuyRowsEnabled && kinRes.latest_buy_decisions !== undefined) {
-                _applyCandidateBuyDecisionsPayload(kinRes.latest_buy_decisions, {
-                    activeSymbols: _extractCandidateSymbolsFromData(kinRes),
-                    marketClosed: !_isMarketOpenForCandidates(kinRes),
-                });
-            }
-            latestData = kinRes;
-            renderKinematics(kinRes);
-            renderSymbolDeepDive();
-        }
-    } catch (_) {
-        // ignore transient kinematics poll error; next 5s tick will retry
+        _applyKinematicsResponse(kinOutcome, kinReqSeq, true, force);
+    } catch (err) {
+        _kinematicsConsecutiveFailures += 1;
+        _kinematicsLastError = (err && err.message) ? String(err.message) : 'Telemetry fetch error';
+        _renderKinematicsConnectionState(_kinematicsLastError, _kinematicsConsecutiveFailures);
     } finally {
         _kinematicsInFlight = false;
         if (_queuedKinematicsRefresh) {
@@ -1941,6 +2176,9 @@ function _fetchWithTimeout(url, opts = {}, timeoutMs = 12000) {
     return fetch(url, { ...opts, signal: ctrl.signal }).finally(() => clearTimeout(timer));
 }
 
+let _bgOptHistoryInFlight = false;
+let _bgOptLogsInFlight = false;
+
 async function fetchAllData(manual = false) {
     if (_idleRedirecting || _fetchAllInFlight || _gracefulRestartInFlight) return;
     _fetchAllInFlight = true;
@@ -1963,12 +2201,7 @@ async function fetchAllData(manual = false) {
         kinParams.push(`_ts=${Date.now()}`);
         const kinUrl = `/api/kinematics?${kinParams.join('&')}`;
         const candLogRefreshNeeded = candidateBuyRowsEnabled && !shouldFetchKin;
-        const jobs = [
-            _fetchWithTimeout('/cli/status', { cache: 'no-store' }, 12000).then(_jsonIfOk).catch(() => null),
-            shouldFetchKin
-                ? _fetchWithTimeout(kinUrl, { cache: 'no-store' }, 12000).then(_jsonIfOk).catch(() => null)
-                : Promise.resolve(null)
-        ];
+
         const contractsModal = document.getElementById('optionDrilldownModal');
         const contractsOpen = contractsModal && !contractsModal.classList.contains('hidden');
         const dynExitModal = document.getElementById('dynamicExitRulesModal');
@@ -1976,101 +2209,123 @@ async function fetchAllData(manual = false) {
         const contractWorkspaceOpen = currentWorkspaceView === 'contracts';
         const logsModal = document.getElementById('optionLogsModal');
         const logsOpen = logsModal && !logsModal.classList.contains('hidden');
-        const shouldPollLogs = logsOpen && !_optionLogsInFlight;
+        const shouldPollLogs = logsOpen
+            && !(typeof _optionLogsInFlight !== 'undefined' && _optionLogsInFlight)
+            && !_bgOptLogsInFlight;
         const logsFetchSeq = shouldPollLogs ? ++_optionLogsReqSeq : 0;
-        const needOptionHistorySync = contractsOpen
+        const needOptionHistorySync = (
+            contractsOpen
             || dynExitOpen
             || contractWorkspaceOpen
-            || (typeof latestOptionHistory !== 'object' || !latestOptionHistory);
+            || (typeof latestOptionHistory !== 'object' || !latestOptionHistory)
+        ) && !(typeof _optHistoryInFlight !== 'undefined' && _optHistoryInFlight) && !_bgOptHistoryInFlight;
+
+        // Dispatch slow secondary polls independently so option-history/log latency cannot block /api/kinematics rendering.
         if (needOptionHistorySync) {
-            jobs.push(_fetchWithTimeout(`/api/option-history?_ts=${Date.now()}`, { cache: 'no-store' }, 15000).then(_jsonIfOk).catch(() => null));
-        } else {
-            jobs.push(Promise.resolve(null));
-        }
-        if (shouldPollLogs) {
-            jobs.push(_fetchWithTimeout(buildOptionLogsQueryUrl(optionLogDisplayLimit), { cache: 'no-store' }, 20000).then(_jsonIfOk).catch(() => null));
-        } else {
-            jobs.push(Promise.resolve(null));
-        }
-        let candLogSeq = 0;
-        if (candLogRefreshNeeded) {
-            const cSyms = _collectCurrentCandidateSymbols();
-            if (cSyms.length > 0) {
-                candLogSeq = ++_candidateBuyLogsReqSeq;
-                jobs.push(_fetchWithTimeout(`/api/option-logs/latest-buy?symbols=${encodeURIComponent(cSyms.join(','))}&start_ms=${_getTodayStartMs()}&_ts=${Date.now()}`, { cache: 'no-store' }, 8000).then(_jsonIfOk).catch(() => null));
-            } else {
-                jobs.push(Promise.resolve(null));
-            }
-        } else {
-            jobs.push(Promise.resolve(null));
-        }
-
-        const [statusRes, kinRes, optRes, optLogsRes, candLogsRes] = await Promise.all(jobs);
-        if (_idleRedirecting) return;
-
-        if (statusRes && statusRes.metrics) {
-            _engineStatusPollFailures = 0;
-            _renderEngineActiveBadge(true);
-            try {
-                renderStatusMetrics(statusRes.metrics);
-            } catch (statusErr) {
-                console.error("Status render error:", statusErr);
-            }
-        } else {
-            _engineStatusPollFailures += 1;
-            if (_engineStatusPollFailures >= 2 && !_gracefulRestartInFlight) {
-                _renderEngineActiveBadge(false);
-            }
-        }
-
-        if (candLogsRes && candLogsRes.status === 'ok' && candLogSeq === _candidateBuyLogsReqSeq) {
-            _syncServerTodayStartMs(candLogsRes.today_start_ms);
-            _applyCandidateBuyDecisionsPayload(candLogsRes.entries || {}, {
-                activeSymbols: _collectCurrentCandidateSymbols(),
-            });
-            if (!kinRes && latestData) {
-                applyFilters();
-            }
-        }
-
-        if (kinRes && kinRes.status === 'ok' && kinReqSeq >= _lastAppliedKinReqSeq) {
-            try {
-                _lastAppliedKinReqSeq = kinReqSeq;
-                if (is5sCadence) _lastTracker5sKinFetchMs = Date.now();
-                _syncServerTodayStartMs(kinRes.today_start_ms);
-                if (candidateBuyRowsEnabled && kinRes.latest_buy_decisions !== undefined) {
-                    _applyCandidateBuyDecisionsPayload(kinRes.latest_buy_decisions, {
-                        activeSymbols: _extractCandidateSymbolsFromData(kinRes),
-                        marketClosed: !_isMarketOpenForCandidates(kinRes),
-                    });
-                }
-                latestData = kinRes;
-                renderKinematics(kinRes);
-                renderSymbolDeepDive();
-                refreshDetailBuySellMiniLog(Boolean(manual));
-            } catch (kinErr) {
-                console.error("Kinematics render error:", kinErr);
-            }
-        }
-
-        if (optRes && optRes.status === 'ok') {
-            latestOptionHistory = optRes;
-            if (contractsOpen) renderOptionDrilldown();
-            if (dynExitOpen && typeof renderDynamicExitRulesModal === 'function') {
-                renderDynamicExitRulesModal();
-            }
-            if (contractWorkspaceOpen && typeof renderContractWorkspaceLedger === 'function') {
-                renderContractWorkspaceLedger();
-            }
+            _bgOptHistoryInFlight = true;
+            _fetchWithTimeout(`/api/option-history?_ts=${Date.now()}`, { cache: 'no-store' }, 15000)
+                .then(_jsonIfOk)
+                .catch(() => null)
+                .then((optRes) => {
+                    if (_idleRedirecting) return;
+                    const nowContractsOpen = Boolean(contractsModal && !contractsModal.classList.contains('hidden'));
+                    const nowDynExitOpen = Boolean(dynExitModal && !dynExitModal.classList.contains('hidden'));
+                    const nowContractWorkspaceOpen = currentWorkspaceView === 'contracts';
+                    if (optRes && optRes.status === 'ok') {
+                        latestOptionHistory = optRes;
+                        if (nowContractsOpen) renderOptionDrilldown();
+                        if (nowDynExitOpen && typeof renderDynamicExitRulesModal === 'function') {
+                            renderDynamicExitRulesModal();
+                        }
+                        if (nowContractWorkspaceOpen && typeof renderContractWorkspaceLedger === 'function') {
+                            renderContractWorkspaceLedger();
+                        }
+                    } else if (nowDynExitOpen && typeof renderDynamicExitRulesModal === 'function') {
+                        renderDynamicExitRulesModal();
+                    }
+                })
+                .finally(() => {
+                    _bgOptHistoryInFlight = false;
+                });
         } else if (dynExitOpen && typeof renderDynamicExitRulesModal === 'function') {
             renderDynamicExitRulesModal();
         }
-        if (shouldPollLogs && optLogsRes && optLogsRes.status === 'ok' && logsFetchSeq === _optionLogsReqSeq) {
-            latestOptionLogs = optLogsRes;
-            renderOptionLogsPanel();
+
+        if (shouldPollLogs) {
+            _bgOptLogsInFlight = true;
+            _fetchWithTimeout(buildOptionLogsQueryUrl(optionLogDisplayLimit), { cache: 'no-store' }, 20000)
+                .then(_jsonIfOk)
+                .catch(() => null)
+                .then((optLogsRes) => {
+                    if (_idleRedirecting) return;
+                    if (optLogsRes && optLogsRes.status === 'ok' && logsFetchSeq === _optionLogsReqSeq) {
+                        latestOptionLogs = optLogsRes;
+                        renderOptionLogsPanel();
+                    }
+                })
+                .finally(() => {
+                    _bgOptLogsInFlight = false;
+                });
         }
+
+        // Core telemetry fetches render immediately as each finishes (neither waits on the other).
+        const statusPromise = _fetchWithTimeout('/cli/status', { cache: 'no-store' }, 12000)
+            .then(_jsonIfOk)
+            .catch(() => null)
+            .then((statusRes) => {
+                if (_idleRedirecting) return;
+                if (statusRes && statusRes.metrics) {
+                    _engineStatusPollFailures = 0;
+                    _renderEngineActiveBadge(true);
+                    try {
+                        renderStatusMetrics(statusRes.metrics);
+                    } catch (statusErr) {
+                        console.error('Status render error:', statusErr);
+                    }
+                } else {
+                    _engineStatusPollFailures += 1;
+                    if (_engineStatusPollFailures >= 2 && !_gracefulRestartInFlight) {
+                        _renderEngineActiveBadge(false);
+                    }
+                }
+            });
+
+        let kinApplied = false;
+        const kinPromise = shouldFetchKin
+            ? _fetchJsonResponse(kinUrl, { cache: 'no-store' }, 12000)
+                .then((kinOutcome) => {
+                    if (_idleRedirecting) return;
+                    kinApplied = _applyKinematicsResponse(kinOutcome, kinReqSeq, is5sCadence, manual);
+                })
+            : Promise.resolve();
+
+        let candLogSeq = 0;
+        const candLogsPromise = candLogRefreshNeeded
+            ? (() => {
+                const cSyms = _collectCurrentCandidateSymbols();
+                if (cSyms.length === 0) return Promise.resolve();
+                candLogSeq = ++_candidateBuyLogsReqSeq;
+                return _fetchWithTimeout(`/api/option-logs/latest-buy?symbols=${encodeURIComponent(cSyms.join(','))}&start_ms=${_getTodayStartMs()}&_ts=${Date.now()}`, { cache: 'no-store' }, 8000)
+                    .then(_jsonIfOk)
+                    .catch(() => null)
+                    .then((candLogsRes) => {
+                        if (_idleRedirecting) return;
+                        if (candLogsRes && candLogsRes.status === 'ok' && candLogSeq === _candidateBuyLogsReqSeq) {
+                            _syncServerTodayStartMs(candLogsRes.today_start_ms);
+                            _applyCandidateBuyDecisionsPayload(candLogsRes.entries || {}, {
+                                activeSymbols: _collectCurrentCandidateSymbols(),
+                            });
+                            if (!kinApplied && latestData) {
+                                applyFilters();
+                            }
+                        }
+                    });
+            })()
+            : Promise.resolve();
+
+        await Promise.allSettled([statusPromise, kinPromise, candLogsPromise]);
     } catch (err) {
-        console.error("Telemetry fetch error:", err);
+        console.error('Telemetry fetch error:', err);
     } finally {
         _fetchAllInFlight = false;
         if (refreshIcon) refreshIcon.classList.remove('animate-spin');
@@ -2417,22 +2672,7 @@ function renderStatusMetrics(m) {
         _syncInspectorBuyNowButton();
     }
 
-    const sqTrackingMkt = m.sqqq_tracking_market || m.nasdaq_market || null;
-    if (sqTrackingMkt && typeof sqTrackingMkt === 'object') {
-        const sqDiff = safeNum(sqTrackingMkt.diff);
-        const sqDiffPct = safeNum(sqTrackingMkt.diff_pct);
-        const isNeg = sqDiff !== null && sqDiff < 0;
-        const isWait = sqDiff === null;
-        _latestSqqqTrackingState = {
-            gateOn: Boolean((m.sqqq_buyer && m.sqqq_buyer.enabled !== undefined) ? m.sqqq_buyer.enabled : SQQQ_BUYER_ENABLED),
-            isBlocked: !isNeg && !isWait,
-            isNegative: sqDiff !== null ? isNeg : null,
-            trackingSym: String((m.sqqq_buyer && m.sqqq_buyer.tracking_symbol) || sqTrackingMkt.symbol || SQQQ_BUYER_TRACKING_SYMBOL).toUpperCase(),
-            purchaseSym: String((m.sqqq_buyer && m.sqqq_buyer.purchase_symbol) || SQQQ_BUYER_PURCHASE_SYMBOL).toUpperCase(),
-            diff: sqDiff,
-            diffPct: sqDiffPct,
-        };
-    }
+    const sqqqTrackingChanged = _syncSqqqTrackingState(m);
 
     if (m.sqqq_buyer) {
         const sb = m.sqqq_buyer;
@@ -2701,6 +2941,9 @@ function renderStatusMetrics(m) {
     }
 
     renderNasdaqAndRsi30Telemetry(m.nasdaq_market || null, m.rsi_30d || null);
+    if (sqqqTrackingChanged && latestData) {
+        applyFilters();
+    }
 
     if (m.chart_capture) {
         const cc = m.chart_capture;
@@ -2785,31 +3028,37 @@ function formatFeedStatusBadge(status, compact = false) {
 }
 
 function renderKinematics(data) {
+    if (!data || typeof data !== 'object') return;
     if (data.display_timezone) syncDisplayTimezoneMeta(data.display_timezone);
+    _syncSqqqTrackingState(data);
     if (data.nasdaq_market || data.rsi_30d_config) {
         renderNasdaqAndRsi30Telemetry(data.nasdaq_market || null, data.rsi_30d_config || null);
     }
-    const consolidated = data.consolidated_symbols || [];
-    const streams = data.instruments || [];
+    const consolidated = Array.isArray(data.consolidated_symbols) ? data.consolidated_symbols : [];
+    const streams = Array.isArray(data.instruments) ? data.instruments : [];
 
     // 1. Correct deduplicated symbol counts
-    const uniqueCount = data.total_unique_symbols || consolidated.length;
-    const streamsCount = data.total_provider_streams || streams.length;
-    document.getElementById('uniqueSymbolsCount').textContent = uniqueCount;
-    document.getElementById('streamFeedsCount').textContent = streamsCount;
-    document.getElementById('tabConsolidatedCount').textContent = uniqueCount;
-    document.getElementById('tabStreamsCount').textContent = streamsCount;
-    ['hubTrackerUniqueCount', 'wsTrackerUniqueCount'].forEach(id => {
+    const uniqueCount = data.total_unique_symbols ?? consolidated.length;
+    const streamsCount = data.total_provider_streams ?? streams.length;
+    ['uniqueSymbolsCount', 'hubTrackerUniqueCount', 'wsTrackerUniqueCount'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.textContent = String(uniqueCount);
     });
-    ['hubTrackerStreamsCount', 'wsTrackerStreamsCount'].forEach(id => {
+    ['streamFeedsCount', 'hubTrackerStreamsCount', 'wsTrackerStreamsCount'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.textContent = String(streamsCount);
     });
+    const tabConsEl = document.getElementById('tabConsolidatedCount');
+    if (tabConsEl) tabConsEl.textContent = String(uniqueCount);
+    const tabStrmEl = document.getElementById('tabStreamsCount');
+    if (tabStrmEl) tabStrmEl.textContent = String(streamsCount);
 
     // 1b. Active RSI buy candidates across consolidated symbols (updated per active 5s/1m refresh cadence)
-    _syncTrackerCandidatesIndicators(data);
+    try {
+        _syncTrackerCandidatesIndicators(data);
+    } catch (indErr) {
+        console.error('Candidate indicator sync error:', indErr);
+    }
 
     const lateEl = document.getElementById('lateRecordsCount');
     if (data.total_late_records !== undefined) {
@@ -2833,8 +3082,8 @@ function renderKinematics(data) {
             feedsContainers.forEach(feedsContainer => {
                 feedsContainer.innerHTML = '';
                 covEntries.forEach(([prov, cov]) => {
-                    const connected = Boolean(cov.connected);
-                    const covSyms = cov.reporting_symbols && cov.reporting_symbols.length > 0
+                    const connected = Boolean(cov && cov.connected);
+                    const covSyms = cov && cov.reporting_symbols && cov.reporting_symbols.length > 0
                         ? `Reporting (${cov.reporting_count}/${cov.configured_count}): ${cov.reporting_symbols.join(', ')}`
                         : (prov === 'TRADINGVIEW' ? 'Listener online — no matching TradingView webhooks received yet' : 'No symbols reporting yet');
                     const badge = document.createElement('span');
@@ -2847,7 +3096,7 @@ function renderKinematics(data) {
                     const dot = document.createElement('span');
                     dot.className = `w-1.5 h-1.5 rounded-full shrink-0 ${connected ? 'bg-emerald-400' : 'bg-rose-400'}`;
                     const lbl = document.createElement('span');
-                    lbl.textContent = `${prov}: ${connected ? 'ONLINE' : 'OFFLINE'} (${cov.reporting_count}/${cov.configured_count})`;
+                    lbl.textContent = `${prov}: ${connected ? 'ONLINE' : 'OFFLINE'} (${cov ? cov.reporting_count : 0}/${cov ? cov.configured_count : 0})`;
                     badge.appendChild(dot);
                     badge.appendChild(lbl);
                     feedsContainer.appendChild(badge);
@@ -2866,9 +3115,12 @@ function renderKinematics(data) {
         else neutral++;
     });
 
-    document.getElementById('bullCount').textContent = `${bull} Bull`;
-    document.getElementById('bearCount').textContent = `${bear} Bear`;
-    document.getElementById('neutralCount').textContent = `${neutral} Neutral`;
+    const bullEl = document.getElementById('bullCount');
+    if (bullEl) bullEl.textContent = `${bull} Bull`;
+    const bearEl = document.getElementById('bearCount');
+    if (bearEl) bearEl.textContent = `${bear} Bear`;
+    const neutEl = document.getElementById('neutralCount');
+    if (neutEl) neutEl.textContent = `${neutral} Neutral`;
     ['hubTrackerRegimeSplit', 'wsTrackerRegimeSplit'].forEach(id => {
         const splitEl = document.getElementById(id);
         if (splitEl) {
@@ -2900,10 +3152,13 @@ function renderKinematics(data) {
         }
     });
 
+    const peakRsiEl = document.getElementById('peakRsiVel');
+    const peakRsiSymEl = document.getElementById('peakRsiVelSymbol');
+    const peakRsiRegEl = document.getElementById('peakRsiVelRegime');
     if (maxRsiVel !== null) {
-        document.getElementById('peakRsiVel').textContent = fmtNum(maxRsiVel, 2, '+');
-        document.getElementById('peakRsiVelSymbol').textContent = maxRsiVelSym || 'None';
-        document.getElementById('peakRsiVelRegime').textContent = maxRsiRegime;
+        if (peakRsiEl) peakRsiEl.textContent = fmtNum(maxRsiVel, 2, '+');
+        if (peakRsiSymEl) peakRsiSymEl.textContent = maxRsiVelSym || 'None';
+        if (peakRsiRegEl) peakRsiRegEl.textContent = maxRsiRegime;
         const peakTxt = `${fmtNum(maxRsiVel, 2, '+')} (${maxRsiVelSym || '--'})`;
         ['hubTrackerPeakRsi', 'wsTrackerPeakRsi'].forEach(id => {
             const el = document.getElementById(id);
@@ -2913,21 +3168,48 @@ function renderKinematics(data) {
                 el.className = `mono font-bold tabular-nums ${szCls} ${maxRsiVel >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
             }
         });
+    } else {
+        if (peakRsiEl) peakRsiEl.textContent = '--';
+        if (peakRsiSymEl) peakRsiSymEl.textContent = 'None';
+        if (peakRsiRegEl) peakRsiRegEl.textContent = '--';
+        ['hubTrackerPeakRsi', 'wsTrackerPeakRsi'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) {
+                el.textContent = '--';
+                const szCls = id === 'wsTrackerPeakRsi' ? 'text-xs' : 'text-sm mt-0.5';
+                el.className = `mono font-bold tabular-nums ${szCls} text-slate-300`;
+            }
+        });
     }
+
+    const peakPriceEl = document.getElementById('peakPriceVel');
+    const peakPriceSymEl = document.getElementById('peakPriceVelSymbol');
+    const wsPriceEl = document.getElementById('wsTrackerPeakPrice');
     if (maxPriceVel !== null) {
-        document.getElementById('peakPriceVel').textContent = fmtNum(maxPriceVel, 2, '+');
-        document.getElementById('peakPriceVelSymbol').textContent = maxPriceVelSym || 'None';
-        const wsPriceEl = document.getElementById('wsTrackerPeakPrice');
+        if (peakPriceEl) peakPriceEl.textContent = fmtNum(maxPriceVel, 2, '+');
+        if (peakPriceSymEl) peakPriceSymEl.textContent = maxPriceVelSym || 'None';
         if (wsPriceEl) {
             wsPriceEl.textContent = `${fmtNum(maxPriceVel, 2, '+')}% (${maxPriceVelSym || '--'})`;
             wsPriceEl.className = `mono font-bold tabular-nums text-xs ${maxPriceVel >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
         }
+    } else {
+        if (peakPriceEl) peakPriceEl.textContent = '--';
+        if (peakPriceSymEl) peakPriceSymEl.textContent = 'None';
+        if (wsPriceEl) {
+            wsPriceEl.textContent = '--';
+            wsPriceEl.className = 'mono font-bold tabular-nums text-xs text-slate-300';
+        }
     }
+
+    const peakAccelEl = document.getElementById('peakRsiAccel');
+    const wsAccelEl = document.getElementById('wsTrackerMaxAccel');
     if (maxRsiAccel !== null) {
         const accelTxt = fmtNum(maxRsiAccel, 2, '+');
-        document.getElementById('peakRsiAccel').textContent = accelTxt;
-        const wsAccelEl = document.getElementById('wsTrackerMaxAccel');
+        if (peakAccelEl) peakAccelEl.textContent = accelTxt;
         if (wsAccelEl) wsAccelEl.textContent = accelTxt;
+    } else {
+        if (peakAccelEl) peakAccelEl.textContent = '--';
+        if (wsAccelEl) wsAccelEl.textContent = '--';
     }
 
     // 4. Update Dropdown Options in bottom panel
@@ -2970,7 +3252,11 @@ async function toggleChartCapture() {
 
 function updateBottomSymbolDropdown(symbolsList) {
     const sel = document.getElementById('bottomSymbolSelect');
-    if (!sel || symbolsList.length === 0) return;
+    if (!sel) return;
+    if (!Array.isArray(symbolsList) || symbolsList.length === 0) {
+        sel.innerHTML = '<option value="">No symbols reporting yet</option>';
+        return;
+    }
 
     const withTv = symbolsList.find(s => Array.isArray(s.providers) && s.providers.includes('TRADINGVIEW'));
     const currentObj = symbolsList.find(s => s.symbol === selectedSymbol);
@@ -2982,12 +3268,14 @@ function updateBottomSymbolDropdown(symbolsList) {
 
     const current = sel.value;
     sel.innerHTML = symbolsList.map(s => {
+        const symSafe = escSvg(s.symbol || '');
         const totalProvs = s.configured_providers_count || s.providers_count;
         const hasTv = Array.isArray(s.providers) && s.providers.includes('TRADINGVIEW');
         const tvTag = hasTv ? ' • TV ✓' : '';
+        const regLabel = getRegime(s).replace(/_/g, ' ');
         return `
-            <option value="${s.symbol}" ${s.symbol === (selectedSymbol || current) ? 'selected' : ''}>
-                ${s.symbol} (${s.providers_count}/${totalProvs} feeds${tvTag} &bull; ${s.regime.replace('_', ' ')})
+            <option value="${symSafe}" ${s.symbol === (selectedSymbol || current) ? 'selected' : ''}>
+                ${symSafe} (${s.providers_count}/${totalProvs} feeds${tvTag} &bull; ${escSvg(regLabel)})
             </option>
         `;
     }).join('');
@@ -3001,7 +3289,7 @@ function renderQuadrantMatrix(instruments) {
         decelerating_bearish: document.getElementById('quadDecBearish')
     };
 
-    Object.values(quads).forEach(el => { el.innerHTML = ''; });
+    Object.values(quads).forEach(el => { if (el) el.innerHTML = ''; });
 
     const grouped = {
         accelerating_bullish: [],
@@ -3131,8 +3419,10 @@ function sortTableDataset(list) {
 
 function applyFilters() {
     if (!latestData) return;
-    const search = (document.getElementById('symbolSearch').value || '').trim().toUpperCase();
+    const searchEl = document.getElementById('symbolSearch');
+    const search = ((searchEl && searchEl.value) || '').trim().toUpperCase();
     const tbody = document.getElementById('kinematicsTableBody');
+    if (!tbody) return;
 
     let dataset = currentViewMode === 'consolidated' 
         ? [...(latestData.consolidated_symbols || [])] 
@@ -3167,7 +3457,7 @@ function applyFilters() {
     dataset = sortTableDataset(dataset);
 
     if (dataset.length === 0) {
-        _setTbodyHtmlPreservingScroll(tbody, `<tr><td colspan="11" class="px-4 py-8 text-center text-slate-500">No instruments match current filter criteria.</td></tr>`);
+        _setTbodyHtmlPreservingScroll(tbody, `<tr><td colspan="10" class="px-4 py-8 text-center text-slate-500">No instruments match current filter criteria.</td></tr>`);
         return;
     }
 
@@ -3264,6 +3554,22 @@ function _buildKinematicsRowActionDropdown(symbol, menuId) {
     const safeSym = escSvg(symbol || '').replace(/'/g, '&#39;');
     const safeId = escSvg(menuId || '').replace(/'/g, '&#39;');
     const isOpen = (typeof _openActionMenuId === 'string' && _openActionMenuId === menuId);
+    const isSqqqRow = typeof _isSqqqBuyerSymbol === 'function' && _isSqqqBuyerSymbol(symbol);
+    const vizActionHtml = isSqqqRow
+        ? `<button type="button" role="menuitem" onclick="event.stopPropagation(); closeAllActionMenus(); if (typeof openVisualizeSqqqModal === 'function') openVisualizeSqqqModal('${safeSym}')" class="w-full text-left px-3.5 py-2 text-violet-300 hover:bg-violet-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer" title="Open Realtime Visualize SQQQ Panel for ${safeSym}">
+                    <span class="flex items-center gap-2">
+                        <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12h3l3-7 4 14 3-7h5" /></svg>
+                        <span>Visualize SQQQ</span>
+                    </span>
+                    <span class="text-[10px] mono text-violet-400 shrink-0">live</span>
+                </button>`
+        : `<button type="button" role="menuitem" onclick="event.stopPropagation(); closeAllActionMenus(); if (typeof openVisualizeBuyModal === 'function') openVisualizeBuyModal('${safeSym}')" class="w-full text-left px-3.5 py-2 text-amber-300 hover:bg-amber-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer" title="Visualize Buy Rules &amp; Proximity for ${safeSym}">
+                    <span class="flex items-center gap-2">
+                        <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12h3l3-7 4 14 3-7h5" /></svg>
+                        <span>Visualize Buy</span>
+                    </span>
+                    <span class="text-[10px] mono text-slate-500 shrink-0">rules</span>
+                </button>`;
     return `
         <div class="relative inline-block text-left shrink-0" data-action-menu-wrap="${safeId}" onclick="event.stopPropagation()">
             <button type="button" onclick="toggleActionMenu('${safeId}', event)" aria-haspopup="menu" aria-expanded="${isOpen ? 'true' : 'false'}" class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 hover:border-cyan-500/50 text-xs font-semibold transition inline-flex items-center gap-2 whitespace-nowrap shadow-sm cursor-pointer">
@@ -3279,13 +3585,7 @@ function _buildKinematicsRowActionDropdown(symbol, menuId) {
                     </span>
                     <span class="text-[10px] mono text-slate-500 shrink-0">chart</span>
                 </button>
-                <button type="button" role="menuitem" onclick="event.stopPropagation(); closeAllActionMenus(); if (typeof openVisualizeBuyModal === 'function') openVisualizeBuyModal('${safeSym}')" class="w-full text-left px-3.5 py-2 text-amber-300 hover:bg-amber-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer" title="Visualize Buy Rules &amp; Proximity for ${safeSym}">
-                    <span class="flex items-center gap-2">
-                        <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12h3l3-7 4 14 3-7h5" /></svg>
-                        <span>Visualize Buy</span>
-                    </span>
-                    <span class="text-[10px] mono text-slate-500 shrink-0">rules</span>
-                </button>
+                ${vizActionHtml}
                 <button type="button" role="menuitem" onclick="event.stopPropagation(); closeAllActionMenus(); toggleInjectModal('${safeSym}')" class="w-full text-left px-3.5 py-2 text-indigo-300 hover:bg-indigo-600/20 hover:text-white flex items-center justify-between gap-2 transition cursor-pointer" title="Inject Test Bar for ${safeSym}">
                     <span class="flex items-center gap-2">
                         <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" /></svg>
@@ -3689,7 +3989,7 @@ function renderSymbolDeepDive() {
     const mergedBuyEvents = _mergeCxTradeEvents(
         deepCached ? deepCached.buyEvents : [],
         symbolData.buy_events || []
-    ).filter(ev => !(ev && ev.order_id && unfilledCanceledOids.has(String(ev.order_id).trim())));
+    );
     const mergedSellEvents = _mergeCxTradeEvents(
         deepCached ? deepCached.sellEvents : [],
         symbolData.sell_events || []

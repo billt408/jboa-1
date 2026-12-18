@@ -155,6 +155,8 @@ class MinuteCoordinator:
         self.last_live_received_by_symbol = {}
         self._last_live_by_provider_symbol = {}
         self.kinematics_history = {}
+        self._live_quotes_lock = threading.Lock()
+        self.live_quotes = {}
         self.option_chain_cache = {}
         self.option_buy_events = {}
         self.option_sell_events = {}
@@ -198,6 +200,116 @@ class MinuteCoordinator:
             return False
         age = (ref_now - as_utc(last_dt)).total_seconds()
         return age <= max(0.0, max_age)
+
+    def record_live_quote(
+        self,
+        provider,
+        symbol,
+        timestamp,
+        *,
+        price=None,
+        bid=None,
+        ask=None,
+        event_type="Quote",
+        received_at=None,
+    ):
+        """Record latest sub-minute DXLink Trade or tight-spread Quote for 5s UI preview without mutating 1m bars."""
+        sym = str(symbol or "").strip().upper()
+        if provider not in self.providers or sym not in self.symbols:
+            return False
+        ref_recv = as_utc(received_at or datetime.now(UTC))
+        event_time = as_utc(timestamp)
+        if event_time > ref_recv + timedelta(seconds=30):
+            return False
+        minute = minute_utc(event_time)
+        if provider == "TRADINGVIEW":
+            if not regular_session(minute):
+                return False
+        elif not session_allowed(minute):
+            return False
+
+        ev_kind = str(event_type or "Quote").strip().lower()
+        eff_bid = None
+        eff_ask = None
+        if ev_kind == "trade":
+            try:
+                eff_price = positive_price(price)
+            except ValueError:
+                return False
+            source_kind = "trade"
+        else:
+            source_kind = "quote"
+            if bid is not None and ask is not None:
+                try:
+                    eff_bid = positive_price(bid)
+                    eff_ask = positive_price(ask)
+                except ValueError:
+                    return False
+                if eff_ask < eff_bid:
+                    return False
+                mid = (eff_bid + eff_ask) / 2.0
+                if mid <= 0 or ((eff_ask - eff_bid) / mid) > 0.02:
+                    return False
+                eff_price = round(mid, 4)
+            else:
+                try:
+                    eff_price = positive_price(price)
+                except ValueError:
+                    return False
+
+        key = (provider, sym)
+        with self._live_quotes_lock:
+            existing = self.live_quotes.get(key)
+            if existing is not None:
+                prev_ev_time = existing["event_time"]
+                if event_time < prev_ev_time:
+                    return False
+                if (
+                    source_kind == "quote"
+                    and existing.get("source_kind") == "trade"
+                    and (event_time - prev_ev_time).total_seconds() < 4.0
+                ):
+                    return False
+            self.live_quotes[key] = {
+                "provider": provider,
+                "symbol": sym,
+                "price": eff_price,
+                "bid": eff_bid,
+                "ask": eff_ask,
+                "source_kind": source_kind,
+                "event_time": event_time,
+                "minute_utc": minute,
+                "received_at": ref_recv,
+            }
+        return True
+
+    def get_live_quote(self, provider, symbol, max_age_seconds=90.0, now=None):
+        """Return latest live sub-minute preview quote/trade if still fresh."""
+        sym = str(symbol or "").strip().upper()
+        ref_now = as_utc(now or datetime.now(UTC))
+        max_age = max(0.0, float(max_age_seconds or 0.0))
+        with self._live_quotes_lock:
+            entry = self.live_quotes.get((provider, sym))
+            if entry is None:
+                return None
+            age = (ref_now - entry["received_at"]).total_seconds()
+            if age > max_age:
+                return None
+            return dict(entry)
+
+    def get_all_live_quotes(self, symbol=None, max_age_seconds=90.0, now=None):
+        """Return shallow copy dict of fresh live sub-minute entries keyed by (provider, symbol)."""
+        target_sym = str(symbol).strip().upper() if symbol is not None else None
+        ref_now = as_utc(now or datetime.now(UTC))
+        max_age = max(0.0, float(max_age_seconds or 0.0))
+        out = {}
+        with self._live_quotes_lock:
+            for (prov, sym), entry in self.live_quotes.items():
+                if target_sym is not None and sym != target_sym:
+                    continue
+                if (ref_now - entry["received_at"]).total_seconds() <= max_age:
+                    out[(prov, sym)] = dict(entry)
+        return out
 
     def attach_event_loop(self, loop):
         self.event_loop = loop
@@ -487,6 +599,7 @@ class MinuteCoordinator:
         reason=None,
         status="canceled",
         dry_run=False,
+        submitted_at=None,
     ):
         """Record a canceled/expired/rejected option order and remove unfilled entries from buy/sell events."""
         sym = str(symbol or "").strip().upper()
@@ -502,6 +615,17 @@ class MinuteCoordinator:
         else:
             cancel_dt = as_utc(canceled_at or datetime.now(UTC))
         min_dt = minute_utc(cancel_dt)
+
+        sub_iso = None
+        if isinstance(submitted_at, datetime):
+            sub_iso = as_utc(submitted_at).isoformat()
+        elif isinstance(submitted_at, str) and submitted_at.strip():
+            try:
+                sub_iso = as_utc(
+                    datetime.fromisoformat(submitted_at.strip().replace("Z", "+00:00"))
+                ).isoformat()
+            except ValueError:
+                sub_iso = None
 
         side_l = str(side or "buy").strip().lower()
         if side_l not in {"buy", "sell"}:
@@ -531,8 +655,8 @@ class MinuteCoordinator:
                 trig_iso = trigger_minute.strip()
 
         # Remove unfilled canceled order from option_buy_events / option_sell_events
-        # (or update qty if partially filled before cancel) so downstream code & charts
-        # never treat an unfilled canceled order as an executed/open trade.
+        # (or update qty if partially filled before cancel) so downstream code & Seller hold-time
+        # never treat an unfilled canceled order as a filled/open position.
         source_map = self.option_buy_events if side_l == "buy" else self.option_sell_events
         src_events = source_map.get(sym)
         if isinstance(src_events, list) and src_events:
@@ -559,6 +683,14 @@ class MinuteCoordinator:
                 matched_ev = src_events[matched_idx]
                 if not trig_iso and matched_ev.get("trigger_minute_utc"):
                     trig_iso = matched_ev.get("trigger_minute_utc")
+                if not sub_iso:
+                    cand_sub = (
+                        matched_ev.get("submitted_at_utc")
+                        or matched_ev.get("executed_at_utc")
+                        or matched_ev.get("minute_utc")
+                    )
+                    if cand_sub:
+                        sub_iso = str(cand_sub).strip()
                 if not is_partial:
                     src_events.pop(matched_idx)
                 else:
@@ -583,6 +715,7 @@ class MinuteCoordinator:
             "symbol": sym,
             "side": side_l,
             "minute_utc": min_dt.isoformat(),
+            "submitted_at_utc": sub_iso or cancel_dt.isoformat(),
             "executed_at_utc": cancel_dt.isoformat(),
             "canceled_at_utc": cancel_dt.isoformat(),
             "trigger_minute_utc": trig_iso,

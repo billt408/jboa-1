@@ -73,6 +73,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
         self.closed_contracts = []
         self._closed_ids = set()
         self.filled_orders_history = []
+        self.open_orders_history = []
         self.canceled_orders_history = []
         self._canceled_order_ids = set()
         self.backfill_status = "idle"
@@ -224,6 +225,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                 self.closed_contracts = []
                 self._closed_ids = set()
                 self.filled_orders_history = []
+                self.open_orders_history = []
                 self.canceled_orders_history = []
                 self._canceled_order_ids = set()
                 scope_changed = True
@@ -236,6 +238,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
         self.closed_contracts = []
         self._closed_ids = set()
         self.filled_orders_history = []
+        self.open_orders_history = []
         self.canceled_orders_history = []
         self._canceled_order_ids = set()
         self._pending_buy_lookups.clear()
@@ -249,6 +252,8 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     coord.option_buy_events.clear()
                 if hasattr(coord, "option_sell_events") and isinstance(coord.option_sell_events, dict):
                     coord.option_sell_events.clear()
+                if hasattr(coord, "option_cancel_events") and isinstance(coord.option_cancel_events, dict):
+                    coord.option_cancel_events.clear()
             except Exception:
                 pass
 
@@ -1454,11 +1459,32 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     dict(o) for o in raw_orders[:500] if isinstance(o, dict)
                 ]
 
-        if restored_open or restored_closed:
+            raw_open_orders = raw.get("open_orders_history")
+            if isinstance(raw_open_orders, list) and not self.open_orders_history:
+                self.open_orders_history = [
+                    dict(o) for o in raw_open_orders[:500] if isinstance(o, dict)
+                ]
+
+            raw_cancels = raw.get("canceled_orders_history")
+            if isinstance(raw_cancels, list) and not self.canceled_orders_history:
+                restored_cancels = []
+                for co in raw_cancels[:500]:
+                    if not isinstance(co, dict):
+                        continue
+                    co_copy = dict(co)
+                    restored_cancels.append(co_copy)
+                    co_oid = str(co_copy.get("order_id") or "").strip()
+                    if co_oid and not co_copy.get("partial_fill") and float(co_copy.get("filled_qty") or 0) <= 1e-9:
+                        self._canceled_order_ids.add(co_oid)
+                self.canceled_orders_history = restored_cancels
+
+        if restored_open or restored_closed or self.canceled_orders_history or self.open_orders_history:
             logging.info(
-                "OPTION_HISTORY_STATE_RESTORED open=%d closed=%d path=%s",
+                "OPTION_HISTORY_STATE_RESTORED open=%d closed=%d open_orders=%d cancels=%d path=%s",
                 restored_open,
                 restored_closed,
+                len(self.open_orders_history),
+                len(self.canceled_orders_history),
                 state_file,
             )
         return restored_open + restored_closed
@@ -1515,8 +1541,10 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     }
                 )
             orders_state = list(self.filled_orders_history[-500:])
+            open_orders_state = list(self.open_orders_history[-500:])
+            cancels_state = list(self.canceled_orders_history[-500:])
             provider, env = self._active_scope()
-        if not force and not snap and not open_state and not closed_state:
+        if not force and not snap and not open_state and not closed_state and not orders_state and not open_orders_state and not cancels_state:
             return
         with self._disk_lock:
             try:
@@ -1569,6 +1597,8 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     "open_contracts": open_state,
                     "closed_contracts": closed_state,
                     "filled_orders_history": orders_state,
+                    "open_orders_history": open_orders_state,
+                    "canceled_orders_history": cancels_state,
                 }
                 tmp_state = state_file.with_name(
                     f".{state_file.name}.{os.getpid()}.{threading.get_ident()}.tmp"
@@ -2250,11 +2280,17 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     or self._order_attr(canceled_buy_order, "updated_at", None)
                     or self._order_attr(canceled_buy_order, "submitted_at", None)
                 ) or datetime.now(UTC)
+                c_sub_at = (
+                    self._order_attr(canceled_buy_order, "submitted_at", None)
+                    or self._order_attr(canceled_buy_order, "created_at", None)
+                    or c_at
+                )
                 self.record_order_canceled(
                     contract=sym,
                     side="buy",
                     order_id=c_oid,
                     canceled_at=c_at,
+                    submitted_at=c_sub_at,
                     order_qty=c_qty,
                     filled_qty=0.0,
                     reason=f"reconciled_{c_st}",
@@ -2799,6 +2835,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
         status="canceled",
         dry_run=False,
         notify_coordinator=False,
+        submitted_at=None,
     ):
         """Record a canceled/expired/rejected option order and ensure it is never treated as an open position."""
         if dry_run:
@@ -2813,6 +2850,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
             side_l = "buy"
         oid_str = str(order_id).strip() if order_id is not None and str(order_id).strip() else None
         cancel_dt = _opt_parse_utc(canceled_at) or datetime.now(UTC)
+        sub_dt = _opt_parse_utc(submitted_at) if submitted_at is not None else None
         f_qty = _opt_safe_float(filled_qty, 0.0) or 0.0
         o_qty = _opt_safe_float(order_qty, None)
         rem_qty = (
@@ -2832,29 +2870,61 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
         )
         is_partial = f_qty > 1e-9
         st_clean = str(status or "canceled").strip().lower()
-        rec = {
-            "order_id": oid_str,
-            "symbol": eff_und,
-            "contract": sym,
-            "side": side_l,
-            "qty": clean_rem,
-            "filled_qty": clean_fq,
-            "partial_fill": bool(is_partial),
-            "executed_at_utc": cancel_dt.isoformat(),
-            "canceled_at_utc": cancel_dt.isoformat(),
-            "minute_utc": minute_utc(cancel_dt).isoformat(),
-            "reason": reason or f"limit_{st_clean}",
-            "status": st_clean,
-            "dry_run": False,
-        }
 
         state_changed = False
         with self._lock:
+            if sub_dt is None and oid_str:
+                for oo in self.open_orders_history:
+                    if str(oo.get("order_id") or "").strip() == oid_str:
+                        sub_dt = _opt_parse_utc(oo.get("submitted_at_utc") or oo.get("executed_at_utc"))
+                        if sub_dt is not None:
+                            break
+            if sub_dt is None and side_l == "buy":
+                oc_match = self.open_contracts.get(sym)
+                if isinstance(oc_match, dict):
+                    oc_oid = str(oc_match.get("order_id") or "").strip() or None
+                    if (not oid_str) or (not oc_oid) or (oc_oid == oid_str):
+                        sub_dt = _opt_parse_utc(oc_match.get("purchased_at_utc"))
+            if sub_dt is None:
+                for prev_co in self.canceled_orders_history:
+                    if oid_str and prev_co.get("order_id") == oid_str and prev_co.get("submitted_at_utc"):
+                        sub_dt = _opt_parse_utc(prev_co.get("submitted_at_utc"))
+                        if sub_dt is not None:
+                            break
+            eff_sub_dt = sub_dt or cancel_dt
+
+            if oid_str and self.open_orders_history:
+                before_len = len(self.open_orders_history)
+                self.open_orders_history = [
+                    oo for oo in self.open_orders_history
+                    if str(oo.get("order_id") or "").strip() != oid_str
+                ]
+                if len(self.open_orders_history) != before_len:
+                    state_changed = True
+
+            rec = {
+                "order_id": oid_str,
+                "symbol": eff_und,
+                "contract": sym,
+                "side": side_l,
+                "qty": clean_rem,
+                "filled_qty": clean_fq,
+                "partial_fill": bool(is_partial),
+                "submitted_at_utc": eff_sub_dt.isoformat(),
+                "executed_at_utc": cancel_dt.isoformat(),
+                "canceled_at_utc": cancel_dt.isoformat(),
+                "minute_utc": minute_utc(cancel_dt).isoformat(),
+                "reason": reason or f"limit_{st_clean}",
+                "status": st_clean,
+                "dry_run": False,
+            }
+
             replaced = False
             for idx, existing in enumerate(self.canceled_orders_history):
                 if oid_str and existing.get("order_id") == oid_str:
                     self.canceled_orders_history[idx] = rec
                     replaced = True
+                    state_changed = True
                     break
                 if (
                     not oid_str
@@ -2865,6 +2935,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                 ):
                     self.canceled_orders_history[idx] = rec
                     replaced = True
+                    state_changed = True
                     break
             if not replaced:
                 self.canceled_orders_history.append(rec)
@@ -2873,9 +2944,12 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                 )
                 if len(self.canceled_orders_history) > 500:
                     del self.canceled_orders_history[:-500]
+                state_changed = True
 
             if not is_partial and oid_str:
-                self._canceled_order_ids.add(oid_str)
+                if oid_str not in self._canceled_order_ids:
+                    self._canceled_order_ids.add(oid_str)
+                    state_changed = True
 
             if side_l == "buy":
                 existing_open = self.open_contracts.get(sym)
@@ -3000,6 +3074,7 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     coord.record_option_cancel_event(
                         symbol=eff_und,
                         canceled_at=cancel_dt,
+                        submitted_at=eff_sub_dt,
                         contract=sym,
                         side=side_l,
                         qty=clean_rem,
@@ -3060,11 +3135,16 @@ class OptionContractHistoryTracker(OptionHistoryBackfillMixin):
                     if "fill" in st and "partially" not in st:
                         return
                 if st in {"canceled", "cancelled", "expired", "rejected"}:
+                    sub_at_ord = (
+                        getattr(ord_obj, "submitted_at", None)
+                        or getattr(ord_obj, "created_at", None)
+                    )
                     self.record_order_canceled(
                         contract=sym,
                         side=side,
                         order_id=oid_str,
                         canceled_at=cat,
+                        submitted_at=sub_at_ord,
                         order_qty=oq,
                         filled_qty=fq or 0.0,
                         reason=f"order_{st}",

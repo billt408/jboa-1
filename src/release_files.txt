@@ -7,6 +7,101 @@
 #   [vX.Y.Z] YYYY-MM-DD
 #   relative/path/to/file
 
+[v0.1.211] 2026-12-18
+multiStreamRSI.py
+lib/multistream/analytics/kinematics_snapshot.py
+lib/multistream/web/admin_server.py
+lib/multistream/templates/static/app.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+release_files.txt
+
+[v0.1.210] 2026-12-18
+multiStreamRSI.py
+lib/multistream/analytics/kinematics_snapshot.py
+lib/multistream/web/admin_server.py
+lib/multistream/templates/static/app.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+release_files.txt
+
+[v0.1.209] 2026-12-18
+multiStreamRSI.py
+lib/multistream/analytics/day_analysis.py
+lib/multistream/templates/static/analytics_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+release_files.txt
+
+[v0.1.208] 2026-12-17
+multiStreamRSI.py
+lib/multistream/analytics/visualize_buy.py
+lib/multistream/templates/static/visualize_buy.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+release_files.txt
+
+[v0.1.207] 2026-12-17
+multiStreamRSI.py
+lib/multistream/trackers/history_tracker.py
+lib/multistream/trackers/history_backfill.py
+lib/multistream/engine/coordinator.py
+lib/multistream/analytics/kinematics_snapshot.py
+lib/multistream/analytics/visualize_buy.py
+lib/multistream/chart_renderer.py
+lib/multistream/templates/static/visualize_buy.js
+lib/multistream/templates/static/charts.js
+lib/multistream/templates/static/app.js
+lib/multistream/templates/dashboard.html
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+release_files.txt
+
+[v0.1.206] 2026-12-17
+multiStreamRSI.py
+lib/multistream/templates/static/visualize_buy.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+release_files.txt
+
+[v0.1.205] 2026-12-17
+multiStreamRSI.py
+lib/multistream/templates/dashboard.html
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+release_files.txt
+
+[v0.1.204] 2026-12-16
+multiStreamRSI.py
+lib/multistream/analytics/visualize_buy.py
+lib/multistream/templates/static/visualize_buy.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+release_files.txt
+
+[v0.1.203] 2026-12-16
+multiStreamRSI.py
+lib/multistream/templates/static/trade_modals.js
+lib/multistream/templates/dashboard.html
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+release_files.txt
+
+[v0.1.202] 2026-12-16
+multiStreamRSI.py
+lib/multistream/templates/static/trade_modals.js
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+release_files.txt
+
+[v0.1.201] 2026-12-16
+multiStreamRSI.py
+lib/multistream/templates/static/trade_modals.js
+lib/multistream/templates/dashboard.html
+docs/FRONTEND_DASHBOARD.md
+docs/CHANGELOG.md
+release_files.txt
+
 [v0.1.200] 2026-12-15
 multiStreamRSI.py
 lib/multistream/analytics/visualize_buy.py

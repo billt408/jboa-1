@@ -29,7 +29,7 @@ from lib.multistream.config import (
     _normalize_dynamic_rules_mode,
 )
 from lib.multistream.indicators import compute_smoothed_series
-from lib.multistream.occ_utils import _opt_safe_float
+from lib.multistream.occ_utils import _opt_safe_float, _parse_occ_contract
 from lib.multistream.time_utils import (
     MARKET_TZ,
     _opt_parse_utc,
@@ -1620,6 +1620,7 @@ def analyze_day_trades(
     # Collect all non-dry-run closed trades with US/Eastern open & close calendar dates
     closed_with_days = []
     by_same_day = {}
+    by_close_day = {}
     min_buy_day = None
     max_sell_day = None
     for c in closed_pool:
@@ -1638,6 +1639,7 @@ def analyze_day_trades(
             max_sell_day = s_day
         if b_day == s_day:
             by_same_day.setdefault(b_day.isoformat(), []).append(c)
+        by_close_day.setdefault(s_day.isoformat(), []).append((c, b_day, s_day))
 
     available_dates = []
     for dk in sorted(by_same_day.keys(), reverse=True):
@@ -1655,6 +1657,79 @@ def analyze_day_trades(
             "date": dk,
             "trade_count": len(day_trades),
             "actual_pnl_dollars": round(tot_pnl, 2),
+        })
+
+    daily_pnl_dates = []
+    for dk in sorted(by_close_day.keys(), reverse=True):
+        day_entries = sorted(
+            by_close_day[dk],
+            key=lambda item: str(item[0].get("purchased_at_utc") or ""),
+        )
+        tot_pnl = 0.0
+        tot_cost = 0.0
+        same_cnt = 0
+        multi_cnt = 0
+        win_cnt = 0
+        loss_cnt = 0
+        earliest_buy = None
+        day_trade_items = []
+        for rec, b_day, s_day in day_entries:
+            ep = _opt_safe_float(rec.get("entry_price"), 0.0) or 0.0
+            xp_raw = _opt_safe_float(rec.get("exit_price"), None)
+            q = max(1, int(_opt_safe_float(rec.get("qty"), 1.0) or 1))
+            cost_b = round(ep * q * 100.0, 2) if ep > 0 else 0.0
+            pnl_d = _opt_safe_float(rec.get("total_pnl_dollars"), None)
+            if pnl_d is None and ep > 0 and xp_raw is not None and xp_raw >= 0:
+                pnl_d = (float(xp_raw) - ep) * q * 100.0
+            pnl_d = float(pnl_d or 0.0)
+            pnl_p = _opt_safe_float(rec.get("total_pnl_pct"), None)
+            if pnl_p is None and cost_b > 0:
+                pnl_p = (pnl_d / cost_b) * 100.0
+            con_sym = str(rec.get("contract") or "").strip().upper()
+            und_sym = str(rec.get("underlying") or "").strip().upper()
+            if not und_sym and con_sym:
+                und_sym = _parse_occ_contract(con_sym)[1] or con_sym
+            is_multi = b_day != s_day
+            if is_multi:
+                multi_cnt += 1
+            else:
+                same_cnt += 1
+            if earliest_buy is None or b_day < earliest_buy:
+                earliest_buy = b_day
+            tot_pnl += pnl_d
+            tot_cost += cost_b
+            if pnl_d > 0:
+                win_cnt += 1
+            else:
+                loss_cnt += 1
+            day_trade_items.append({
+                "symbol": und_sym,
+                "contract": con_sym,
+                "qty": q,
+                "buy_date": b_day.isoformat(),
+                "sell_date": s_day.isoformat(),
+                "is_multiday": is_multi,
+                "entry_price": round(ep, 4) if ep > 0 else None,
+                "exit_price": round(float(xp_raw), 4) if xp_raw is not None else None,
+                "cost_basis": cost_b,
+                "pnl_dollars": round(pnl_d, 2),
+                "pnl_pct": round(float(pnl_p), 2) if pnl_p is not None else None,
+                "exit_reason": str(rec.get("exit_reason") or "").strip() or None,
+                "purchased_at_utc": rec.get("purchased_at_utc"),
+                "sold_at_utc": rec.get("sold_at_utc"),
+            })
+        daily_pnl_dates.append({
+            "date": dk,
+            "range_from": earliest_buy.isoformat() if earliest_buy is not None else dk,
+            "range_to": dk,
+            "trade_count": len(day_entries),
+            "same_day_count": same_cnt,
+            "multiday_count": multi_cnt,
+            "actual_pnl_dollars": round(tot_pnl, 2),
+            "total_cost_basis": round(tot_cost, 2),
+            "wins": win_cnt,
+            "losses": loss_cnt,
+            "trades": day_trade_items,
         })
 
     overall_date_bounds = {
@@ -1679,6 +1754,7 @@ def analyze_day_trades(
             "today_market_date": today_market,
             "market_tz": "US/Eastern",
             "available_dates": available_dates,
+            "daily_pnl_dates": daily_pnl_dates,
             "overall_date_bounds": overall_date_bounds,
             "param_catalog": param_catalog,
             "trade_count": 0,
@@ -1737,6 +1813,7 @@ def analyze_day_trades(
             "today_market_date": today_market,
             "market_tz": "US/Eastern",
             "available_dates": available_dates,
+            "daily_pnl_dates": daily_pnl_dates,
             "overall_date_bounds": overall_date_bounds,
             "param_catalog": param_catalog,
             "trade_count": 0,
@@ -2291,6 +2368,7 @@ def analyze_day_trades(
         "today_market_date": today_market,
         "market_tz": "US/Eastern",
         "available_dates": available_dates,
+        "daily_pnl_dates": daily_pnl_dates,
         "overall_date_bounds": overall_date_bounds,
         "param_catalog": baseline_catalog,
         "analysis_config": {

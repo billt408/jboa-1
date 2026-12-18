@@ -7,6 +7,7 @@
 OLDLOGS/*
 OLDLOGS.BACKUP/*
 .build_venv/*
+aistudio_export/*
 
 src/lib/parms.*
 src/jboa.log
